@@ -115,9 +115,40 @@ FLOW_BUSY = "I'm already working on it. One moment, please."
 FLOW_EXPIRED = "This menu has expired. Open the menu again to start over."
 
 
-def flow_expired(content: str | None) -> str:
+BTN_BOOK_POST = "Book a slot"
+
+
+def flow_expired(content: str | None, in_channel: bool = False) -> str:
     """The text of an expired flow message: its old text plus the expiry note."""
-    return f"{content}\n\n{FLOW_EXPIRED}" if content else FLOW_EXPIRED
+    note = FLOW_EXPIRED_CHANNEL if in_channel else FLOW_EXPIRED
+    return f"{content}\n\n{note}" if content else note
+
+
+# Booking in the lineup channel (the DJ's DMs are closed): there is no menu to open
+CHANNEL_BOOKING_INTRO = (
+    "I can't send you a DM, so you can book here. Only you can see this."
+)
+_PRESS_AGAIN = f"Press **{BTN_BOOK_POST}** on the lineup post"
+FLOW_STALE_CHANNEL = f"This menu is out of date. {_PRESS_AGAIN} to start over."
+FLOW_EXPIRED_CHANNEL = f"This menu has expired. {_PRESS_AGAIN} to start over."
+BOOKED_CHANNEL_NOTE = (
+    "I can't send you a DM, so you will get no reminder. "
+    "To cancel, contact a staff member."
+)
+EVENT_FULL_CHANNEL = "All slots of this event are now booked."
+EVENT_WAS_CANCELED_CHANNEL = f"This event was canceled. {_PRESS_AGAIN} of another event."
+SLOT_NO_LONGER_EXISTS_CHANNEL = (
+    "This slot no longer exists: the event was deleted or has fewer slots now. Nothing "
+    f"was booked. {_PRESS_AGAIN} to pick another slot."
+)
+
+
+def slot_limit_channel_text(limit: int) -> str:
+    slots = "1 slot" if limit == 1 else f"{limit} slots"
+    return (
+        f"You can book at most {slots} per event, and you have reached that limit in "
+        "this one. To cancel one, contact a staff member."
+    )
 
 
 GENERIC_ERROR = (
@@ -382,7 +413,6 @@ def dm_removed(event: EventInfo, slot_index: int) -> str:
     )
 
 
-BTN_BOOK_POST = "Book a slot"
 POST_DM_SENT = "I sent you a DM."
 POST_DM_BLOCKED = (
     "I can't send you a DM. Please allow DMs from server members "
@@ -448,7 +478,7 @@ def _ev(event: EventInfo) -> str:
 
 
 def log_booked_text(dj: str, event: EventInfo, slot_index: int, via: str) -> str:
-    where = "via DM" if via == "DM" else "added in Notion"
+    where = {"DM": "via DM", "channel": "via lineup channel"}.get(via, "added in Notion")
     return f"{dj} booked {_ev(event)}, {slot_phrase(event, slot_index)} ({where})"
 
 

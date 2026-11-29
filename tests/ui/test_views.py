@@ -2092,30 +2092,70 @@ async def test_post_button_sends_dm_and_private_reply() -> None:
     assert ctx.get_user_lock(77).locked()
 
 
+def _forbidden() -> disnake.Forbidden:
+    return disnake.Forbidden(MagicMock(status=403, reason="x"), "no")
+
+
+async def _press_with_closed_dms(events=None, user_id: int = 77):
+    """Press Book a slot with DMs closed; (ctx, inter, view sent in the channel)."""
+    from bot.ui.views import LineupPostView
+
+    ctx = _ctx_with_events(events or [_make_event()])
+    ctx.menu_service = MagicMock()
+    inter = _post_inter(user_id)
+    inter.created_at = disnake.utils.utcnow()
+    inter.author.send = AsyncMock(side_effect=_forbidden())
+    await LineupPostView(ctx).book_slot.callback(inter)
+    return ctx, inter, inter.followup.send.call_args.kwargs.get("view")
+
+
 @pytest.mark.asyncio
-async def test_post_button_dm_forbidden_releases_lock_and_logs() -> None:
+async def test_post_button_closed_dms_offers_booking_privately_in_channel() -> None:
     from bot.ui import texts
-    from bot.ui.embeds import ErrorCode
+    from bot.ui.views import EventSelectionView
+
+    ctx, inter, view = await _press_with_closed_dms()
+
+    inter.followup.send.assert_awaited_once()
+    kwargs = inter.followup.send.call_args.kwargs
+    assert kwargs["ephemeral"] is True
+    assert isinstance(view, EventSelectionView)
+    assert kwargs["embed"].title == texts.PICK_EVENT
+    assert inter.followup.send.call_args.args[0] == texts.CHANNEL_BOOKING_INTRO
+    assert ctx.get_user_lock(77).locked()
+    ctx.log_service.post_error.assert_not_awaited()
+    view.stop()
+
+
+@pytest.mark.asyncio
+async def test_post_button_closed_dms_keeps_slot_hint_of_chosen_event() -> None:
+    from bot.ui import texts
+    from bot.ui.views import LineupPostView
+
+    ctx = _ctx_with_events([_make_event(event_id="p1", name="First Rave")])
+    inter = _post_inter()
+    inter.created_at = disnake.utils.utcnow()
+    inter.message = _post_message("First Rave")
+    inter.author.send = AsyncMock(side_effect=_forbidden())
+    await LineupPostView(ctx).book_slot.callback(inter)
+
+    content = inter.followup.send.call_args.args[0]
+    dm_content = inter.author.send.call_args.args[0]
+    assert content == f"{texts.CHANNEL_BOOKING_INTRO}\n\n{dm_content}"
+    inter.followup.send.call_args.kwargs["view"].stop()
+
+
+@pytest.mark.asyncio
+async def test_post_button_channel_booking_send_failure_releases_lock() -> None:
     from bot.ui.views import LineupPostView
 
     ctx = _ctx_with_events([_make_event()])
     inter = _post_inter()
-    inter.author.send = AsyncMock(
-        side_effect=disnake.Forbidden(MagicMock(status=403, reason="x"), "no")
-    )
+    inter.author.send = AsyncMock(side_effect=_forbidden())
+    inter.followup.send = AsyncMock(side_effect=RuntimeError("HTTP 500"))
     await LineupPostView(ctx).book_slot.callback(inter)
 
     assert not ctx.get_user_lock(77).locked()
-    inter.followup.send.assert_awaited_once_with(texts.POST_DM_BLOCKED, ephemeral=True)
-    ctx.log_service.post_error.assert_awaited_once_with(
-        ErrorCode.ERR_DM_FAILED,
-        trigger="Alice pressed Book a slot but their DMs are closed.",
-        action_taken="They were told privately to allow DMs.",
-        manual_action=(
-            "Tell Alice yourself. They need to allow DMs from server members "
-            "(Discord Settings, Privacy & Safety)."
-        ),
-    )
 
 
 @pytest.mark.asyncio
@@ -3144,3 +3184,106 @@ async def test_cutoff_confirm_failing_or_empty_read_falls_back() -> None:
                 patch("bot.db.bookings.release_slot_lock", new=AsyncMock()) as release:
             await sent._handle_confirm(inter2)
         release.assert_awaited_once()
+
+
+# --- booking in the lineup channel when DMs are closed -------------------------
+
+
+def _channel_inter(user_id: int = 77) -> MagicMock:
+    inter = _post_inter(user_id)
+    inter.response.send_message = AsyncMock()
+    inter.created_at = disnake.utils.utcnow()
+    return inter
+
+
+async def _channel_confirm_view(ctx, user_id: int, *, in_channel: bool = True):
+    from bot.ui.views import BookingConfirmView
+
+    lock = ctx.get_user_lock(user_id)
+    await lock.acquire()
+    lock.in_channel = in_channel
+    return lock, BookingConfirmView(
+        ctx=ctx, event=_gap_event(), slot_index=1, slot_unix=1, lock=lock, user_id=user_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_channel_booking_confirms_privately_without_dm_menu() -> None:
+    from bot.ui import texts
+
+    ctx = _ctx_with_events([_gap_event()])
+    ctx.menu_service = MagicMock()
+    ctx.log_service.log_booked = AsyncMock()
+    ctx.lineup_service = None
+    lock, view = await _channel_confirm_view(ctx, 78)
+    inter = _channel_inter(78)
+
+    with patch("bot.db.bookings.acquire_slot_lock", new=AsyncMock(return_value=True)):
+        await view._handle_confirm(inter)
+
+    kwargs = inter.followup.send.await_args.kwargs
+    assert kwargs["ephemeral"] is True
+    assert texts.BOOKED_CHANNEL_NOTE in kwargs["embed"].description
+    assert texts.BOOKED_REMINDER_NOTE not in kwargs["embed"].description
+    ctx.log_service.log_booked.assert_awaited_once_with("Alice", view._event, 1, "channel")
+    assert not lock.locked()
+    ctx.menu_service.schedule.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_channel_booking_never_mind_sends_no_dm_menu() -> None:
+    ctx, _, view = await _press_with_closed_dms(user_id=79)
+    await view._handle_cancel(_channel_inter(79))
+
+    assert not ctx.get_user_lock(79).locked()
+    ctx.menu_service.schedule.assert_not_called()
+    view.stop()
+
+
+@pytest.mark.asyncio
+async def test_dm_flow_after_a_channel_flow_sends_the_menu_again() -> None:
+    ctx = _ctx_with_events([_make_event()])
+    ctx.menu_service = MagicMock()
+    lock = ctx.get_user_lock(80)
+    await lock.acquire()
+    lock.in_channel = True
+    lock.release()
+    await lock.acquire()
+    lock.release()
+
+    ctx.menu_service.schedule.assert_called_once_with(80)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("in_channel", "expected"), [(True, "EVENT_FULL_CHANNEL"), (False, "EVENT_FULL")]
+)
+async def test_slot_taken_and_event_full_text(in_channel, expected) -> None:
+    from bot.ui import texts
+
+    ctx = _ctx_with_events([])
+    ctx.log_service = None
+    full = _make_event(slots=2, djs_booked=2)
+    fake_events.get_event = AsyncMock(return_value=full)
+    _, view = await _channel_confirm_view(ctx, 81, in_channel=in_channel)
+    inter = _channel_inter(81)
+
+    await view._present_slot_taken(inter)
+
+    inter.followup.send.assert_awaited_once_with(getattr(texts, expected), ephemeral=True)
+
+
+def test_channel_texts_do_not_point_to_the_dm_menu() -> None:
+    from bot.ui import texts
+
+    for text in (
+        texts.flow_expired(None, in_channel=True),
+        texts.FLOW_STALE_CHANNEL,
+        texts.SLOT_NO_LONGER_EXISTS_CHANNEL,
+        texts.EVENT_WAS_CANCELED_CHANNEL,
+        texts.slot_limit_channel_text(2),
+    ):
+        assert "menu again" not in text
+        assert "Cancel one" not in text
+    assert "staff" in texts.BOOKED_CHANNEL_NOTE
+    assert "staff" in texts.slot_limit_channel_text(2)
