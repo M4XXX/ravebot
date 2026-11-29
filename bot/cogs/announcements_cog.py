@@ -111,6 +111,7 @@ class AnnouncementsCog(commands.Cog):
             [_line(r) for r in rules],
             current.general_template != DEFAULT_TEMPLATES[GENERAL],
             current.start_template != DEFAULT_TEMPLATES[START],
+            current.publish,
         )
         await inter.followup.send(text, ephemeral=True)
 
@@ -183,6 +184,31 @@ class AnnouncementsCog(commands.Cog):
         state: str = commands.Param(description="On or off", choices=STATES),
     ) -> None:
         await self._switch(inter, START, state)
+
+    @announcements_base.sub_command(
+        name="publish", description="Publish new announcements to following servers"
+    )
+    async def ann_publish(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        state: str = commands.Param(description="On or off", choices=STATES),
+    ) -> None:
+        if not await self._ready(inter):
+            return
+        assert inter.guild_id is not None
+        await inter.response.defer(ephemeral=True)
+        on = state == "on"
+        current = await settings.load_settings(self.ctx.db, inter.guild_id)
+        await settings.set_publish(self.ctx.db, inter.guild_id, on)
+        channel = (
+            inter.guild.get_channel(current.channel_id)  # type: ignore[union-attr]
+            if current.channel_id
+            else None
+        )
+        is_news = getattr(channel, "type", None) == disnake.ChannelType.news
+        await inter.followup.send(
+            texts.announce_publish_changed(on, is_news), ephemeral=True
+        )
 
     @announcements_base.sub_command_group(name="rule", description="When to post")
     async def rule_group(self, inter: disnake.ApplicationCommandInteraction) -> None:

@@ -2796,3 +2796,21 @@ def test_drafts_before_the_announcement_step_shift_past_it():
     again = SetupDraft(1, 2, 3, STEP["booking_rules"], dict(booking.data))
     sw.migrate_legacy_draft(again)
     assert again.step == STEP["booking_rules"]
+
+
+@pytest.mark.asyncio
+async def test_announcement_picker_offers_discord_announcement_channels(store):
+    import disnake
+
+    ctx = make_ctx()
+    seed(store, ANN, dict(FULL))
+    step = await sw.render_step(ctx, ann_guild(), store.drafts[GUILD])
+    view = sw.SetupWizardView(ctx, step)
+    picker = next(c for c in view.children if c.custom_id == sw.ID_ANN_CHANNEL)
+    assert set(picker.channel_types) == {disnake.ChannelType.text, disnake.ChannelType.news}
+    registered = [
+        c for v in sw.registered_views(ctx) for c in v.children
+        if c.custom_id == sw.ID_ANN_CHANNEL
+    ]
+    assert registered
+    assert all(disnake.ChannelType.news in c.channel_types for c in registered)

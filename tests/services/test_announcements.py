@@ -45,6 +45,14 @@ class FakeMessage:
         self.channel = channel
         self.kwargs = kwargs
         self.content = kwargs.get("content")
+        self.published = False
+
+    async def publish(self) -> None:
+        if self.channel.publish_gate is not None:
+            await self.channel.publish_gate.wait()
+        if self.channel.publish_error is not None:
+            raise self.channel.publish_error
+        self.published = True
 
     async def delete(self) -> None:
         self.channel.deleted.add(self.id)
@@ -79,6 +87,9 @@ class FakeChannel:
         self.edit_error: Exception | None = None
         self.gate: asyncio.Event | None = None
         self.delete_error: Exception | None = None
+        self.type = disnake.ChannelType.news
+        self.publish_error: Exception | None = None
+        self.publish_gate: asyncio.Event | None = None
 
     async def send(self, **kwargs) -> FakeMessage:
         await asyncio.sleep(0)
@@ -663,3 +674,85 @@ async def test_failed_delete_after_failed_record_is_logged_and_never_raises(env:
     env.channel.delete_error = RuntimeError("discord down")
     await env.service.tick(DUE)
     assert env.store.posts == {}
+
+
+# --- publishing to following servers ----------------------------------------
+
+
+async def _publish_done(env: Env) -> None:
+    await asyncio.gather(*env.service._publishing)
+
+
+async def _post_due(env: Env) -> None:
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+
+
+@pytest.mark.asyncio
+async def test_publishes_a_new_post_when_switched_on(env: Env) -> None:
+    env.configure(publish=True)
+    await _post_due(env)
+    await _publish_done(env)
+    assert [m.published for m in env.channel.sent] == [True]
+
+
+@pytest.mark.asyncio
+async def test_publishes_the_start_announcement_too(env: Env) -> None:
+    env.configure(publish=True, general_enabled=False, start_enabled=True,
+                  start_template=DEFAULT_TEMPLATES["start"])
+    env.events(_event())
+    await env.service.tick(START + datetime.timedelta(minutes=1))
+    await _publish_done(env)
+    assert [m.published for m in env.channel.sent] == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("publish", "kind"),
+    [(False, disnake.ChannelType.news), (True, disnake.ChannelType.text)],
+)
+async def test_does_not_publish_when_off_or_not_an_announcement_channel(
+    env: Env, publish: bool, kind: disnake.ChannelType
+) -> None:
+    env.configure(publish=publish)
+    env.channel.type = kind
+    await _post_due(env)
+    await _publish_done(env)
+    assert [m.published for m in env.channel.sent] == [False]
+    env.log.log_attention.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_publish_failure_keeps_the_post_and_reports_once(env: Env) -> None:
+    env.configure(publish=True)
+    env.channel.publish_error = _forbidden()
+    env.store.add_rule(3)
+    env.events(_event("ev-1"), _event("ev-2"))
+    await env.service.tick(DUE)
+    await _publish_done(env)
+    assert len(env.store.by_state("posted")) == 2
+    assert not env.channel.deleted
+    env.log.log_attention.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_publish_does_not_hold_up_the_tick(env: Env) -> None:
+    env.configure(publish=True)
+    env.channel.publish_gate = asyncio.Event()
+    await asyncio.wait_for(_post_due(env), 1)
+    assert env.store.by_state("posted")
+    env.channel.publish_gate.set()
+    await _publish_done(env)
+    assert env.channel.sent[0].published
+
+
+@pytest.mark.asyncio
+async def test_publish_gives_up_after_the_timeout_and_reports(env: Env, monkeypatch) -> None:
+    monkeypatch.setattr("bot.services.announcements.PUBLISH_TIMEOUT_SECONDS", 0.01)
+    env.configure(publish=True)
+    env.channel.publish_gate = asyncio.Event()  # never set: Discord's rate limit wait
+    await _post_due(env)
+    await _publish_done(env)
+    assert not env.channel.sent[0].published
+    env.log.log_attention.assert_awaited_once()

@@ -731,7 +731,7 @@ def create_app(
         form = await _read_form(request)
         values = {
             name: value
-            for name in ("channel", *ANN_KINDS)
+            for name in ("channel", *ANN_KINDS, "publish")
             if (value := _field(form, name)) is not None
         }
         result = await service.save_announcement_settings(values)

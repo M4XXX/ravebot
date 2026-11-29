@@ -22,6 +22,7 @@ ANNOUNCE_START_KEY = "announcement_start_enabled"
 ANNOUNCE_GENERAL_TEMPLATE_KEY = "announcement_general_template"
 ANNOUNCE_START_TEMPLATE_KEY = "announcement_start_template"
 ANNOUNCE_GENERAL_SINCE_KEY = "announcement_general_since"
+ANNOUNCE_PUBLISH_KEY = "announcement_publish"
 
 DEFAULT_RULE_DAYS = 3
 DEFAULT_RULE_TIME = datetime.time(18, 0)
@@ -38,6 +39,7 @@ class AnnouncementSettings:
     general_template: str
     start_template: str
     general_since: datetime.datetime | None
+    publish: bool = False  # publish new posts to following servers
 
 
 def _kind_keys(kind: str, keys: dict[str, str]) -> str:
@@ -81,6 +83,7 @@ async def load_settings(db: asyncpg.Pool, guild_id: int) -> AnnouncementSettings
         general_template=await _template(db, guild_id, GENERAL),
         start_template=await _template(db, guild_id, START),
         general_since=_instant(await config.get_value(db, guild_id, ANNOUNCE_GENERAL_SINCE_KEY)),
+        publish=_flag(await config.get_value(db, guild_id, ANNOUNCE_PUBLISH_KEY)),
     )
 
 
@@ -89,6 +92,10 @@ async def set_channel(db: asyncpg.Pool, guild_id: int, channel_id: int | None) -
         await config.delete_value(db, guild_id, ANNOUNCE_CHANNEL_KEY)
     else:
         await config.set_value(db, guild_id, ANNOUNCE_CHANNEL_KEY, str(channel_id))
+
+
+async def set_publish(db: asyncpg.Pool, guild_id: int, on: bool) -> None:
+    await config.set_value(db, guild_id, ANNOUNCE_PUBLISH_KEY, "true" if on else "false")
 
 
 async def set_enabled(

@@ -1481,6 +1481,29 @@ def announce_channel_problem(channel_id: int, reason: str) -> str:
     )
 
 
+ANNOUNCE_PUBLISH_TODO = (
+    "Publish the message by hand in Discord (Publish button) if it should reach the "
+    "following servers."
+)
+
+
+def announce_publish_problem(channel_id: int, reason: str) -> str:
+    why = {
+        "limit": "Discord did not answer in time (it allows 10 publishes per hour)",
+        "forbidden": "the bot is not allowed to publish there",
+    }.get(reason, "Discord refused it")
+    return (
+        f"An event announcement was posted in <#{channel_id}> but not published: {why}."
+    )
+
+
+def announce_publish_changed(on: bool, announcement_channel: bool) -> str:
+    text = f"Publishing to following servers is now {'on' if on else 'off'}."
+    if on and not announcement_channel:
+        text += " It only works when the announcement channel is a Discord announcement channel."
+    return text
+
+
 def announce_too_long(event_name: str, length: int, limit: int) -> str:
     return (
         f"The announcement for {escape_text(event_name)} was not posted: it has {length} "
@@ -1547,6 +1570,7 @@ def announce_show(
     rules: list[str],
     general_custom: bool,
     start_custom: bool,
+    publish: bool,
 ) -> str:
     def state(on: bool) -> str:
         return "on" if on else "off"
@@ -1558,6 +1582,7 @@ def announce_show(
         f"Channel: {channel}",
         f"General announcement: {state(general_on)}",
         f"Start announcement: {state(start_on)}",
+        f"Publish to following servers: {state(publish)}",
         "Rules:",
         *(rules or [ANNOUNCE_SHOW_NO_RULES]),
         f"General template: {kind(general_custom)}",
