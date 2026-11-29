@@ -76,11 +76,12 @@ class BookingConfirmEmbed(disnake.Embed):
 class BookedEmbed(disnake.Embed):
     """Embed sent after a successful booking."""
 
-    def __init__(self, event: EventInfo, slot_index: int) -> None:
+    def __init__(self, event: EventInfo, slot_index: int, in_channel: bool = False) -> None:
+        note = texts.BOOKED_CHANNEL_NOTE if in_channel else texts.BOOKED_REMINDER_NOTE
         super().__init__(
             color=EmbedColors.MISSION_GOLD,
             title=texts.BOOKED_TITLE,
-            description=f"{texts.booking_body(event, slot_index)}\n{texts.BOOKED_REMINDER_NOTE}",
+            description=f"{texts.booking_body(event, slot_index)}\n{note}",
         )
 
 

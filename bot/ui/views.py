@@ -79,6 +79,11 @@ class FlowView(GatedView):
         self._content = ""
         self._expiry_task: asyncio.Task | None = None
 
+    @property
+    def _in_channel(self) -> bool:
+        """The flow runs in the lineup channel because the user's DMs are closed."""
+        return getattr(self._lock, "in_channel", False) is True
+
     def _cid(self, base: str) -> str:
         return f"{base}:{self._nonce}"
 
@@ -158,7 +163,9 @@ class FlowView(GatedView):
             if self._used:
                 await self._edit(view=self)
             else:
-                await self._edit(content=texts.flow_expired(self._content), view=self)
+                await self._edit(
+                    content=texts.flow_expired(self._content, self._in_channel), view=self
+                )
         except Exception:
             logger.debug("FlowView: could not edit the expired menu", exc_info=True)
 
@@ -183,7 +190,10 @@ class FlowView(GatedView):
         if self._flow_current() and not self._busy:
             self._used = True
             return False
-        text = texts.FLOW_BUSY if self._busy and self._flow_current() else texts.FLOW_STALE
+        if self._busy and self._flow_current():
+            text = texts.FLOW_BUSY
+        else:
+            text = texts.FLOW_STALE_CHANNEL if self._in_channel else texts.FLOW_STALE
         await inter.response.send_message(text, ephemeral=True)
         return True
 
@@ -816,7 +826,12 @@ class LineupPostView(GatedView):
             await inter.followup.send(start.error, ephemeral=True)
             return
         await self._dm_or_report(
-            inter, start.content, start.view, release_lock=True, embed=start.embed
+            inter,
+            start.content,
+            start.view,
+            release_lock=True,
+            embed=start.embed,
+            channel_fallback=True,
         )
 
     async def _onboard_before_booking(self, inter: disnake.MessageInteraction) -> None:
@@ -843,8 +858,12 @@ class LineupPostView(GatedView):
         *,
         release_lock: bool,
         embed: disnake.Embed | None = None,
+        channel_fallback: bool = False,
     ) -> bool:
         """DM the user, then reply privately; blocked or failed DMs are reported.
+
+        With `channel_fallback`, blocked DMs are not reported: the same step is offered
+        in the lineup channel, visible to the user only.
 
         Returns True when the DM was sent.
         """
@@ -855,6 +874,9 @@ class LineupPostView(GatedView):
         try:
             sent = await user.send(content or None, **kwargs)
         except disnake.Forbidden:
+            if channel_fallback and isinstance(view, FlowView):
+                await self._offer_in_channel(inter, content, view, embed)
+                return False
             if release_lock:
                 self.ctx.get_user_lock(user.id).release()
             await inter.followup.send(texts.POST_DM_BLOCKED, ephemeral=True)
@@ -878,6 +900,32 @@ class LineupPostView(GatedView):
             view.track(inter, sent, content)
         await inter.followup.send(texts.POST_DM_SENT, ephemeral=True)
         return True
+
+    async def _offer_in_channel(
+        self,
+        inter: disnake.MessageInteraction,
+        content: str,
+        view: "FlowView",
+        embed: disnake.Embed | None,
+    ) -> None:
+        """Run the booking flow as private replies to the lineup post (DMs are closed)."""
+        lock = self.ctx.get_user_lock(inter.author.id)
+        lock.in_channel = True
+        intro = texts.CHANNEL_BOOKING_INTRO
+        text = f"{intro}\n\n{content}" if content else intro
+        kwargs: dict[str, object] = {"view": view}
+        if embed is not None:
+            kwargs["embed"] = embed
+        try:
+            sent = await inter.followup.send(text, ephemeral=True, **kwargs)
+        except Exception:
+            logger.exception(
+                "LineupPostView: channel booking for %s failed", inter.author.id
+            )
+            view.stop()
+            lock.release()
+            return
+        view.track(inter, sent, text)
 
 
 # ---------------------------------------------------------------------------
@@ -1207,9 +1255,10 @@ class BookingConfirmView(_SlotConfirmView):
         ]
 
         if not remaining:
+            full = texts.EVENT_FULL_CHANNEL if self._in_channel else texts.EVENT_FULL
             self._release_flow()
             await inter.followup.send(
-                texts.EVENT_FULL,
+                full,
                 ephemeral=True,
             )
             return
@@ -1249,6 +1298,7 @@ class BookingConfirmView(_SlotConfirmView):
             self._release_flow()
             return
         self._busy = True  # a second press while this runs gets FLOW_BUSY
+        in_channel = self._in_channel  # read before any release
         await inter.response.defer(ephemeral=True)
 
         # Guard: DB must be available (AC6)
@@ -1273,11 +1323,19 @@ class BookingConfirmView(_SlotConfirmView):
             current, read_ok = None, False
         if read_ok and (current is None or self._slot_index >= current.slot_count):
             self._release_flow()
-            await inter.followup.send(texts.SLOT_NO_LONGER_EXISTS, ephemeral=True)
+            await inter.followup.send(
+                texts.SLOT_NO_LONGER_EXISTS_CHANNEL
+                if in_channel
+                else texts.SLOT_NO_LONGER_EXISTS,
+                ephemeral=True,
+            )
             return
         if current is not None and current.status in FINISHED_STATUSES:
             self._release_flow()
-            await inter.followup.send(texts.EVENT_WAS_CANCELED, ephemeral=True)
+            await inter.followup.send(
+                texts.EVENT_WAS_CANCELED_CHANNEL if in_channel else texts.EVENT_WAS_CANCELED,
+                ephemeral=True,
+            )
             return
 
         # The slot limit is checked inside the claim transaction (admins override
@@ -1297,7 +1355,8 @@ class BookingConfirmView(_SlotConfirmView):
             )
         except DjSlotLimitReached:
             self._release_flow()
-            await inter.followup.send(slot_limit_text(rules.slot_limit_max), ephemeral=True)
+            limit_text = texts.slot_limit_channel_text if in_channel else slot_limit_text
+            await inter.followup.send(limit_text(rules.slot_limit_max), ephemeral=True)
             return
         except Exception:
             logger.exception(
@@ -1319,7 +1378,11 @@ class BookingConfirmView(_SlotConfirmView):
 
         # Send booking confirmed embed (AC3). The booking stands even if this fails.
         try:
-            await inter.followup.send(embed=BookedEmbed(self._event, self._slot_index))
+            booked = BookedEmbed(self._event, self._slot_index, in_channel)
+            if in_channel:
+                await inter.followup.send(embed=booked, ephemeral=True)
+            else:
+                await inter.followup.send(embed=booked)
         except asyncio.CancelledError:
             self._release_flow()
             raise
@@ -1338,7 +1401,7 @@ class BookingConfirmView(_SlotConfirmView):
             try:
                 await self._ctx.log_service.log_booked(
                     inter.author.display_name,
-                    self._event, self._slot_index, "DM",
+                    self._event, self._slot_index, "channel" if in_channel else "DM",
                 )
             except Exception:
                 logger.exception("BookingConfirmView: admin log post failed")

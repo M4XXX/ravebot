@@ -162,7 +162,7 @@ class AdminLogService:
         dj_name: str,
         event: EventInfo,
         slot_index: int,
-        via: Literal["DM", "Notion"],
+        via: Literal["DM", "channel", "Notion"],
     ) -> None:
         await self._post_built(
             lambda: LogEntryEmbed(

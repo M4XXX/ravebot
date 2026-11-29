@@ -363,3 +363,9 @@ async def test_log_event_canceled_posts_one_gold_entry() -> None:
         f"- Nova, slot 1, {texts.slot_when(event, 0)}; slot 2, {texts.slot_when(event, 1)}"
     )
     assert embed.color.value == GOLD
+
+
+def test_log_booked_text_names_the_lineup_channel() -> None:
+    from bot.ui import texts
+
+    assert texts.log_booked_text("Nova", _ev(), 1, "channel").endswith("(via lineup channel)")

@@ -46,6 +46,9 @@ class FlowLock:
         self._since = 0.0
         # Called when a held lock is freed by release() or release_if(); the DM menu hook.
         self.on_release: Callable[[], None] | None = None
+        # The current flow runs in the lineup channel because the user's DMs are closed:
+        # releasing it sends no DM menu. Reset by every acquire.
+        self.in_channel = False
 
     def locked(self) -> bool:
         if self._token and self._clock() - self._since > self._ttl:
@@ -58,10 +61,11 @@ class FlowLock:
         self._issued += 1
         self._token = self._issued
         self._since = self._clock()
+        self.in_channel = False
         return True
 
     def _notify(self) -> None:
-        if self.on_release is None:
+        if self.on_release is None or self.in_channel:
             return
         try:
             self.on_release()
