@@ -1031,9 +1031,11 @@ def _ann_settings_card(
     if values is None:
         channel = str(stored.channel_id) if stored.channel_id else ""
         general_on, start_on = stored.general_enabled, stored.start_enabled
+        publish_on = stored.publish
     else:
         channel = values.get("channel", "")
         general_on, start_on = GENERAL in values, START in values
+        publish_on = "publish" in values
     if stored.channel_id is None:
         current = "No channel is set."
     elif data.channel_name:
@@ -1054,6 +1056,11 @@ def _ann_settings_card(
         )
         + _checkbox(GENERAL, "General announcement (before the event, by the rules)", general_on)
         + _checkbox(START, "Start announcement (when the event starts)", start_on)
+        + _checkbox(
+            "publish",
+            "Publish new announcements to following servers (announcement channels only)",
+            publish_on,
+        )
         + '<div class="actions"><button class="btn" type="submit">Save settings</button></div>'
         "</form>"
         '<p class="muted">Turning the general announcement on creates a default rule '

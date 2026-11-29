@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Option to publish new event announcements to following servers when the announcement channel is a Discord announcement channel: `/announcements publish on|off` or the Announcements page. Off by default.
+
 ### Fixed
 
 - The setup wizard step "Announcement channel" now also offers Discord announcement channels.

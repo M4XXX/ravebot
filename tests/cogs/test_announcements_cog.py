@@ -73,6 +73,7 @@ def _commands(cog):
         "channel": lambda i: cog.ann_channel.callback(cog, i, None),
         "general": lambda i: cog.ann_general.callback(cog, i, "on"),
         "start": lambda i: cog.ann_start.callback(cog, i, "on"),
+        "publish": lambda i: cog.ann_publish.callback(cog, i, "on"),
         "rule_add": lambda i: cog.rule_add.callback(cog, i, 3, "18:00"),
         "rule_edit": lambda i: cog.rule_edit.callback(cog, i, 1, 2, None),
         "rule_remove": lambda i: cog.rule_remove.callback(cog, i, 1),
@@ -87,7 +88,7 @@ async def test_non_admin_refused_for_every_sub_command() -> None:
     names = {c.qualified_name for c in cog.get_slash_commands()}
     assert names == {"announcements"}
     group = cog.get_slash_commands()[0]
-    assert set(group.children) == {"show", "channel", "general", "start", "rule"}
+    assert set(group.children) == {"show", "channel", "general", "start", "publish", "rule"}
     assert set(group.children["rule"].children) == {"add", "edit", "remove"}
 
 
@@ -312,3 +313,30 @@ async def test_loop_skips_in_maintenance_or_without_service() -> None:
     ctx.maintenance = None
     ctx.announcement_service = None
     await cog._announce_cycle()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["on", "off"])
+async def test_publish_switch_is_saved(state) -> None:
+    cog = _cog(_ctx())
+    inter = _inter()
+    set_publish = AsyncMock()
+    with (
+        patch(f"{SET}.load_settings", AsyncMock(return_value=_settings(channel_id=5))),
+        patch(f"{SET}.set_publish", set_publish),
+    ):
+        await cog.ann_publish.callback(cog, inter, state)
+    set_publish.assert_awaited_once_with(cog.ctx.db, 111, state == "on")
+    assert state in _text(inter)
+
+
+@pytest.mark.asyncio
+async def test_show_lists_the_publish_switch() -> None:
+    cog = _cog(_ctx())
+    inter = _inter()
+    with (
+        patch(f"{SET}.load_settings", AsyncMock(return_value=_settings(publish=True))),
+        patch(f"{DB}.list_rules", AsyncMock(return_value=[])),
+    ):
+        await cog.ann_show.callback(cog, inter)
+    assert "Publish to following servers: on" in _text(inter)

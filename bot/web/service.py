@@ -486,8 +486,8 @@ class AdminPageService:
         return channel_id
 
     async def save_announcement_settings(self, raw: dict[str, str]) -> ActionResult:
-        """Channel id (empty clears it, absent keeps it) and the two switches (a key
-        present means on).
+        """Channel id (empty clears it, absent keeps it), the two kind switches and the
+        publish switch (a key present means on).
 
         ``set_enabled`` runs only when a switch changes, so a repeated "on" keeps the
         moment the general announcement was switched on.
@@ -508,6 +508,8 @@ class AdminPageService:
         try:
             if "channel" in raw and channel != current.channel_id:
                 await ann_settings.set_channel(db, guild_id, channel)
+            if ("publish" in raw) != current.publish:
+                await ann_settings.set_publish(db, guild_id, "publish" in raw)
             stored = {GENERAL: current.general_enabled, START: current.start_enabled}
             rule_created = False
             for kind in ANN_KINDS:

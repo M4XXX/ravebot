@@ -809,3 +809,22 @@ async def test_rule_writes_refused_in_maintenance(store, path, fields) -> None:
         resp = await client.post(path, headers=headers, data=_form(csrf, **fields))
     assert resp.status == 503
     assert list(store.rules) == [1] and store.rules[1].days_before == 3
+
+
+async def test_settings_save_and_show_the_publish_switch(store) -> None:
+    sessions, headers, csrf = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        page = await (await client.get("/announcements", headers=headers)).text()
+        assert "checked" not in page.split('name="publish"')[1].split(">")[0]
+        await client.post(
+            "/announcements/settings", headers=headers, allow_redirects=False,
+            data=_form(csrf, channel=str(CHANNEL_ID), publish="on"),
+        )
+        assert store.config["announcement_publish"] == "true"
+        page = await (await client.get("/announcements", headers=headers)).text()
+        assert "checked" in page.split('name="publish"')[1].split(">")[0]
+        await client.post(
+            "/announcements/settings", headers=headers, allow_redirects=False,
+            data=_form(csrf, channel=str(CHANNEL_ID)),
+        )
+    assert store.config["announcement_publish"] == "false"

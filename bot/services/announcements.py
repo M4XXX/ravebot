@@ -78,6 +78,9 @@ _UNKNOWN = "unknown"
 
 _TOO_LONG_PREFIX = "Too long"
 
+# Discord answers a publish over the limit with a long wait; give up instead
+PUBLISH_TIMEOUT_SECONDS = 30.0
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -103,6 +106,7 @@ class AnnouncementService:
         self.log_service = log_service
         self._lock = asyncio.Lock()
         self._reported: set[tuple[Any, ...]] = set()
+        self._publishing: set[asyncio.Task[None]] = set()
 
     def _get_guild_id(self) -> int | None:
         if not self.bot.guilds:
@@ -190,7 +194,9 @@ class AnnouncementService:
         if event.status not in FINISHED_STATUSES:
             for plan in self._new_plans(event, settings, rules, now):
                 if settings.channel_id is not None and (plan.kind, plan.rule_id) not in existing:
-                    await self._claim_and_post(event, plan, settings.channel_id, now)
+                    await self._claim_and_post(
+                        event, plan, settings.channel_id, now, settings.publish
+                    )
         for post in live:
             if post.kind in templates:
                 current = await self._update(
@@ -254,7 +260,12 @@ class AnnouncementService:
     # --- post ---------------------------------------------------------------
 
     async def _claim_and_post(
-        self, event: EventInfo, plan: Plan, channel_id: int, now: datetime.datetime
+        self,
+        event: EventInfo,
+        plan: Plan,
+        channel_id: int,
+        now: datetime.datetime,
+        publish: bool,
     ) -> None:
         post = await ann_db.claim_post(self.db, event.page_id, plan.kind, plan.rule_id, channel_id)
         if post is None:
@@ -273,6 +284,8 @@ class AnnouncementService:
                 await ann_db.release_claim(self.db, post.id)
                 return
             await ann_db.mark_posted(self.db, post.id, message.id, digest(text))
+            if publish:
+                self._start_publish(message)
         except Exception:
             logger.exception(
                 "AnnouncementService: posting %s/%s for %s failed",
@@ -312,6 +325,38 @@ class AnnouncementService:
         if file is not None:
             kwargs["file"] = file
         return await channel.send(**kwargs)
+
+    # --- publish ------------------------------------------------------------
+
+    def _start_publish(self, message: Any) -> None:
+        """Publish in the background: Discord makes a rate limited publish wait (10 per
+        hour per channel), which must not hold up the posting loop."""
+        if message.channel.type != disnake.ChannelType.news:
+            return  # only an announcement channel can be followed
+        task = asyncio.create_task(self._publish(message))
+        self._publishing.add(task)
+        task.add_done_callback(self._publishing.discard)
+
+    async def _publish(self, message: Any) -> None:
+        """Never raises; a failure is reported once and not retried."""
+        try:
+            await asyncio.wait_for(message.publish(), PUBLISH_TIMEOUT_SECONDS)
+        except TimeoutError:
+            await self._report_publish(message.channel.id, "limit")
+        except disnake.Forbidden:
+            await self._report_publish(message.channel.id, "forbidden")
+        except Exception:
+            logger.warning(
+                "AnnouncementService: publish of message %s failed", message.id, exc_info=True
+            )
+            await self._report_publish(message.channel.id, "failed")
+
+    async def _report_publish(self, channel_id: int, reason: str) -> None:
+        await self._report(
+            ("publish", channel_id, reason),
+            texts.announce_publish_problem(channel_id, reason),
+            texts.ANNOUNCE_PUBLISH_TODO,
+        )
 
     # --- edit ---------------------------------------------------------------
 

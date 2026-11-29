@@ -586,6 +586,8 @@ An unknown placeholder stays visible as typed, so a typo is noticed. A line whos
 
 **Check and preview.** The button **Check and preview** under each template checks it on the server and shows the result and the filled message (with the next real event when there is one, otherwise sample data): unknown placeholders, the length and how many characters are left, malformed role mentions, and a warning for `@everyone` and `@here`. **Save always runs the same check first** and refuses a template that cannot be posted, whatever was pressed before. **Reset to default** restores the default template. The page uses no JavaScript, so there is no live checking while typing.
 
+**Publishing.** When the announcement channel is a Discord announcement channel, switch **Publish** on (command or Announcements page) and the bot publishes every new general and start announcement right after posting it, so following servers receive it. It is off by default and does nothing in a normal text channel. Discord allows 10 publishes per hour per channel. If publishing fails, the message stays posted, the admin log says so once, and you can press Publish by hand. The bot does not publish older messages afterwards.
+
 **Commands** (admins only, answers are private):
 
 | Command | What it does |
@@ -593,6 +595,7 @@ An unknown placeholder stays visible as typed, so a typo is noticed. A line whos
 | `/announcements show` | Shows the channel, both switches, the rules and the template state. |
 | `/announcements channel [channel]` | Sets the announcement channel; no value clears it. |
 | `/announcements general on\|off`, `/announcements start on\|off` | Switches a kind. Switching general on without rules creates the default rule. |
+| `/announcements publish on\|off` | Publishes new announcements to following servers (default off). |
 | `/announcements rule add days time` | Adds a rule (`days` 0 to 365, `time` as `HH:MM`). |
 | `/announcements rule edit id [days] [time]`, `/announcements rule remove id` | Changes or removes a rule; the ids are in `/announcements show`. |
 
