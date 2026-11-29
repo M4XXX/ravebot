@@ -962,3 +962,24 @@ async def test_new_post_before_ready_waits_without_a_false_report(env: Env) -> N
     await env.service.refresh([_event()])
     assert env.store.records == {}
     env.log.log_attention.assert_not_awaited()
+
+
+def test_notify_management_also_notifies_the_posters() -> None:
+    ctx = MagicMock()
+    notify_management(ctx)
+    ctx.poster_service.notify_changed.assert_called_once_with()
+
+
+@pytest.mark.parametrize("broken", ["management_lineup_service", "poster_service"])
+def test_one_failing_notification_does_not_stop_the_other(broken: str) -> None:
+    ctx = MagicMock()
+    getattr(ctx, broken).notify_changed.side_effect = RuntimeError("boom")
+    notify_management(ctx)
+    ctx.management_lineup_service.notify_changed.assert_called_once_with()
+    ctx.poster_service.notify_changed.assert_called_once_with()
+
+
+def test_notify_posters_without_a_management_service() -> None:
+    ctx = MagicMock(management_lineup_service=None)
+    notify_management(ctx)
+    ctx.poster_service.notify_changed.assert_called_once_with()

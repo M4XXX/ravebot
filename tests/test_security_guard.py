@@ -81,7 +81,7 @@ def test_every_cog_with_slash_commands_has_its_own_admin_check() -> None:
         assert cls.cog_slash_command_check is not commands.Cog.cog_slash_command_check, (
             f"{cls.__name__} has slash commands but no cog_slash_command_check"
         )
-    assert with_commands >= 4
+    assert with_commands >= 6
 
 
 @pytest.mark.asyncio
@@ -246,7 +246,7 @@ def test_user_views_never_read_another_persons_data_by_id() -> None:
 ANSWER_MODULES = [
     "cogs/admin.py", "cogs/schedule_cog.py", "cogs/setup.py", "cogs/admins_cog.py",
     "ui/management_lineup.py", "ui/schedule_views.py", "ui/log_reply.py", "ui/setup_rules.py",
-    "cogs/announcements_cog.py", "ui/poster_review.py",
+    "cogs/announcements_cog.py", "ui/poster_review.py", "cogs/poster_cog.py",
 ]
 # A public answer is allowed only here: the setup wizard message must stay editable after
 # restarts, which an ephemeral message does not.

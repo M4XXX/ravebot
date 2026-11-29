@@ -93,12 +93,20 @@ class BackgroundService:
         # Oversized images reported by this process: a scan and on_message can both
         # see an image as unknown. Across restarts the stored row prevents a repeat.
         self._oversized: set[int] = set()
+        self._scanning: set[int] = set()  # channels whose history is being read
+
+    def scanning(self, channel_id: int) -> bool:
+        """True while the history of this channel is being read."""
+        return channel_id in self._scanning
 
     async def scan(self, guild_id: int, channel_id: int) -> int:
         """Read the whole channel history; return the number of new usable images.
 
-        Never raises.
+        Returns 0 at once if the channel is already being scanned. Never raises.
         """
+        if channel_id in self._scanning:
+            return 0
+        self._scanning.add(channel_id)
         new = 0
         try:
             known = {
@@ -112,6 +120,8 @@ class BackgroundService:
             await self._report_channel(channel_id)
         except Exception:
             logger.warning("Scan of poster channel %s failed", channel_id, exc_info=True)
+        finally:
+            self._scanning.discard(channel_id)
         return new
 
     async def on_message(self, message: Any) -> None:

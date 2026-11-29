@@ -5,6 +5,7 @@ import pytest
 
 from bot.db import config
 from bot.services import poster_settings as s
+from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.ui import texts
 
@@ -151,7 +152,9 @@ async def test_missing_poster_channel_permission(store, permission):
     assert missing == [texts.poster_missing_permission(LABELS[permission], "posters")]
 
 
-@pytest.mark.parametrize("permission", ["send_messages", "embed_links", "attach_files"])
+@pytest.mark.parametrize(
+    "permission", ["view_channel", "send_messages", "embed_links", "attach_files"]
+)
 async def test_missing_management_channel_permission(store, permission):
     store[(G, MANAGEMENT_CHANNEL_KEY)] = str(MGMT)
     channels = _channels(mgmt=Channel("mgmt", **{permission: False}))
@@ -189,3 +192,49 @@ def test_requirement_texts():
         texts.POSTER_MISSING_INTENT,
     ):
         assert text.endswith(".") and text.count(". ") == 0
+
+
+# --- the announcement channel ------------------------------------------------------------
+
+ANN = 30
+
+
+def _with_announcements(store, mgmt_id=MGMT, announcement=ANN):
+    store[(G, MANAGEMENT_CHANNEL_KEY)] = str(mgmt_id)
+    store[(G, ANNOUNCE_CHANNEL_KEY)] = str(announcement)
+
+
+@pytest.mark.parametrize("permission", ["send_messages", "attach_files"])
+async def test_missing_announcement_channel_permission(store, permission):
+    _with_announcements(store)
+    channels = _channels() | {ANN: Channel("news", **{permission: False})}
+    missing = await s.missing_requirements(None, _guild(channels), _settings())
+    assert missing == [texts.poster_missing_permission(LABELS[permission], "news")]
+
+
+async def test_announcement_channel_needs_nothing_else(store):
+    _with_announcements(store)
+    denied = {"view_channel": True, "read_message_history": False, "embed_links": False}
+    channels = _channels() | {ANN: Channel("news", **denied)}
+    assert await s.missing_requirements(None, _guild(channels), _settings()) == []
+
+
+@pytest.mark.parametrize("value", ["999", "junk"])
+async def test_an_unknown_announcement_channel_is_not_required(store, value):
+    _with_announcements(store, announcement=value)
+    assert await s.missing_requirements(None, _guild(_channels()), _settings()) == []
+
+
+async def test_one_channel_for_both_names_a_permission_once(store):
+    _with_announcements(store, announcement=MGMT)
+    channels = _channels(mgmt=Channel("mgmt", attach_files=False))
+    missing = await s.missing_requirements(None, _guild(channels), _settings())
+    assert missing == [texts.poster_missing_permission("Attach Files", "mgmt")]
+
+
+@pytest.mark.parametrize(
+    "denied,readable",
+    [({}, True), ({"view_channel": False}, False), ({"read_message_history": False}, False)],
+)
+def test_can_read_images(denied, readable):
+    assert s.can_read_images(Channel("posters", **denied), object()) is readable

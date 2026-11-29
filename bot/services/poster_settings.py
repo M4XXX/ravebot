@@ -5,6 +5,7 @@ from typing import Any
 import asyncpg
 
 from bot.db import config
+from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.announcement_template import GENERAL, START
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.ui import texts
@@ -21,8 +22,13 @@ _POSTER_CHANNEL_PERMISSIONS = (
     ("read_message_history", "Read Message History"),
 )
 _MANAGEMENT_CHANNEL_PERMISSIONS = (
+    ("view_channel", "View Channel"),
     ("send_messages", "Send Messages"),
     ("embed_links", "Embed Links"),
+    ("attach_files", "Attach Files"),
+)
+_ANNOUNCEMENT_CHANNEL_PERMISSIONS = (
+    ("send_messages", "Send Messages"),
     ("attach_files", "Attach Files"),
 )
 
@@ -93,16 +99,24 @@ def _missing_permissions(
     ]
 
 
+def can_read_images(channel: Any, me: Any) -> bool:
+    """True if the bot may read the history of the poster image channel."""
+    return not _missing_permissions(channel, me, _POSTER_CHANNEL_PERMISSIONS)
+
+
 async def missing_requirements(
     db: asyncpg.Pool, guild: Any, settings: PosterSettings
 ) -> list[str]:
     """One sentence per unmet requirement; empty if posters can work.
 
-    A configured channel that no longer exists counts as not set.
+    A configured channel that no longer exists counts as not set. The announcement
+    channel is optional and checked only when it is set and exists.
     """
     management_id = _int(await config.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY))
     management = None if management_id is None else guild.get_channel(management_id)
     posters = None if settings.channel_id is None else guild.get_channel(settings.channel_id)
+    announce_id = _int(await config.get_value(db, guild.id, ANNOUNCE_CHANNEL_KEY))
+    announce = None if announce_id is None else guild.get_channel(announce_id)
 
     missing: list[str] = []
     if management is None:
@@ -115,4 +129,6 @@ async def missing_requirements(
         missing += _missing_permissions(posters, guild.me, _POSTER_CHANNEL_PERMISSIONS)
     if management is not None:
         missing += _missing_permissions(management, guild.me, _MANAGEMENT_CHANNEL_PERMISSIONS)
-    return missing
+    if announce is not None:
+        missing += _missing_permissions(announce, guild.me, _ANNOUNCEMENT_CHANNEL_PERMISSIONS)
+    return list(dict.fromkeys(missing))  # one channel may serve two purposes

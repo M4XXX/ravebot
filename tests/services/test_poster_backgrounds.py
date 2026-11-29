@@ -619,3 +619,39 @@ async def test_images_are_decoded_one_at_a_time_off_the_loop(repo, web, monkeypa
     assert results == [(1, b"jpeg")] * 3
     assert state["max"] == 1
     assert threading.get_ident() not in state["threads"]
+
+
+async def test_two_scans_of_a_channel_do_not_run_at_once(repo):
+    channel = Channel(message(100, attachment(1)))
+    release = asyncio.Event()
+    history = channel.history
+
+    def slow(**kwargs):
+        walk = history(**kwargs)
+
+        async def waiting():
+            await release.wait()
+            async for item in walk:
+                yield item
+
+        return waiting()
+
+    channel.history = slow
+    svc, _ = service(channel)
+    assert not svc.scanning(C)
+    first = asyncio.create_task(svc.scan(G, C))
+    await asyncio.sleep(0)
+    assert svc.scanning(C)
+    assert await svc.scan(G, C) == 0
+    release.set()
+    assert await first == 1
+    assert channel.history_limits == [None]
+    assert not svc.scanning(C)
+
+
+async def test_a_failed_scan_is_no_longer_running(repo):
+    channel = Channel()
+    channel.history_error = RuntimeError("boom")
+    svc, _ = service(channel)
+    await svc.scan(G, C)
+    assert not svc.scanning(C)

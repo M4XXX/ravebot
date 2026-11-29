@@ -835,3 +835,37 @@ async def test_on_message_uses_the_menu_service_when_set() -> None:
 
     ctx.menu_service.post_now.assert_awaited_once_with(message.channel, 11111)
     message.channel.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "channel",
+    [disnake.TextChannel, disnake.Thread, disnake.VoiceChannel, disnake.DMChannel],
+)
+async def test_on_message_server_message_never_reaches_the_dm_handling(channel: type) -> None:
+    """With the Message Content Intent server messages carry text and files (posters)."""
+    from bot.cogs.onboarding import OnboardingCog
+
+    ctx = MagicMock()
+    ctx.dj_conversations.has_open_conversation = AsyncMock(return_value=True)
+    ctx.dj_conversations.handle_message = AsyncMock()
+    ctx.log_service.log_user_message = AsyncMock()
+    ctx.menu_service.post_now = AsyncMock()
+    cog = OnboardingCog(ctx)
+    message = MagicMock(spec=disnake.Message)
+    message.guild = MagicMock()
+    message.channel = MagicMock(spec=channel)
+    message.channel.send = AsyncMock()
+    message.author.bot = False
+    message.content = "!help my set"
+    message.attachments = [MagicMock(filename="bg.png")]
+
+    await cog.on_message(message)
+    await asyncio.sleep(0)
+
+    message.channel.send.assert_not_called()
+    ctx.dj_conversations.has_open_conversation.assert_not_awaited()
+    ctx.dj_conversations.handle_message.assert_not_awaited()
+    ctx.log_service.log_user_message.assert_not_awaited()
+    ctx.menu_service.post_now.assert_not_awaited()
+    ctx.get_user_lock.assert_not_called()

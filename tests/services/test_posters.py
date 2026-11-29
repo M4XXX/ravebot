@@ -228,6 +228,10 @@ class FakeBackgrounds:
     def __init__(self, ids: list[int]) -> None:
         self.ids = ids
         self.calls: list[tuple[set[int], set[int]]] = []
+        self.running = False  # a history scan of the channel is running
+
+    def scanning(self, channel_id: int) -> bool:
+        return self.running
 
     async def take(self, guild_id, channel_id, tried, assigned):
         self.calls.append((set(tried), set(assigned)))
@@ -1145,3 +1149,14 @@ async def test_a_deleted_channel_drops_unsaved_review_ids(env) -> None:
     poster = env.repo.versions("ev1")[0]
     assert poster.review_channel_id == OTHER_MGMT
     assert len(env.channels[OTHER_MGMT].sent) == 1
+
+
+async def test_no_background_is_not_reported_while_the_channel_is_scanned(monkeypatch):
+    env = Env(monkeypatch, backgrounds=())
+    env.add_event()
+    env.backgrounds.running = True
+    await env.service.reconcile()
+    env.ctx.log_service.log_attention.assert_not_awaited()
+    env.backgrounds.running = False
+    await env.service.reconcile()
+    env.ctx.log_service.log_attention.assert_awaited_once()

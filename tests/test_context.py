@@ -178,3 +178,11 @@ class TestMenuAfterFlow:
         lock = ctx.get_user_lock(42)
         await lock.acquire()
         lock.release()
+
+
+def test_poster_intent_is_off_by_default() -> None:
+    from unittest.mock import MagicMock
+
+    from bot.context import BotContext
+
+    assert BotContext(config=MagicMock()).poster_intent is False

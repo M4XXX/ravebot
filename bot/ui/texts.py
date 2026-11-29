@@ -1607,6 +1607,53 @@ def poster_missing_permission(permission: str, channel_name: str) -> str:
     return f"I am missing the permission {permission} in #{channel_name}."
 
 
+# /poster commands
+POSTER_ENABLED = "Event posters are now on."
+POSTER_DISABLED = "Event posters are now off. Pictures already posted stay."
+POSTER_INACTIVE_UNTIL = "They stay inactive until this is fixed:"
+POSTER_ALL_MET = "All requirements are met."
+POSTER_CHANNEL_CLEARED = (
+    "Poster image channel cleared. No posters are made until a channel is set."
+)
+
+
+def _poster_missing_lines(missing: Sequence[str]) -> list[str]:
+    return [f"- {item}" for item in missing]
+
+
+def poster_enabled(missing: Sequence[str]) -> str:
+    if not missing:
+        return POSTER_ENABLED
+    return "\n".join([POSTER_ENABLED, POSTER_INACTIVE_UNTIL, *_poster_missing_lines(missing)])
+
+
+def poster_channel_set(mention: str, enabled: bool, missing: Sequence[str]) -> str:
+    lines = [f"Poster image channel set to {mention}."]
+    if not enabled:
+        lines.append("Event posters are off: switch them on with /poster enable.")
+    if missing:
+        lines += [POSTER_INACTIVE_UNTIL, *_poster_missing_lines(missing)]
+    return "\n".join(lines)
+
+
+def poster_show(enabled: bool, channel: str, missing: Sequence[str]) -> str:
+    lines = [
+        f"Event posters: {'on' if enabled else 'off'}",
+        f"Poster image channel: {channel}",
+    ]
+    if missing:
+        lines += ["Missing:", *_poster_missing_lines(missing)]
+    else:
+        lines.append(POSTER_ALL_MET)
+    return "\n".join(lines)
+
+
+def announce_poster_changed(kind: str, on: bool) -> str:
+    if on:
+        return f"The approved poster is attached to new {kind} announcements."
+    return f"No poster is attached to new {kind} announcements."
+
+
 LOG_POSTER_IMAGE_TITLE = "Poster image skipped"
 LOG_POSTER_IMAGE_TODO = (
     "Post another PNG or JPEG of at most 20 MB, 36 megapixels and 12000 px per side "

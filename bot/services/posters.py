@@ -182,8 +182,7 @@ class PosterService:
             return None
         if not await activation.is_active(self.db, guild.id):
             return None
-        intent = bool(getattr(self.ctx, "poster_intent", False))
-        settings = await poster_settings.load(self.db, guild.id, intent)
+        settings = await poster_settings.load(self.db, guild.id, self.ctx.poster_intent)
         if not settings.enabled or settings.channel_id is None:
             return None
         if await poster_settings.missing_requirements(self.db, guild, settings):
@@ -251,6 +250,8 @@ class PosterService:
             others = {b for e, b in assigned.items() if e != event.page_id}
             taken = await self.backgrounds.take(guild.id, settings.channel_id, set(), others)
             if taken is None:
+                if self.backgrounds.scanning(settings.channel_id):
+                    return  # the history is still being read
                 await self._report(
                     ("no_background",),
                     texts.LOG_POSTER_NO_BACKGROUND_TITLE,
@@ -654,8 +655,10 @@ class PosterService:
                 guild = self._guild()
                 if guild is None:
                     return texts.POSTER_REVIEW_OFF
-                intent = bool(getattr(self.ctx, "poster_intent", False))
-                if not (await poster_settings.load(self.db, guild.id, intent)).enabled:
+                settings = await poster_settings.load(
+                    self.db, guild.id, self.ctx.poster_intent
+                )
+                if not settings.enabled:
                     return texts.POSTER_REVIEW_OFF
                 found = await self._reviewable(message_id)
                 if isinstance(found, str):

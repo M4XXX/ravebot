@@ -145,6 +145,8 @@ class BotContext:
     announcement_service: "Any | None" = None
     # PosterService: event posters and their review in the DJ management channel.
     poster_service: "Any | None" = None
+    # True when the bot runs with the Message Content Intent (posters need it).
+    poster_intent: bool = False
     # Set while the stored Notion databases are gone and no new set was approved yet:
     # the reason, and the coroutine function the admin page calls to create a new set.
     notion_problem: str | None = None
