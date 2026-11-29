@@ -17,7 +17,8 @@ def _rule_row(id=1, days=7):
 def _post_row(**kw):
     row = {
         "id": 3, "event_id": "e1", "kind": "general", "rule_id": 1, "channel_id": 9,
-        "message_id": None, "state": "claimed", "digest": "",
+        "message_id": None, "state": "claimed", "digest": "", "with_poster": False,
+        "poster_id": None,
     }
     row.update(kw)
     return row
@@ -83,8 +84,23 @@ async def test_claim_post() -> None:
     assert "INSERT INTO announcement_posts" in sql
     assert "ON CONFLICT DO NOTHING" in sql
     assert "RETURNING" in sql
-    assert args == ["e1", "general", 1, 9]
+    assert args == ["e1", "general", 1, 9, False]
     assert post == a.AnnouncementPost(3, "e1", "general", 1, 9, None, "claimed", "")
+
+
+@pytest.mark.asyncio
+async def test_claim_post_with_poster_and_set_poster() -> None:
+    pool = MagicMock()
+    pool.fetchrow = AsyncMock(return_value=_post_row(with_poster=True, poster_id=4))
+    post = await a.claim_post(pool, "e1", "general", 1, 9, with_poster=True)
+    sql, *args = pool.fetchrow.await_args.args
+    assert "with_poster" in sql
+    assert args == ["e1", "general", 1, 9, True]
+    assert post.with_poster is True and post.poster_id == 4
+    pool.execute = AsyncMock()
+    await a.set_poster(pool, 3, 4)
+    sql, *args = pool.execute.await_args.args
+    assert "SET poster_id = $2" in sql and args == [3, 4]
 
 
 @pytest.mark.asyncio

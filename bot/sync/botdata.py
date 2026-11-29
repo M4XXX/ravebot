@@ -3,7 +3,9 @@
 ``botdata_rows`` reads the mirrored tables from Postgres, one JSON-safe row per record
 (encoding of bot/backup/export.py), keyed ``"<table>:<primary key values joined by :>"``.
 Excluded: ``web_admins`` and ``log_replies`` (never mirrored), ``config`` rows of guild 0
-(Notion database ids and sync state) and ``dj_conversations.logo_image`` (binary).
+(Notion database ids and sync state), ``dj_conversations.logo_image`` (binary) and the
+poster tables (``posters``, ``poster_votes``, ``poster_backgrounds``, ``poster_templates``,
+``poster_assets``; they are part of the backup export only).
 ``restore_botdata`` writes such rows back from Notion pages (rebuild from Notion).
 Hand edits in Notion are never read back during the poll: the cycle overwrites them.
 """
