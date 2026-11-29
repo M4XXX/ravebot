@@ -1589,3 +1589,19 @@ def announce_show(
         f"Start template: {kind(start_custom)}",
     ]
     return "\n".join(lines)
+
+
+# --- event posters ---------------------------------------------------------------------------
+
+POSTER_MISSING_MANAGEMENT_CHANNEL = (
+    "No DJ management channel is set: run /setup and choose one."
+)
+POSTER_MISSING_CHANNEL = "No poster image channel is set: choose one with /poster channel."
+POSTER_MISSING_INTENT = (
+    "The Message Content Intent is off: enable it in the Discord Developer Portal "
+    "and restart the bot."
+)
+
+
+def poster_missing_permission(permission: str, channel_name: str) -> str:
+    return f"I am missing the permission {permission} in #{channel_name}."
