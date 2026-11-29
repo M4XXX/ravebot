@@ -1,0 +1,199 @@
+"""Poster content: event data filled into the template, sample data, content digest."""
+import datetime
+import hashlib
+import json
+import re
+import unicodedata
+import zoneinfo
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+
+from bot.notion.models import EventInfo, SlotInfo
+from bot.poster.fonts import FontLibrary
+from bot.poster.template import Template, to_json
+from bot.timezone import get_timezone
+from bot.ui import texts
+
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+SEPARATOR = "·"
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+ASSET_KEYS = ("club_logo", "qr")
+_NO_TEXT_TYPES = ("lineup", "club_logo", "qr")
+
+
+@dataclass(frozen=True)
+class SlotData:
+    time: str
+    name: str
+    genre: str
+    logo: bytes | None
+
+
+@dataclass(frozen=True)
+class PosterData:
+    texts: dict[str, str]  # element id -> filled text
+    slots: tuple[SlotData, ...]
+
+
+def one_line(value: str | None) -> str:
+    """Single line without control characters: runs of whitespace become one space."""
+    if not value:
+        return ""
+    kept = "".join(" " if unicodedata.category(c) == "Cc" else c for c in value)
+    return " ".join(kept.split())
+
+
+def fill_placeholders(text: str, values: Mapping[str, str]) -> str:
+    """Replace known {placeholders}; unknown ones stay. Empty values drop their separator."""
+    filled = _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), text)
+    parts = [part.strip() for part in filled.split(SEPARATOR)]
+    if len(parts) > 1 and not all(parts):
+        return f" {SEPARATOR} ".join(part for part in parts if part)
+    return filled.strip()
+
+
+def format_time(moment: datetime.datetime | datetime.time, time_format: str) -> str:
+    """`21:00` (24h) or `9pm` / `9:30pm` (12h)."""
+    if time_format != "12h":
+        return f"{moment.hour:02d}:{moment.minute:02d}"
+    hour = moment.hour % 12 or 12
+    suffix = "pm" if moment.hour >= 12 else "am"
+    return f"{hour}{suffix}" if moment.minute == 0 else f"{hour}:{moment.minute:02d}{suffix}"
+
+
+def format_date(day: datetime.date, date_format: str) -> str:
+    if date_format == "iso":
+        return day.isoformat()
+    dmy = day.strftime("%d.%m.%Y")
+    if date_format == "dmy":
+        return dmy
+    return f"{_WEEKDAYS[day.weekday()]} {dmy}"
+
+
+def _zone(name: str) -> datetime.tzinfo:
+    try:
+        return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return get_timezone()
+
+
+def _filled_texts(template: Template, values: Mapping[str, str]) -> dict[str, str]:
+    return {
+        e.id: fill_placeholders(e.text, values)
+        for e in template.elements
+        if e.type not in _NO_TEXT_TYPES
+    }
+
+
+def build_poster_data(
+    event: EventInfo,
+    names: Mapping[int, str],
+    logos: Mapping[int, bytes],
+    template: Template,
+    zone: str,
+) -> PosterData:
+    """Poster content of an event. names and logos are keyed by Discord id."""
+    tz = _zone(zone)
+    starts = [event.slot_start(i).astimezone(tz) for i in range(event.slot_count)]
+    first = starts[0] if starts else datetime.datetime.combine(event.date, event.start, tz)
+    genre = one_line(event.genre)
+    by_number = event.resolved_slots()
+    slots = tuple(
+        SlotData(
+            time=format_time(start, template.time_format),
+            name=_slot_name(by_number.get(n + 1), names),
+            genre=genre,
+            logo=_slot_logo(by_number.get(n + 1), logos),
+        )
+        for n, start in enumerate(starts)
+    )
+    values = {
+        "title": one_line(texts.event_name(event)),
+        "date": format_date(event.date, template.date_format),
+        "start_time": format_time(first, template.time_format),
+        "location": one_line(event.location),
+        "genre": genre,
+        "notes": one_line(event.notes),
+        "timezone": first.tzname() or zone,
+        "dj_count": str(event.slot_count),
+    }
+    return PosterData(texts=_filled_texts(template, values), slots=slots)
+
+
+def _slot_name(slot: SlotInfo | None, names: Mapping[int, str]) -> str:
+    if slot is None or slot.dj_page_id is None:
+        return ""
+    if slot.discord_id is not None and names.get(slot.discord_id):
+        return one_line(names[slot.discord_id])
+    return one_line(slot.dj_name)
+
+
+def _slot_logo(slot: SlotInfo | None, logos: Mapping[int, bytes]) -> bytes | None:
+    if slot is None or slot.dj_page_id is None or slot.discord_id is None:
+        return None
+    return logos.get(slot.discord_id) or None
+
+
+_SAMPLE_NAMES = (
+    "Nova Pulse", "Kira Lumen", "DJ Static", "Midnight Echo", "Vex", "Aurora Byte",
+    "Neon Fox", "Solaris", "Bass Ghost", "Luna Drift", "Orbit 7", "Cyra",
+)
+
+
+def sample_data(count: int, template: Template) -> PosterData:
+    """Poster content with count sample DJs (1 to 100) for previews."""
+    count = max(1, min(count, 100))
+    slots = tuple(
+        SlotInfo(f"sample-{n}", n, f"sample-dj-{n}", _sample_name(n), None)
+        for n in range(1, count + 1)
+    )
+    event = EventInfo(
+        page_id="sample",
+        event_id="2026-11-14 Sample Night",
+        date=datetime.date(2026, 11, 14),
+        status=None,
+        genre="Techno",
+        notes="",
+        slot_count=count,
+        start=datetime.time(20, 0),
+        slot_minutes=60,
+        slots=slots,
+        location="Sample Club",
+    )
+    zone = get_timezone().key
+    return build_poster_data(event, {}, {}, template, zone)
+
+
+def _sample_name(n: int) -> str:
+    base = _SAMPLE_NAMES[(n - 1) % len(_SAMPLE_NAMES)]
+    return base if n <= len(_SAMPLE_NAMES) else f"{base} {n}"
+
+
+def _sha(data: bytes | None) -> str | None:
+    return hashlib.sha256(data).hexdigest() if data else None
+
+
+def input_digest(
+    data: PosterData, template: Template, assets: Mapping[str, bytes], fonts: FontLibrary
+) -> str:
+    """Hash of everything that changes the rendered poster (not the background)."""
+    style = template.lineup
+    slots = [
+        replace(
+            slot,
+            genre=slot.genre if style.show_genre else "",
+            logo=slot.logo if style.show_logos else None,
+        )
+        for slot in data.slots
+    ]
+    font_ids = {e.font for e in template.elements} | {style.name_font, style.detail_font}
+    content = {
+        "texts": dict(sorted(data.texts.items())),
+        "slots": [[s.time, s.name, s.genre, _sha(s.logo)] for s in slots],
+        "template": to_json(template),
+        "assets": {key: _sha(assets.get(key)) for key in ASSET_KEYS},
+        "fonts": {font_id: fonts.digest(font_id) for font_id in sorted(font_ids)},
+        "fallback": fonts.fallback_digest(),
+    }
+    raw = json.dumps(content, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
