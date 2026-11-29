@@ -77,6 +77,16 @@ class FakeChannel:
         self.deleted: set[int] = set()
         self.send_error: Exception | None = None
         self.edit_errors: list[Exception] = []
+        self.fetches: list[int] = []
+        self.fetch_error: Exception | None = None
+
+    async def fetch_message(self, message_id: int) -> FakeMessage:
+        self.fetches.append(message_id)
+        if self.fetch_error is not None:
+            raise self.fetch_error
+        if message_id in self.deleted or message_id not in self.messages:
+            raise _not_found()
+        return self.messages[message_id]
 
     async def send(self, **kwargs) -> FakeMessage:
         if self.send_error is not None:
@@ -1006,3 +1016,132 @@ async def test_unrestorable_buttons_of_a_public_poster_are_logged_once(env) -> N
     assert log.await_count == 1
     assert log.await_args.args[0] == texts.LOG_POSTER_UNBLOCKABLE_TITLE
     assert env.repo.versions("ev1")[0].review_closed is True
+
+
+# --- reviews lost while the bot was not listening ---------------------------------------
+
+
+async def test_a_review_channel_deleted_while_offline_is_posted_in_the_configured_one(
+    env,
+) -> None:
+    """No delete event reached the bot: the pass finds the channel gone and reposts."""
+    env.add_event()
+    await env.service.reconcile()
+    del env.channels[MGMT]  # deleted while offline: not cached, fetch_channel NotFound
+    env.config["management_channel"] = str(OTHER_MGMT)
+    await env.service.reconcile()
+    poster = env.repo.versions("ev1")[0]
+    assert poster.review_closed is False and poster.review_channel_id == OTHER_MGMT
+    assert len(env.channels[OTHER_MGMT].sent) == 1
+    assert env.channels[OTHER_MGMT].sent[0].kwargs["view"] is env.view
+    await env.service.reconcile()
+    assert len(env.channels[OTHER_MGMT].sent) == 1  # no duplicate
+
+
+@pytest.mark.parametrize("cause", ["not_ready", "http", "forbidden"])
+async def test_an_unreachable_review_channel_is_not_treated_as_gone(env, cause) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    env.bot.get_channel = lambda cid: None
+    if cause == "not_ready":
+        env.bot.is_ready = lambda: False
+    else:
+        error = _http_error() if cause == "http" else _forbidden()
+        env.bot.fetch_channel = AsyncMock(side_effect=error)
+    await env.service.reconcile()
+    poster = env.repo.versions("ev1")[0]
+    assert poster.review_message_id == env.sent[0].id and poster.review_channel_id == MGMT
+    assert len(env.sent) == 1
+
+
+async def test_one_channel_lookup_per_distinct_channel_per_pass(env) -> None:
+    env.add_event("ev1", name="A")
+    env.add_event("ev2", name="B")
+    await env.service.reconcile()
+    assert len(env.sent) == 2
+    env.bot.get_channel = lambda cid: None
+    env.bot.fetch_channel = AsyncMock(side_effect=_http_error())
+    await env.service.reconcile()
+    assert env.bot.fetch_channel.await_count == 1
+    await env.service.reconcile()
+    assert env.bot.fetch_channel.await_count == 2
+
+
+async def test_cached_review_channels_cost_no_lookup(env) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    await env.service.reconcile()
+    env.bot.fetch_channel.assert_not_awaited()
+
+
+async def test_a_review_message_deleted_while_offline_is_posted_again_after_a_restart(
+    env,
+) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    first = env.sent[0]
+    env.channels[MGMT].deleted.add(first.id)  # no delete event reached the bot
+    restarted = PosterService(env.ctx, env.bot, env.backgrounds, view=env.view)
+    await restarted.reconcile()
+    assert len(env.sent) == 2
+    assert env.repo.versions("ev1")[0].review_message_id == env.sent[1].id
+    fetches = len(env.channels[MGMT].fetches)
+    await restarted.reconcile()
+    await restarted.reconcile()
+    assert len(env.sent) == 2
+    assert len(env.channels[MGMT].fetches) == fetches  # verified once per process
+
+
+async def test_a_review_message_is_checked_again_after_a_new_session(env) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    env.channels[MGMT].deleted.add(env.sent[0].id)
+    await env.service.reconcile()
+    assert len(env.sent) == 1  # posted by this process: no check
+    await env.service.on_ready()  # new gateway session: deletes may have been missed
+    await env.service.reconcile()
+    assert len(env.sent) == 2
+
+
+@pytest.mark.parametrize("error", ["http", "forbidden"])
+async def test_a_failed_message_check_keeps_the_review(env, error) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    restarted = PosterService(env.ctx, env.bot, env.backgrounds, view=env.view)
+    env.channels[MGMT].fetch_error = _http_error() if error == "http" else _forbidden()
+    await restarted.reconcile()
+    await restarted.reconcile()
+    assert len(env.sent) == 1
+    assert env.repo.versions("ev1")[0].review_message_id == env.sent[0].id
+    # an HTTP error is retried next pass, Forbidden is not asked again
+    assert len(env.channels[MGMT].fetches) == (2 if error == "http" else 1)
+
+
+async def test_a_failed_delete_handling_checks_the_messages_again(env, monkeypatch) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    first = env.sent[0]
+    env.channels[MGMT].deleted.add(first.id)
+
+    async def broken(pool, message_id):
+        raise ConnectionError("db down")
+
+    real = db_posters.get_poster_by_message
+    monkeypatch.setattr(db_posters, "get_poster_by_message", broken)
+    await env.service.on_raw_message_delete(SimpleNamespace(message_id=first.id))
+    monkeypatch.setattr(db_posters, "get_poster_by_message", real)
+    await env.service.reconcile()
+    assert len(env.sent) == 2
+
+
+async def test_a_deleted_channel_drops_unsaved_review_ids(env) -> None:
+    env.add_event()
+    env.repo.fail_set_review = 1
+    await env.service.reconcile()  # sent in MGMT, id not stored
+    env.config["management_channel"] = str(OTHER_MGMT)
+    del env.channels[MGMT]
+    await env.service.on_guild_channel_delete(SimpleNamespace(id=MGMT))
+    await env.service.reconcile()
+    poster = env.repo.versions("ev1")[0]
+    assert poster.review_channel_id == OTHER_MGMT
+    assert len(env.channels[OTHER_MGMT].sent) == 1

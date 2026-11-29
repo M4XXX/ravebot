@@ -131,6 +131,10 @@ class PosterService:
         self._purged_on: datetime.date | None = None
         self._edit_failed: set[int] = set()  # posters whose failed edit was logged
         self._lookup_failed: set[int] = set()  # channels whose failed lookup was logged
+        # Review messages known to exist in this gateway session: deletes of these
+        # arrive as events, so they are not fetched again.
+        self._verified: set[int] = set()
+        self._check_failed: set[int] = set()  # messages whose failed check was logged
 
     @property
     def db(self) -> Any:
@@ -212,6 +216,7 @@ class PosterService:
         posts = await db_ann.list_posts(self.db)
         assigned = await self._assigned(events, today)
         window = today - datetime.timedelta(days=CLOSE_WINDOW_DAYS)
+        lookups: dict[int, tuple[str, Any]] = {}  # one channel lookup per pass
         for event in events:
             if event.date < window:
                 continue
@@ -220,6 +225,7 @@ class PosterService:
                     await self._renew(guild, settings, event, inputs, assigned)
                 await self._close_reviews(event, now, posts)
                 if not _over(event, now):
+                    await self._forget_lost(event, lookups)
                     await self._post_missing(event, configured)
             except Exception:
                 logger.exception("PosterService: event %s failed", event.page_id)
@@ -353,6 +359,51 @@ class PosterService:
             return
         self._reported.discard(("unblockable", poster.id))
         await db_posters.reopen_review(self.db, poster.id)
+
+    async def _forget_lost(
+        self, event: EventInfo, lookups: dict[int, tuple[str, Any]]
+    ) -> None:
+        """Forget the review message of an open version whose channel or message is
+        gone although no delete event arrived (bot offline, disconnected, or the
+        handler failed), so _post_missing posts it again.
+
+        Each channel is resolved once per pass, which costs no API call while it is
+        cached. Each message is fetched once per gateway session. Only Discord's
+        NotFound counts as gone; a failed or forbidden lookup keeps the message.
+        """
+        for poster in await db_posters.list_posters(self.db, event.page_id):
+            message_id, channel_id = poster.review_message_id, poster.review_channel_id
+            if poster.review_closed or message_id is None or channel_id is None:
+                continue
+            if channel_id not in lookups:
+                lookups[channel_id] = await self._resolve_channel(channel_id)
+            state, channel = lookups[channel_id]
+            if state == _GONE or (
+                channel is not None and not await self._message_exists(channel, message_id)
+            ):
+                await db_posters.clear_review_message(self.db, poster.id, message_id)
+
+    async def _message_exists(self, channel: Any, message_id: int) -> bool:
+        """False only when Discord says the message is deleted. Fetched once per
+        session; a forbidden fetch is not asked again, other errors next pass."""
+        if message_id in self._verified:
+            return True
+        try:
+            await channel.fetch_message(message_id)
+        except disnake.NotFound:
+            return False
+        except Exception as exc:
+            if isinstance(exc, disnake.Forbidden):
+                self._verified.add(message_id)
+            if message_id not in self._check_failed:
+                self._check_failed.add(message_id)
+                logger.warning(
+                    "PosterService: checking review message %s failed", message_id, exc_info=True
+                )
+            return True
+        self._check_failed.discard(message_id)
+        self._verified.add(message_id)
+        return True
 
     async def _post_missing(self, event: EventInfo, configured: int | None) -> None:
         """Post the review of every open version that has no review message."""
@@ -521,6 +572,7 @@ class PosterService:
             logger.exception("PosterService: posting the review of %s failed", event.page_id)
             return
         self._unsaved[poster.id] = (channel.id, message.id)
+        self._verified.add(message.id)
         await db_posters.set_review_message(self.db, poster.id, channel.id, message.id)
         self._unsaved.pop(poster.id, None)
 
@@ -564,6 +616,7 @@ class PosterService:
                 )
             return _EDIT_FORBIDDEN if isinstance(exc, disnake.Forbidden) else _EDIT_RETRY
         self._edit_failed.discard(poster.id)
+        self._verified.add(poster.review_message_id)
         return _EDIT_OK
 
     async def _forget_message(self, poster: Poster) -> None:
@@ -727,12 +780,22 @@ class PosterService:
     async def on_raw_bulk_message_delete(self, payload: Any) -> None:
         await self._on_deleted(list(payload.message_ids))
 
+    async def on_ready(self) -> None:
+        """Listener: a new gateway session may have missed message deletes, so every
+        open review message is checked once more on the next pass."""
+        self._verified.clear()
+        self.notify_changed()
+
     async def on_guild_channel_delete(self, channel: Any) -> None:
         """Listener: forget the reviews in a deleted channel; open ones are posted
-        again in the configured channel. Never raises."""
+        again in the configured channel. Never raises. If the database write fails,
+        the next pass finds the channel gone by itself."""
         try:
-            await db_posters.clear_review_channel(self.db, channel.id)
+            self._unsaved = {
+                pid: ids for pid, ids in self._unsaved.items() if ids[0] != channel.id
+            }
             self.notify_changed()
+            await db_posters.clear_review_channel(self.db, channel.id)
         except Exception:
             logger.exception("PosterService: handling a deleted channel failed")
 
@@ -750,6 +813,8 @@ class PosterService:
                 self.notify_changed()
         except Exception:
             logger.exception("PosterService: handling a deleted message failed")
+            self._verified.clear()  # the next pass checks every open review message
+            self.notify_changed()
 
     # --- admin log ----------------------------------------------------------
 
