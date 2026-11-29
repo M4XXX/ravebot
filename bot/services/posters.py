@@ -63,6 +63,10 @@ _FORBIDDEN = "forbidden"
 _PRESENT = "present"
 _GONE = "gone"
 _UNKNOWN = "unknown"
+# Result of _edit_review
+_EDIT_OK = "ok"
+_EDIT_RETRY = "retry"
+_EDIT_FORBIDDEN = "forbidden"
 
 # Rendering needs a lot of memory: one poster at a time in the whole process.
 _RENDER_LIMIT = asyncio.Semaphore(1)
@@ -126,6 +130,7 @@ class PosterService:
         self._fonts: tuple[tuple[tuple[str, str], ...], FontLibrary] | None = None
         self._purged_on: datetime.date | None = None
         self._edit_failed: set[int] = set()  # posters whose failed edit was logged
+        self._lookup_failed: set[int] = set()  # channels whose failed lookup was logged
 
     @property
     def db(self) -> Any:
@@ -332,12 +337,22 @@ class PosterService:
     async def _reopen(self, poster: Poster, event: EventInfo) -> None:
         """Make a closed version that a posted announcement shows blockable again.
 
-        It stays closed in the database until its buttons are really back, so a
-        failed edit is tried again on the next pass.
+        The buttons are restored first and the review is marked open afterwards:
+        whatever fails or is cancelled in between, the version is still closed in
+        the database and the next pass tries again. Votes are refused until then.
         """
+        result = await self._edit_review(replace(poster, review_closed=False), event)
+        if result == _EDIT_FORBIDDEN:
+            await self._report(
+                ("unblockable", poster.id),
+                texts.LOG_POSTER_UNBLOCKABLE_TITLE,
+                texts.log_poster_unblockable_text(event, poster.review_channel_id or 0),
+                texts.LOG_POSTER_UNBLOCKABLE_TODO,
+            )
+        if result != _EDIT_OK:
+            return
+        self._reported.discard(("unblockable", poster.id))
         await db_posters.reopen_review(self.db, poster.id)
-        if not await self._edit_review(replace(poster, review_closed=False), event):
-            await db_posters.close_review(self.db, poster.id)
 
     async def _post_missing(self, event: EventInfo, configured: int | None) -> None:
         """Post the review of every open version that has no review message."""
@@ -457,12 +472,18 @@ class PosterService:
         if not self.bot.is_ready():
             return _UNKNOWN, None
         try:
-            return _PRESENT, await self.bot.fetch_channel(channel_id)
+            channel = await self.bot.fetch_channel(channel_id)
         except disnake.NotFound:
             return _GONE, None
         except Exception:
-            logger.warning("PosterService: channel %s lookup failed", channel_id, exc_info=True)
+            if channel_id not in self._lookup_failed:  # once until a lookup works
+                self._lookup_failed.add(channel_id)
+                logger.warning(
+                    "PosterService: channel %s lookup failed", channel_id, exc_info=True
+                )
             return _UNKNOWN, None
+        self._lookup_failed.discard(channel_id)
+        return _PRESENT, channel
 
     def _review_text(self, poster: Poster, event: EventInfo, closed: str | None = None) -> str:
         accepted = [a for a, v in poster.votes.items() if v == "accept" and self.ctx.is_admin(a)]
@@ -505,20 +526,23 @@ class PosterService:
 
     async def _edit_review(
         self, poster: Poster, event: EventInfo, closed: str | None = None
-    ) -> bool:
+    ) -> str:
         """Show the current votes; a closed review loses its buttons. Never raises.
 
-        True when the message shows this state now or is gone (a deleted message is
-        forgotten, so an open review is posted again); False when the edit could not
-        be made and may work later. A failure is logged once per poster until an
-        edit of it works.
+        _EDIT_OK when the message shows this state now or is gone: a deleted message
+        or channel is forgotten, so an open review is posted again in the configured
+        channel. _EDIT_FORBIDDEN when the bot may not edit it, _EDIT_RETRY when it
+        may work later. A failure is logged once per poster until an edit works.
         """
         if poster.review_message_id is None or poster.review_channel_id is None:
-            return True
+            return _EDIT_OK
         try:
-            _state, channel = await self._resolve_channel(poster.review_channel_id)
+            state, channel = await self._resolve_channel(poster.review_channel_id)
+            if state == _GONE:
+                await self._forget_message(poster)
+                return _EDIT_OK
             if channel is None:
-                return False
+                return _EDIT_RETRY
             kwargs: dict[str, Any] = {
                 "content": self._review_text(poster, event, closed),
                 "allowed_mentions": disnake.AllowedMentions.none(),
@@ -529,10 +553,8 @@ class PosterService:
                 kwargs["view"] = self.view
             await channel.get_partial_message(poster.review_message_id).edit(**kwargs)
         except disnake.NotFound:
-            await db_posters.clear_review_message(self.db, poster.id, poster.review_message_id)
-            if not poster.review_closed:
-                self.notify_changed()
-        except Exception:
+            await self._forget_message(poster)
+        except Exception as exc:
             if poster.id not in self._edit_failed:
                 self._edit_failed.add(poster.id)
                 logger.warning(
@@ -540,9 +562,17 @@ class PosterService:
                     poster.id,
                     exc_info=True,
                 )
-            return False
+            return _EDIT_FORBIDDEN if isinstance(exc, disnake.Forbidden) else _EDIT_RETRY
         self._edit_failed.discard(poster.id)
-        return True
+        return _EDIT_OK
+
+    async def _forget_message(self, poster: Poster) -> None:
+        """The review message is gone; an open review is posted again."""
+        if poster.review_message_id is None:
+            return
+        await db_posters.clear_review_message(self.db, poster.id, poster.review_message_id)
+        if not poster.review_closed:
+            self.notify_changed()
 
     # --- votes and new backgrounds -----------------------------------------
 
@@ -696,6 +726,15 @@ class PosterService:
 
     async def on_raw_bulk_message_delete(self, payload: Any) -> None:
         await self._on_deleted(list(payload.message_ids))
+
+    async def on_guild_channel_delete(self, channel: Any) -> None:
+        """Listener: forget the reviews in a deleted channel; open ones are posted
+        again in the configured channel. Never raises."""
+        try:
+            await db_posters.clear_review_channel(self.db, channel.id)
+            self.notify_changed()
+        except Exception:
+            logger.exception("PosterService: handling a deleted channel failed")
 
     async def _on_deleted(self, message_ids: list[int]) -> None:
         """Forget deleted review messages; open reviews are posted again. Never raises."""

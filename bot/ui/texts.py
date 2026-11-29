@@ -1693,6 +1693,11 @@ LOG_POSTER_NO_BACKGROUND_TITLE = "No poster background"
 LOG_POSTER_NO_BACKGROUND_TODO = "Post a PNG or JPEG image in the poster image channel."
 LOG_POSTER_RENDER_TITLE = "Poster not created"
 LOG_POSTER_RENDER_TODO = "Check the poster layout, the uploaded fonts and the DJ logos."
+LOG_POSTER_UNBLOCKABLE_TITLE = "Public poster cannot be blocked"
+LOG_POSTER_UNBLOCKABLE_TODO = (
+    "Give me View Channel and Send Messages in that channel, or delete the review "
+    "message so that I post it again in the DJ management channel."
+)
 LOG_POSTER_TEMPLATE_TITLE = "Poster layout unreadable"
 LOG_POSTER_TEMPLATE_TEXT = "The stored poster layout cannot be read, so the default layout is used."
 LOG_POSTER_TEMPLATE_TODO = "Save the layout again on the admin page."
@@ -1702,6 +1707,13 @@ def log_poster_no_background_text(event: EventInfo) -> str:
     return (
         f"No poster could be made for {escape_text(event.event_id)}: "
         "no usable background image is left."
+    )
+
+
+def log_poster_unblockable_text(event: EventInfo, channel_id: int) -> str:
+    return (
+        f"An announcement shows a poster of {escape_text(event.event_id)}, but I "
+        f"cannot restore the Accept and Block buttons of its review in <#{channel_id}>."
     )
 
 

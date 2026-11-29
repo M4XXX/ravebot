@@ -164,12 +164,22 @@ async def set_review_message(
 
 
 async def clear_review_message(pool: asyncpg.Pool, poster_id: int, message_id: int) -> None:
-    """Forget a deleted review message; a newer message id stored meanwhile is kept."""
+    """Forget a deleted review message and its channel; a newer message stored
+    meanwhile is kept."""
     await pool.execute(
-        "UPDATE posters SET review_message_id = NULL "
+        "UPDATE posters SET review_message_id = NULL, review_channel_id = NULL "
         "WHERE id = $1 AND review_message_id = $2",
         poster_id,
         message_id,
+    )
+
+
+async def clear_review_channel(pool: asyncpg.Pool, channel_id: int) -> None:
+    """Forget every review message in a deleted channel."""
+    await pool.execute(
+        "UPDATE posters SET review_message_id = NULL, review_channel_id = NULL "
+        "WHERE review_channel_id = $1",
+        channel_id,
     )
 
 

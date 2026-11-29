@@ -100,6 +100,7 @@ class FakeRepo:
         self.template: str | None = None
         self.purged: list[list[str]] = []
         self.fail_set_review = 0
+        self.fail_reopen = 0
         self._next = itertools.count(1)
 
     def _poster(self, row: dict) -> Poster:
@@ -164,11 +165,20 @@ class FakeRepo:
         async def clear_review_message(pool, poster_id, message_id):
             if repo.posters[poster_id]["message"] == message_id:
                 repo.posters[poster_id]["message"] = None
+                repo.posters[poster_id]["channel"] = None
+
+        async def clear_review_channel(pool, channel_id):
+            for row in repo.posters.values():
+                if row["channel"] == channel_id:
+                    row["channel"] = row["message"] = None
 
         async def close_review(pool, poster_id):
             repo.posters[poster_id]["closed"] = True
 
         async def reopen_review(pool, poster_id):
+            if repo.fail_reopen:
+                repo.fail_reopen -= 1
+                raise ConnectionError("db down")
             repo.posters[poster_id]["closed"] = False
 
         async def set_vote(pool, poster_id, admin_id, vote):
@@ -908,3 +918,91 @@ async def test_new_background_is_refused_after_midnight(env) -> None:
     env.now = datetime.datetime.combine(TODAY, datetime.time(0, 30), tzinfo=get_timezone())
     assert await env.service.new_background(env.sent[0].id, ADMIN) == texts.POSTER_NEW_BG_TOO_LATE
     assert len(env.repo.posters) == 1
+
+
+# --- review fixes round 3: deleted channels, lookup errors, reopen order ----------------
+
+
+def _http_error() -> disnake.HTTPException:
+    return disnake.HTTPException(MagicMock(status=500, reason="x"), "oops")
+
+
+async def test_a_reopen_in_a_deleted_channel_posts_the_review_in_the_configured_one(env) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.repo.posts = [_shown(v1.id)]
+    del env.channels[MGMT]  # deleted: get_channel None, fetch_channel NotFound
+    env.config["management_channel"] = str(OTHER_MGMT)
+    await env.service.reconcile()
+    poster = env.repo.versions("ev1")[0]
+    assert poster.review_closed is False
+    assert poster.review_channel_id == OTHER_MGMT
+    reposted = [m for m in env.channels[OTHER_MGMT].sent if m.id == poster.review_message_id]
+    assert len(reposted) == 1 and reposted[0].kwargs["view"] is env.view
+    count = len(env.channels[OTHER_MGMT].sent)
+    await env.service.reconcile()
+    assert len(env.channels[OTHER_MGMT].sent) == count
+
+
+async def test_a_deleted_review_channel_reposts_open_reviews(env) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    env.config["management_channel"] = str(OTHER_MGMT)
+    del env.channels[MGMT]
+    await env.service.on_guild_channel_delete(SimpleNamespace(id=MGMT))
+    await env.service.reconcile()
+    poster = env.repo.versions("ev1")[0]
+    assert poster.review_channel_id == OTHER_MGMT and poster.review_closed is False
+    assert len(env.channels[OTHER_MGMT].sent) == 1
+
+
+async def test_a_channel_lookup_error_is_logged_once_per_channel(env, caplog) -> None:
+    msg = await _reviewed(env)
+    env.bot.get_channel = lambda cid: None
+    env.bot.fetch_channel = AsyncMock(side_effect=_http_error())
+    with caplog.at_level("WARNING", logger="bot.services.posters"):
+        for _ in range(3):
+            await env.service.vote(msg.id, ADMIN, "accept")
+        env.bot.fetch_channel = AsyncMock(return_value=env.channels[MGMT])
+        await env.service.vote(msg.id, ADMIN, "accept")
+        env.bot.fetch_channel = AsyncMock(side_effect=_http_error())
+        await env.service.vote(msg.id, ADMIN, "accept")
+    lookups = [r for r in caplog.records if "lookup failed" in r.getMessage()]
+    assert len(lookups) == 2  # once, and again after a lookup worked in between
+
+
+async def test_a_db_error_during_reopen_is_retried(env) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.repo.posts = [_shown(v1.id)]
+    env.repo.fail_reopen = 1
+    await env.service.reconcile()
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is False
+    assert env.sent[0].edits[-1]["view"] is env.view
+
+
+async def test_buttons_are_restored_before_the_review_is_marked_open(env, monkeypatch) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.repo.posts = [_shown(v1.id)]
+    order = []
+    reopen = db_posters.reopen_review
+
+    async def tracked(pool, poster_id):
+        order.append(("reopen", len(env.sent[0].edits)))
+        await reopen(pool, poster_id)
+
+    monkeypatch.setattr(db_posters, "reopen_review", tracked)
+    edits = len(env.sent[0].edits)
+    await env.service.reconcile()
+    assert order == [("reopen", edits + 1)]
+
+
+async def test_unrestorable_buttons_of_a_public_poster_are_logged_once(env) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.repo.posts = [_shown(v1.id)]
+    env.channels[MGMT].edit_errors = [_forbidden()] * 3
+    for _ in range(3):
+        await env.service.reconcile()
+    log = env.ctx.log_service.log_attention
+    assert log.await_count == 1
+    assert log.await_args.args[0] == texts.LOG_POSTER_UNBLOCKABLE_TITLE
+    assert env.repo.versions("ev1")[0].review_closed is True

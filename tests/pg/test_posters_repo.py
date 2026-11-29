@@ -88,7 +88,19 @@ async def test_clear_review_message_keeps_a_newer_one(pool) -> None:  # noqa: AN
     assert (await db_posters.get_poster(pool, poster.id)).review_message_id == 778
     await db_posters.clear_review_message(pool, poster.id, 778)
     found = await db_posters.get_poster(pool, poster.id)
-    assert found.review_message_id is None and found.review_channel_id == CHANNEL
+    assert found.review_message_id is None and found.review_channel_id is None
+
+
+async def test_clear_review_channel(pool) -> None:  # noqa: ANN001
+    first = await _make(pool, "e1")
+    other = await _make(pool, "e2")
+    await db_posters.set_review_message(pool, first.id, CHANNEL, 1)
+    await db_posters.set_review_message(pool, other.id, CHANNEL + 1, 2)
+    await db_posters.clear_review_channel(pool, CHANNEL)
+    found = await db_posters.get_poster(pool, first.id)
+    assert (found.review_channel_id, found.review_message_id) == (None, None)
+    kept = await db_posters.get_poster(pool, other.id)
+    assert (kept.review_channel_id, kept.review_message_id) == (CHANNEL + 1, 2)
 
 
 async def test_a_second_vote_overwrites_the_first(pool) -> None:  # noqa: ANN001
