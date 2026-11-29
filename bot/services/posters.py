@@ -125,6 +125,7 @@ class PosterService:
         self._unsaved: dict[int, tuple[int, int]] = {}
         self._fonts: tuple[tuple[tuple[str, str], ...], FontLibrary] | None = None
         self._purged_on: datetime.date | None = None
+        self._edit_failed: set[int] = set()  # posters whose failed edit was logged
 
     @property
     def db(self) -> Any:
@@ -311,10 +312,8 @@ class PosterService:
         latest_id = versions[-1].id
         for poster in versions:
             if poster.review_closed:
-                if not ended and poster.id != latest_id and poster.id in posted:
-                    # Closed while its announcement was still being sent
-                    await db_posters.reopen_review(self.db, poster.id)
-                    await self._edit_review(replace(poster, review_closed=False), event)
+                if not ended and poster.id in posted:
+                    await self._reopen(poster, event)
                 continue
             if ended:
                 reason = texts.POSTER_REVIEW_ENDED
@@ -329,6 +328,16 @@ class PosterService:
             if unsaved is not None:  # sent, id never stored: its buttons go too
                 closed = replace(closed, review_channel_id=unsaved[0], review_message_id=unsaved[1])
             await self._edit_review(closed, event, reason)
+
+    async def _reopen(self, poster: Poster, event: EventInfo) -> None:
+        """Make a closed version that a posted announcement shows blockable again.
+
+        It stays closed in the database until its buttons are really back, so a
+        failed edit is tried again on the next pass.
+        """
+        await db_posters.reopen_review(self.db, poster.id)
+        if not await self._edit_review(replace(poster, review_closed=False), event):
+            await db_posters.close_review(self.db, poster.id)
 
     async def _post_missing(self, event: EventInfo, configured: int | None) -> None:
         """Post the review of every open version that has no review message."""
@@ -496,17 +505,20 @@ class PosterService:
 
     async def _edit_review(
         self, poster: Poster, event: EventInfo, closed: str | None = None
-    ) -> None:
+    ) -> bool:
         """Show the current votes; a closed review loses its buttons. Never raises.
 
-        A deleted message is forgotten, so an open review is posted again.
+        True when the message shows this state now or is gone (a deleted message is
+        forgotten, so an open review is posted again); False when the edit could not
+        be made and may work later. A failure is logged once per poster until an
+        edit of it works.
         """
         if poster.review_message_id is None or poster.review_channel_id is None:
-            return
+            return True
         try:
             _state, channel = await self._resolve_channel(poster.review_channel_id)
             if channel is None:
-                return
+                return False
             kwargs: dict[str, Any] = {
                 "content": self._review_text(poster, event, closed),
                 "allowed_mentions": disnake.AllowedMentions.none(),
@@ -521,9 +533,16 @@ class PosterService:
             if not poster.review_closed:
                 self.notify_changed()
         except Exception:
-            logger.warning(
-                "PosterService: editing the review of poster %s failed", poster.id, exc_info=True
-            )
+            if poster.id not in self._edit_failed:
+                self._edit_failed.add(poster.id)
+                logger.warning(
+                    "PosterService: editing the review of poster %s failed",
+                    poster.id,
+                    exc_info=True,
+                )
+            return False
+        self._edit_failed.discard(poster.id)
+        return True
 
     # --- votes and new backgrounds -----------------------------------------
 

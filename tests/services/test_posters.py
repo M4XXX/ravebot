@@ -59,6 +59,8 @@ class FakeMessage:
     async def edit(self, **kwargs) -> None:
         if self.id in self.channel.deleted:
             raise _not_found()
+        if self.channel.edit_errors:
+            raise self.channel.edit_errors.pop(0)
         self.edits.append(kwargs)
 
 
@@ -74,6 +76,7 @@ class FakeChannel:
         self.sent: list[FakeMessage] = []
         self.deleted: set[int] = set()
         self.send_error: Exception | None = None
+        self.edit_errors: list[Exception] = []
 
     async def send(self, **kwargs) -> FakeMessage:
         if self.send_error is not None:
@@ -765,12 +768,87 @@ async def test_a_closed_version_that_became_public_is_reopened(env) -> None:
     edit = env.sent[0].edits[-1]
     assert edit["view"] is env.view and texts.POSTER_REVIEW_OUTDATED not in edit["content"]
     assert await env.service.vote(env.sent[0].id, ADMIN, "block") == texts.POSTER_VOTE_BLOCKED
-    # an ended event is not reopened
-    env.add_event_obj(dataclasses.replace(env.repo.events[0], status="Canceled"))
+
+
+async def _closed_while_claimed(env) -> Poster:
+    """Version 1 closed as outdated while its announcement was claimed without the id."""
+    env.add_event()
     await env.service.reconcile()
-    env.add_event_obj(dataclasses.replace(env.repo.events[0], status="Planned"))
-    env.repo.posts = []
-    assert all(p.review_closed for p in env.repo.versions("ev1")[:2])
+    v1 = env.repo.versions("ev1")[0]
+    env.repo.posts = [_shown(None, state="claimed")]
+    env.rename_dj("ev1", "DJ Renamed")
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True
+    return v1
+
+
+async def test_a_closed_version_of_an_ended_event_is_not_reopened(env) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.add_event_obj(dataclasses.replace(env.repo.events[0], status="Canceled"))
+    env.repo.posts = [_shown(v1.id)]  # posted with version 1, event now canceled
+    edits = len(env.sent[0].edits)
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True
+    assert len(env.sent[0].edits) == edits
+
+
+@pytest.mark.parametrize("failure", ["http", "channel"])
+async def test_a_failed_reopen_edit_is_retried_until_the_buttons_are_back(
+    env, failure
+) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.repo.posts = [_shown(v1.id)]
+    msg = env.sent[0]
+    edits = len(msg.edits)
+    if failure == "http":
+        env.channels[MGMT].edit_errors = [
+            disnake.HTTPException(MagicMock(status=500, reason="x"), "oops")
+        ] * 2
+    else:
+        env.bot.get_channel = lambda cid: None
+        env.bot.is_ready = lambda: False
+    await env.service.reconcile()
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True  # not blockable yet: retried
+    assert len(msg.edits) == edits
+    env.channels[MGMT].edit_errors = []
+    env.bot.get_channel = lambda cid: env.channels.get(cid)
+    env.bot.is_ready = lambda: True
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is False
+    assert msg.edits[-1]["view"] is env.view
+    await env.service.reconcile()
+    assert len(msg.edits) == edits + 1  # no repeated edit once it worked
+    assert env.ctx.log_service.log_attention.await_count == 0
+
+
+async def test_a_failed_edit_is_logged_once(env, caplog) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.repo.posts = [_shown(v1.id)]
+    env.channels[MGMT].edit_errors = [
+        disnake.HTTPException(MagicMock(status=500, reason="x"), "oops")
+    ] * 3
+    with caplog.at_level("WARNING", logger="bot.services.posters"):
+        for _ in range(3):
+            await env.service.reconcile()
+    assert sum("editing the review" in r.getMessage() for r in caplog.records) == 1
+
+
+async def test_the_latest_version_shown_by_a_post_is_reopened(env) -> None:
+    event = env.add_event()
+    await env.service.reconcile()
+    v1 = env.repo.versions("ev1")[0]
+    env.add_event_obj(dataclasses.replace(event, status="Canceled"))
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True
+    # restored with an open lineup: no new version, but the public version 1 is reopened
+    slots = (dataclasses.replace(event.slots[0], dj_page_id=None), *event.slots[1:])
+    env.add_event_obj(dataclasses.replace(event, slots=slots))
+    env.repo.posts = [_shown(v1.id)]
+    await env.service.reconcile()
+    assert len(env.repo.posters) == 1
+    assert env.repo.versions("ev1")[0].review_closed is False
+    assert env.sent[0].edits[-1]["view"] is env.view
 
 
 @pytest.mark.parametrize("cause", ["disabled", "missing", "idle"])
