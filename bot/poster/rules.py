@@ -10,6 +10,7 @@ class PosterState:
     id: int
     approved: bool
     fresh: bool  # the digest matches the event now
+    closed: bool = False  # its review has no buttons: it could not be blocked
 
 
 def is_approved(votes: Mapping[int, str], is_admin: Callable[[int], bool]) -> bool:
@@ -19,8 +20,8 @@ def is_approved(votes: Mapping[int, str], is_admin: Callable[[int], bool]) -> bo
 
 
 def picture_for_new(latest: PosterState | None) -> int | None:
-    """The poster to attach to a new announcement."""
-    if latest is not None and latest.approved and latest.fresh:
+    """The poster to attach to a new announcement; never one whose review is closed."""
+    if latest is not None and latest.approved and latest.fresh and not latest.closed:
         return latest.id
     return None
 

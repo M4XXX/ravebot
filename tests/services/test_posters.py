@@ -648,6 +648,14 @@ async def test_state_for_is_not_fresh_when_the_digest_fails(env, monkeypatch) ->
     assert state.approved is True and state.fresh is False
 
 
+async def test_state_for_reports_a_closed_review(env) -> None:
+    await _reviewed(env)
+    poster = env.repo.versions("ev1")[0]
+    assert (await env.service.state_for(env.repo.events[0])).closed is False
+    env.repo.posters[poster.id]["closed"] = True
+    assert (await env.service.state_for(env.repo.events[0])).closed is True
+
+
 async def test_state_for_of_another_event_is_none(env) -> None:
     await _reviewed(env)
     other = env.add_event("ev2", "Other", booked=False)

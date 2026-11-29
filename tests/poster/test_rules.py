@@ -31,8 +31,8 @@ def test_is_approved(votes, approved):
     assert is_approved(votes, ADMINS.__contains__) is approved
 
 
-def _state(poster_id, approved=False, fresh=True):
-    return PosterState(poster_id, approved, fresh)
+def _state(poster_id, approved=False, fresh=True, closed=False):
+    return PosterState(poster_id, approved, fresh, closed)
 
 
 @pytest.mark.parametrize(
@@ -42,6 +42,8 @@ def _state(poster_id, approved=False, fresh=True):
         (_state(2, approved=True), 2),
         (_state(2), None),
         (_state(2, approved=True, fresh=False), None),
+        # a closed review cannot be blocked: never attached anew
+        (_state(2, approved=True, closed=True), None),
     ],
 )
 def test_picture_for_new(latest, expected):
@@ -69,6 +71,9 @@ def test_picture_for_new(latest, expected):
         ),
         (_state(2, approved=True, fresh=False), None, None),
         (None, _state(1, approved=True, fresh=False), 1),
+        # the shown version stays while approved, even if its review is closed
+        (_state(2, approved=True, closed=True), _state(1, approved=True, closed=True), 1),
+        (_state(2, approved=True, closed=True), None, None),
     ],
 )
 def test_picture_for_edit(latest, shown, expected):

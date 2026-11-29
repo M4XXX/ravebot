@@ -736,7 +736,8 @@ class PosterService:
         """Approval and freshness of a version (default: the newest) of the event.
 
         approved counts the current admins' votes; fresh is True only when the
-        event's digest now equals the version's. Database errors are raised.
+        event's digest now equals the version's; closed tells whether its review
+        has lost its buttons. Database errors are raised.
         """
         if poster_id is None:
             poster = await db_posters.latest_poster(self.db, event.page_id)
@@ -746,7 +747,7 @@ class PosterService:
             return None
         approved = is_approved(poster.votes, self.ctx.is_admin)
         fresh = poster.digest == await self._digest(event)
-        return PosterState(poster.id, approved, fresh)
+        return PosterState(poster.id, approved, fresh, poster.review_closed)
 
     async def file_for(self, poster_id: int) -> disnake.File | None:
         """The rendered image of a version as a Discord file, None once purged."""

@@ -851,3 +851,4 @@ async def test_startup_wires_the_poster_feature() -> None:
         assert (getattr(service, name), name) in listeners
     cogs = [c.args[0] for c in s.bot.add_cog.call_args_list]
     assert any(isinstance(c, PosterCog) and c.bot is s.bot for c in cogs)
+    assert s.ctx.announcement_service.posters is service

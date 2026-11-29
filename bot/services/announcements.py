@@ -19,7 +19,21 @@ an incomplete one is marked `gone`. It is edited on every tick when its digest c
 again), and canceled like the general posts. A bot that was offline posts it late.
 A message deleted by hand (NotFound on edit) is marked `gone` and never reposted.
 Ticks are serialised by a lock, so a row still `claimed` when a tick starts is stale
-and released for a retry. Nothing here raises into the caller.
+and released for a retry (a vote on a poster schedules a tick, which just waits).
+Nothing here raises into the caller.
+
+Posters (only with a poster service and the feature enabled): a new post takes the
+poster when its kind's switch was on at claim time (`with_poster`) and
+`picture_for_new` names a version; a posted one follows `picture_for_edit` while it
+is still edited. The version is stored on the post before it becomes public, so
+its review stays blockable: on the claimed row before the send (the claim is
+released if the send fails), and after an edit right when Discord confirmed it
+(the old version stays recorded while it is still shown). Each version is checked
+again right before it is attached, so a closed review is never attached. With the
+feature disabled pictures stay as they are and new posts get none; a canceled post
+loses its picture. The digest gains "|poster:<id>" only while a poster is shown.
+Poster states are asked once per event and version per tick. A poster failure is
+logged once and the text goes out alone.
 """
 import asyncio
 import datetime
@@ -32,9 +46,11 @@ import disnake
 
 from bot.db import announcements as ann_db
 from bot.db import events as db_events
+from bot.db import posters as db_posters
 from bot.db.announcements import AnnouncementPost, AnnouncementRule
 from bot.notion.models import FINISHED_STATUSES, STATUS_CANCELED, EventInfo
-from bot.services import activation
+from bot.poster.rules import PosterState, picture_for_edit, picture_for_new
+from bot.services import activation, poster_settings
 from bot.services.announcement_settings import (
     AnnouncementSettings,
     is_rule_due,
@@ -49,10 +65,12 @@ from bot.services.announcement_template import (
     render,
 )
 from bot.services.fully_booked import is_fully_booked
+from bot.services.poster_settings import PosterSettings
 from bot.ui import texts
 
 if TYPE_CHECKING:
     from bot.log import AdminLogService
+    from bot.services.posters import PosterService
 
 logger = logging.getLogger(__name__)
 
@@ -97,13 +115,32 @@ def _template_hash(template: str) -> str:
     return digest(template)[:16]
 
 
+def post_digest(text: str, poster_id: int | None) -> str:
+    """Digest of a post's message: the text, plus the poster version while one is shown
+    (so posts without a poster keep the digest they had before posters existed)."""
+    base = digest(text)
+    return base if poster_id is None else f"{base}|poster:{poster_id}"
+
+
 class AnnouncementService:
     """Posts and edits event announcements."""
 
-    def __init__(self, bot: Any, db: Any, log_service: "AdminLogService | None") -> None:
+    def __init__(
+        self,
+        bot: Any,
+        db: Any,
+        log_service: "AdminLogService | None",
+        posters: "PosterService | None" = None,
+    ) -> None:
         self.bot = bot
         self.db = db
         self.log_service = log_service
+        self.posters = posters
+        # Per tick: the poster settings (None: no poster service or not readable) and
+        # the poster states asked so far, by (event, version or None for the newest).
+        self._poster_settings: PosterSettings | None = None
+        self._states: dict[tuple[str, int | None], PosterState | None] = {}
+        self._poster_logged: set[tuple[Any, ...]] = set()
         self._lock = asyncio.Lock()
         self._reported: set[tuple[Any, ...]] = set()
         self._publishing: set[asyncio.Task[None]] = set()
@@ -133,6 +170,8 @@ class AnnouncementService:
             if post.state == CLAIMED:  # ticks are serialised: a leftover claim is stale
                 await ann_db.release_claim(self.db, post.id)
         settings = await load_settings(self.db, guild_id)
+        self._states = {}
+        self._poster_settings = await self._load_poster_settings(guild_id)
         # Existing posts are kept current (edited, canceled) in their stored channel
         # whatever the switches say; the switches and the channel gate new posts only.
         rules = await ann_db.list_rules(self.db, guild_id)
@@ -267,7 +306,10 @@ class AnnouncementService:
         now: datetime.datetime,
         publish: bool,
     ) -> None:
-        post = await ann_db.claim_post(self.db, event.page_id, plan.kind, plan.rule_id, channel_id)
+        post = await ann_db.claim_post(
+            self.db, event.page_id, plan.kind, plan.rule_id, channel_id,
+            with_poster=self._kind_switch(plan.kind),
+        )
         if post is None:
             return  # posted (or skipped) already
         if not is_fully_booked(event):
@@ -279,11 +321,14 @@ class AnnouncementService:
             if text is None:
                 await ann_db.release_claim(self.db, post.id)
                 return
-            message = await self._send_to(channel_id, text)
-            if message is None:
+            poster_id, file = await self._attach_new(event, post)
+            message = await self._send_to(channel_id, text, file)
+            if message is None:  # the release drops the stored version, too
                 await ann_db.release_claim(self.db, post.id)
                 return
-            await ann_db.mark_posted(self.db, post.id, message.id, digest(text))
+            await ann_db.mark_posted(self.db, post.id, message.id, post_digest(text, poster_id))
+            if poster_id is not None:
+                await self._mark_used(poster_id)
             if publish:
                 self._start_publish(message)
         except Exception:
@@ -301,7 +346,9 @@ class AnnouncementService:
                     )
             await ann_db.release_claim(self.db, post.id)
 
-    async def _send_to(self, channel_id: int, text: str) -> Any:
+    async def _send_to(
+        self, channel_id: int, text: str, file: disnake.File | None = None
+    ) -> Any:
         """The sent message, or None (reported once where it helps)."""
         state, channel = await self._resolve_channel(channel_id)
         if state == _CHANNEL_GONE:
@@ -310,7 +357,7 @@ class AnnouncementService:
         if channel is None:
             return None
         try:
-            return await self._send(channel, text)
+            return await self._send(channel, text, file)
         except disnake.Forbidden:
             await self._report_channel(channel_id, _FORBIDDEN)
         except Exception:
@@ -367,21 +414,45 @@ class AnnouncementService:
         text = await self._render(event, plan, now)
         if text is None:
             return False
-        new_digest = digest(text)
-        if new_digest == post.digest:
+        wanted = await self._picture_for_post(event, post)
+        if post_digest(text, wanted) == post.digest:
             return True
-        if await self._edit(post, text):
-            await ann_db.set_digest(self.db, post.id, new_digest)
-            return True
-        return False
+        attach: dict[str, Any] = {}
+        if wanted != post.poster_id:
+            if wanted is None:
+                attach = {"attachments": []}
+            else:
+                file = await self._checked_file(event, wanted)
+                if file is None:  # keep the picture it has; the text still goes out
+                    wanted = post.poster_id
+                    if post_digest(text, wanted) == post.digest:
+                        return True
+                else:
+                    attach = {"attachments": [], "file": file}
+        if not await self._edit(post, text, **attach):
+            return False
+        # Stored right after Discord confirmed: until then the old version is still
+        # shown and stays recorded (blockable); the new one is the newest version,
+        # whose review stays open anyway.
+        if wanted != post.poster_id:
+            await ann_db.set_poster(self.db, post.id, wanted)
+            if wanted is not None:
+                await self._mark_used(wanted)
+        await ann_db.set_digest(self.db, post.id, post_digest(text, wanted))
+        return True
 
     async def _cancel(self, post: AnnouncementPost) -> None:
-        if await self._edit(post, texts.ANNOUNCE_CANCELED):
+        attach: dict[str, Any] = {} if post.poster_id is None else {"attachments": []}
+        if await self._edit(post, texts.ANNOUNCE_CANCELED, **attach):
+            if post.poster_id is not None:
+                await ann_db.set_poster(self.db, post.id, None)
             await ann_db.set_state(self.db, post.id, CANCELED)
 
-    async def _edit(self, post: AnnouncementPost, text: str) -> bool:
+    async def _edit(self, post: AnnouncementPost, text: str, **attach: Any) -> bool:
         """Edit the post's message in its own channel. True when edited.
 
+        `attach` is passed on: attachments=[] removes the picture, with file= it is
+        replaced; without either the attachment stays as it is.
         A message or channel that no longer exists marks the post `gone`; other
         failures keep it `posted` for the next tick.
         """
@@ -395,7 +466,7 @@ class AnnouncementService:
             return False
         try:
             await channel.get_partial_message(post.message_id).edit(
-                content=text, allowed_mentions=ALLOWED_MENTIONS
+                content=text, allowed_mentions=ALLOWED_MENTIONS, **attach
             )
         except disnake.NotFound:
             await ann_db.set_state(self.db, post.id, GONE)  # deleted by hand
@@ -409,6 +480,109 @@ class AnnouncementService:
             )
             return False
         return True
+
+    # --- posters ------------------------------------------------------------
+
+    async def _load_poster_settings(self, guild_id: int) -> PosterSettings | None:
+        if self.posters is None:
+            return None
+        try:
+            # Only the switches are read here; the intent matters to the reviews alone
+            settings = await poster_settings.load(self.db, guild_id, False)
+        except Exception:
+            self._poster_problem(("settings",), "loading the poster settings")
+            return None
+        self._poster_logged.discard(("settings",))
+        return settings
+
+    def _posters_on(self) -> bool:
+        return self._poster_settings is not None and self._poster_settings.enabled
+
+    def _kind_switch(self, kind: str) -> bool:
+        """Whether a post claimed now takes the poster (stored on the post)."""
+        settings = self._poster_settings
+        if settings is None:
+            return False
+        return settings.start if kind == START else settings.general
+
+    async def _state(self, event: EventInfo, poster_id: int | None = None) -> PosterState | None:
+        """Poster state, asked once per event and version per tick; raises on errors."""
+        key = (event.page_id, poster_id)
+        if key not in self._states:
+            assert self.posters is not None
+            self._states[key] = await self.posters.state_for(event, poster_id)
+        return self._states[key]
+
+    async def _picture_for_post(self, event: EventInfo, post: AnnouncementPost) -> int | None:
+        """The version the posted message should show now."""
+        if not post.with_poster or not self._posters_on():
+            return post.poster_id  # unchanged while the feature is off
+        try:
+            latest = await self._state(event)
+            shown = None if post.poster_id is None else await self._state(event, post.poster_id)
+        except Exception:
+            self._poster_problem(("state", event.page_id), f"poster state of {event.page_id}")
+            return post.poster_id
+        self._poster_logged.discard(("state", event.page_id))
+        return picture_for_edit(latest, shown)
+
+    async def _checked_file(self, event: EventInfo, poster_id: int) -> disnake.File | None:
+        """The image of a version that may be attached now: asked again right before the
+        send or edit, so a version blocked or closed meanwhile is not attached."""
+        assert self.posters is not None
+        try:
+            state = await self.posters.state_for(event, poster_id)
+            if picture_for_new(state) != poster_id:
+                return None
+            file = await self.posters.file_for(poster_id)
+        except Exception:
+            self._poster_problem(("file", poster_id), f"poster {poster_id} for {event.page_id}")
+            return None
+        self._poster_logged.discard(("file", poster_id))
+        return file
+
+    async def _attach_new(
+        self, event: EventInfo, post: AnnouncementPost
+    ) -> tuple[int | None, disnake.File | None]:
+        """(version, file) for a claimed post, the version stored on it already;
+        (None, None) for the text alone. Raises only if a stored version cannot be
+        cleared again (the caller releases the claim then)."""
+        if not post.with_poster or not self._posters_on():
+            return None, None
+        try:
+            poster_id = picture_for_new(await self._state(event))
+        except Exception:
+            self._poster_problem(("state", event.page_id), f"poster state of {event.page_id}")
+            return None, None
+        self._poster_logged.discard(("state", event.page_id))
+        if poster_id is None:
+            return None, None
+        try:  # stored first: the claimed post makes the version count as shown
+            await ann_db.set_poster(self.db, post.id, poster_id)
+        except Exception:
+            self._poster_problem(("store", post.id), f"storing poster {poster_id}")
+            return None, None
+        file = await self._checked_file(event, poster_id)
+        if file is None:
+            await ann_db.set_poster(self.db, post.id, None)
+            return None, None
+        return poster_id, file
+
+    async def _mark_used(self, poster_id: int) -> None:
+        """Mark the version's background as used; a failure is only logged."""
+        try:
+            poster = await db_posters.get_poster(self.db, poster_id)
+            if poster is not None:
+                await db_posters.mark_background_used(self.db, poster.background_id)
+        except Exception:
+            self._poster_problem(("used", poster_id), f"marking background of {poster_id}")
+
+    def _poster_problem(self, key: tuple[Any, ...], what: str) -> None:
+        """Log a poster failure once per cause; the announcement goes on without it."""
+        if key in self._poster_logged:
+            return
+        self._poster_logged.add(key)
+        logger.warning("AnnouncementService: %s failed, poster skipped", what, exc_info=True)
 
     # --- channel and reports (local copy of the management lineup helpers) -------
 
