@@ -21,6 +21,7 @@ from bot.services import activation, poster_settings
 from bot.services import posters as svc
 from bot.services.poster_settings import PosterSettings
 from bot.services.posters import PosterService
+from bot.timezone import get_timezone
 from bot.ui import texts
 from tests.conftest import make_real_ctx
 from tests.notion.factories import make_event, make_slot
@@ -164,6 +165,9 @@ class FakeRepo:
         async def close_review(pool, poster_id):
             repo.posters[poster_id]["closed"] = True
 
+        async def reopen_review(pool, poster_id):
+            repo.posters[poster_id]["closed"] = False
+
         async def set_vote(pool, poster_id, admin_id, vote):
             votes = repo.posters[poster_id]["votes"]
             votes.pop(admin_id, None)
@@ -256,7 +260,10 @@ class Env:
         monkeypatch.setattr(db_djs, "get_dj_details", get_dj_details)
         monkeypatch.setattr(db_djs, "get_logo_image", get_logo_image)
         monkeypatch.setattr(svc, "render", fake_render)
-        monkeypatch.setattr(svc, "_today", lambda: TODAY)
+        self.today = TODAY
+        self.now = datetime.datetime(2026, 11, 29, 12, 0, tzinfo=get_timezone())
+        monkeypatch.setattr(svc, "_today", lambda: self.today)
+        monkeypatch.setattr(svc, "_now", lambda: self.now)
 
         self.ctx = make_real_ctx(db=MagicMock())
         self.ctx.is_admin = lambda uid: uid in self.admins
@@ -299,9 +306,9 @@ class Env:
         self.repo.events = [e for e in self.repo.events if e.page_id != event.page_id] + [event]
 
 
-def _shown(poster_id: int) -> AnnouncementPost:
-    """A posted general announcement showing this poster version."""
-    return AnnouncementPost(1, "ev1", "general", None, 9, 99, "posted", "d", True, poster_id)
+def _shown(poster_id: int | None, state: str = "posted") -> AnnouncementPost:
+    """A general announcement (posted by default) showing this poster version."""
+    return AnnouncementPost(1, "ev1", "general", None, 9, 99, state, "d", True, poster_id)
 
 
 @pytest.fixture
@@ -725,3 +732,101 @@ async def test_a_vote_edit_without_a_view_keeps_the_buttons(env) -> None:
     env.service.view = None
     await env.service.vote(msg.id, ADMIN, "accept")
     assert "view" not in msg.edits[-1]
+
+
+# --- review fixes: claimed posts, purge gate, event end ----------------------------------
+
+
+async def test_a_claimed_post_with_the_version_keeps_its_review_open(env) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    v1 = env.repo.versions("ev1")[0]
+    env.repo.posts = [_shown(v1.id, state="claimed")]  # still sending
+    env.rename_dj("ev1", "DJ Renamed")
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is False
+    env.repo.posts = [_shown(v1.id)]  # the send finished
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is False
+    assert await env.service.vote(env.sent[0].id, ADMIN, "block") == texts.POSTER_VOTE_BLOCKED
+
+
+async def test_a_closed_version_that_became_public_is_reopened(env) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    v1 = env.repo.versions("ev1")[0]
+    env.repo.posts = [_shown(None, state="claimed")]  # poster id not stored yet
+    env.rename_dj("ev1", "DJ Renamed")
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True
+    env.repo.posts = [_shown(v1.id)]  # posted with version 1 after all
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is False
+    edit = env.sent[0].edits[-1]
+    assert edit["view"] is env.view and texts.POSTER_REVIEW_OUTDATED not in edit["content"]
+    assert await env.service.vote(env.sent[0].id, ADMIN, "block") == texts.POSTER_VOTE_BLOCKED
+    # an ended event is not reopened
+    env.add_event_obj(dataclasses.replace(env.repo.events[0], status="Canceled"))
+    await env.service.reconcile()
+    env.add_event_obj(dataclasses.replace(env.repo.events[0], status="Planned"))
+    env.repo.posts = []
+    assert all(p.review_closed for p in env.repo.versions("ev1")[:2])
+
+
+@pytest.mark.parametrize("cause", ["disabled", "missing", "idle"])
+async def test_old_images_are_purged_even_when_posters_cannot_work(env, cause) -> None:
+    env.add_event("old", date=TODAY - datetime.timedelta(days=8))
+    if cause == "disabled":
+        env.settings = dataclasses.replace(env.settings, enabled=False)
+    elif cause == "missing":
+        env.missing = ["no channel"]
+    else:
+        env.active = False
+    await env.service.reconcile()
+    assert env.repo.purged == [["old"]]
+
+
+async def test_no_purge_during_maintenance(env) -> None:
+    env.add_event("old", date=TODAY - datetime.timedelta(days=8))
+    env.ctx.maintenance = "restoring"
+    await env.service.reconcile()
+    assert env.repo.purged == []
+
+
+async def test_review_stays_open_until_the_event_ends_after_midnight(env) -> None:
+    night = TODAY - datetime.timedelta(days=1)
+    env.today = night
+    env.now = datetime.datetime.combine(night, datetime.time(12, 0), tzinfo=get_timezone())
+    env.add_event(date=night, start=datetime.time(23, 0))  # 2 slots: ends 01:00
+    await env.service.reconcile()
+    msg = env.sent[0]
+    env.today = TODAY
+    env.now = datetime.datetime.combine(TODAY, datetime.time(0, 30), tzinfo=get_timezone())
+    env.rename_dj("ev1", "Late change")
+    await env.service.reconcile()
+    assert len(env.repo.posters) == 1  # no new version for yesterday's event
+    assert env.repo.versions("ev1")[0].review_closed is False
+    assert await env.service.vote(msg.id, ADMIN, "block") == texts.POSTER_VOTE_BLOCKED
+    env.now = datetime.datetime.combine(TODAY, datetime.time(1, 0), tzinfo=get_timezone())
+    assert await env.service.vote(msg.id, ADMIN, "accept") == texts.POSTER_REVIEW_CLOSED
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True
+
+
+async def test_an_event_that_ended_earlier_today_gets_no_new_versions(env) -> None:
+    env.add_event(date=TODAY, start=datetime.time(8, 0))  # ends 10:00, now is 12:00
+    await env.service.reconcile()
+    await env.service.reconcile()
+    assert env.repo.posters == {} and env.sent == []
+
+
+async def test_new_background_is_refused_after_midnight(env) -> None:
+    night = TODAY - datetime.timedelta(days=1)
+    env.today = night
+    env.now = datetime.datetime.combine(night, datetime.time(12, 0), tzinfo=get_timezone())
+    env.add_event(date=night, start=datetime.time(23, 0))
+    await env.service.reconcile()
+    env.today = TODAY
+    env.now = datetime.datetime.combine(TODAY, datetime.time(0, 30), tzinfo=get_timezone())
+    assert await env.service.new_background(env.sent[0].id, ADMIN) == texts.POSTER_NEW_BG_TOO_LATE
+    assert len(env.repo.posters) == 1

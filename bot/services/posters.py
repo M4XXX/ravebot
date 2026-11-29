@@ -39,6 +39,7 @@ from bot.poster.render import render
 from bot.poster.rules import PosterState, is_approved
 from bot.poster.template import Template, TemplateError, default_template, from_json
 from bot.services import activation, poster_settings
+from bot.services.announcement_template import event_end
 from bot.services.fully_booked import is_fully_booked
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.poster_backgrounds import BackgroundService
@@ -54,6 +55,7 @@ PURGE_AFTER_DAYS = 7
 CLOSE_WINDOW_DAYS = 30
 VOTES = ("accept", "block")
 POSTED = "posted"
+CLAIMED = "claimed"
 FILENAME = "poster.jpg"
 
 _MISSING = "missing"
@@ -70,12 +72,26 @@ def _today() -> datetime.date:
     return local_today()
 
 
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
+
 def _ended(event: EventInfo, today: datetime.date) -> bool:
+    """Done, canceled or dated before today: no new versions."""
     return event.status in FINISHED_STATUSES or event.date < today
 
 
-def _eligible(event: EventInfo, today: datetime.date) -> bool:
-    return not _ended(event, today) and is_fully_booked(event)
+def _over(event: EventInfo, now: datetime.datetime) -> bool:
+    """Done, canceled or past its end: reviews close and votes are refused.
+
+    An event running past midnight stays open until its last slot ends, because
+    its start announcement (and its picture) is edited until then.
+    """
+    return event.status in FINISHED_STATUSES or event_end(event) <= now
+
+
+def _eligible(event: EventInfo, today: datetime.date, now: datetime.datetime) -> bool:
+    return not _ended(event, today) and not _over(event, now) and is_fully_booked(event)
 
 
 @dataclass(frozen=True)
@@ -171,8 +187,9 @@ class PosterService:
         try:
             async with self._lock:
                 guild = self._guild()
-                if guild is None:
+                if guild is None or getattr(self.ctx, "maintenance", None):
                     return
+                await self._purge()  # also while posters are off or not ready
                 settings = await self._settings(guild)
                 if settings is None:
                     return
@@ -182,6 +199,7 @@ class PosterService:
 
     async def _reconcile(self, guild: Any, settings: PosterSettings) -> None:
         today = _today()
+        now = _now()
         events = await db_events.list_events(self.db, include_past=True)
         inputs = await self._inputs(guild.id)
         configured = await self._management_channel(guild.id)
@@ -192,14 +210,13 @@ class PosterService:
             if event.date < window:
                 continue
             try:
-                if _eligible(event, today):
+                if _eligible(event, today, now):
                     await self._renew(guild, settings, event, inputs, assigned)
-                await self._close_reviews(event, today, posts)
-                if not _ended(event, today):
+                await self._close_reviews(event, now, posts)
+                if not _over(event, now):
                     await self._post_missing(event, configured)
             except Exception:
                 logger.exception("PosterService: event %s failed", event.page_id)
-        await self._purge(events, today)
 
     async def _renew(
         self,
@@ -277,20 +294,27 @@ class PosterService:
         )
 
     async def _close_reviews(
-        self, event: EventInfo, today: datetime.date, posts: list[Any]
+        self, event: EventInfo, now: datetime.datetime, posts: list[Any]
     ) -> None:
+        """Close outdated and ended reviews; reopen an outdated one that became public.
+
+        A post being sent ("claimed") that carries a version shows it, too: the
+        version may become public any moment and must stay blockable.
+        """
         versions = await db_posters.list_posters(self.db, event.page_id)
         if not versions:
             return
-        ended = _ended(event, today)
-        shown = {
-            p.poster_id
-            for p in posts
-            if p.event_id == event.page_id and p.state == POSTED and p.poster_id is not None
-        }
+        ended = _over(event, now)
+        mine = [p for p in posts if p.event_id == event.page_id and p.poster_id is not None]
+        posted = {p.poster_id for p in mine if p.state == POSTED}
+        shown = posted | {p.poster_id for p in mine if p.state == CLAIMED}
         latest_id = versions[-1].id
         for poster in versions:
             if poster.review_closed:
+                if not ended and poster.id != latest_id and poster.id in posted:
+                    # Closed while its announcement was still being sent
+                    await db_posters.reopen_review(self.db, poster.id)
+                    await self._edit_review(replace(poster, review_closed=False), event)
                 continue
             if ended:
                 reason = texts.POSTER_REVIEW_ENDED
@@ -312,14 +336,23 @@ class PosterService:
             if not poster.review_closed and poster.review_message_id is None:
                 await self._post_review(poster, event, configured)
 
-    async def _purge(self, events: list[EventInfo], today: datetime.date) -> None:
-        """Once a day: drop the images of events older than PURGE_AFTER_DAYS."""
+    async def _purge(self) -> None:
+        """Once a day: drop the images of events older than PURGE_AFTER_DAYS.
+
+        Runs whether posters are on or not; a failure is logged and retried next time.
+        """
+        today = _today()
         if self._purged_on == today:
             return
-        limit = today - datetime.timedelta(days=PURGE_AFTER_DAYS)
-        old = [e.page_id for e in events if e.date < limit]
-        if old:
-            await db_posters.purge_images(self.db, old)
+        try:
+            events = await db_events.list_events(self.db, include_past=True)
+            limit = today - datetime.timedelta(days=PURGE_AFTER_DAYS)
+            old = [e.page_id for e in events if e.date < limit]
+            if old:
+                await db_posters.purge_images(self.db, old)
+        except Exception:
+            logger.exception("PosterService: purging old poster images failed")
+            return
         self._purged_on = today
 
     # --- poster content -----------------------------------------------------
@@ -502,7 +535,7 @@ class PosterService:
         if poster.review_closed:
             return texts.POSTER_REVIEW_CLOSED
         event = await db_events.get_event(self.db, poster.event_id)
-        if event is None or _ended(event, _today()):
+        if event is None or _over(event, _now()):
             return texts.POSTER_REVIEW_CLOSED
         return poster, event
 
@@ -563,9 +596,11 @@ class PosterService:
         latest = await db_posters.latest_poster(self.db, event.page_id)
         if latest is None or latest.id != poster.id:
             return texts.POSTER_NEW_BG_NOT_LATEST
+        today = _today()
+        if _ended(event, today):  # running past midnight: no new versions
+            return texts.POSTER_NEW_BG_TOO_LATE
         if not is_fully_booked(event):
             return texts.POSTER_NEW_BG_NOT_FULL
-        today = _today()
         events = await db_events.list_events(self.db, include_past=True)
         others = {
             b for e, b in (await self._assigned(events, today)).items() if e != event.page_id
@@ -584,7 +619,7 @@ class PosterService:
         created = await self._create(event, data, digest, background_id, background, inputs)
         if created is None:
             return texts.POSTER_NEW_BG_FAILED
-        await self._close_reviews(event, today, await db_ann.list_posts(self.db, event.page_id))
+        await self._close_reviews(event, _now(), await db_ann.list_posts(self.db, event.page_id))
         await self._post_missing(event, await self._management_channel(guild.id))
         return texts.POSTER_NEW_BG_DONE
 
@@ -622,9 +657,10 @@ class PosterService:
             return 0
         inputs = await self._inputs(guild.id, template)
         today = _today()
+        now = _now()
         count = 0
         for event in await db_events.list_events(self.db):
-            if not _eligible(event, today):
+            if not _eligible(event, today, now):
                 continue
             latest = await db_posters.latest_poster(self.db, event.page_id)
             if latest is None:

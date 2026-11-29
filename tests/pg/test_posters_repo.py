@@ -77,6 +77,8 @@ async def test_blobs_review_message_and_close(pool) -> None:  # noqa: ANN001
     assert (found.review_channel_id, found.review_message_id) == (CHANNEL, 777)
     await db_posters.close_review(pool, poster.id)
     assert (await db_posters.get_poster(pool, poster.id)).review_closed is True
+    await db_posters.reopen_review(pool, poster.id)
+    assert (await db_posters.get_poster(pool, poster.id)).review_closed is False
 
 
 async def test_clear_review_message_keeps_a_newer_one(pool) -> None:  # noqa: ANN001

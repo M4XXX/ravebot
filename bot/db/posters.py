@@ -177,6 +177,10 @@ async def close_review(pool: asyncpg.Pool, poster_id: int) -> None:
     await pool.execute("UPDATE posters SET review_closed = true WHERE id = $1", poster_id)
 
 
+async def reopen_review(pool: asyncpg.Pool, poster_id: int) -> None:
+    await pool.execute("UPDATE posters SET review_closed = false WHERE id = $1", poster_id)
+
+
 async def set_vote(pool: asyncpg.Pool, poster_id: int, admin_id: int, vote: str) -> None:
     await pool.execute(
         "INSERT INTO poster_votes (poster_id, admin_id, vote) VALUES ($1, $2, $3) "

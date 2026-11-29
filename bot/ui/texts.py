@@ -1651,6 +1651,7 @@ POSTER_VOTE_ACCEPTED_OUTDATED = (
 )
 POSTER_ACTION_FAILED = "That did not work. Please try again."
 POSTER_NEW_BG_NOT_LATEST = "Only the newest version of this poster can get a new background."
+POSTER_NEW_BG_TOO_LATE = "The event date has passed, so no new poster is made."
 POSTER_NEW_BG_NOT_FULL = "The lineup is not fully booked, so no new poster is made."
 POSTER_NO_OTHER_BACKGROUND = (
     "There is no other background image. Post one in the poster image channel."
