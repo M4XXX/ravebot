@@ -128,3 +128,66 @@ def test_long_name_does_not_enter_logo_area(fonts: FontLibrary, count: int):
     two = render_image(long, template, black, {}, fonts)
     assert one.tobytes() != two.tobytes()
     assert _logo_columns(one, count, template) == _logo_columns(two, count, template)
+
+
+def _big_png(width: int, height: int) -> bytes:
+    out = io.BytesIO()
+    Image.new("1", (width, height), 1).save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
+def test_images_above_the_pixel_cap_are_rejected_before_decoding(monkeypatch):
+    from bot.poster import render as render_module
+
+    huge = _big_png(12000, 12000)  # 144 MP
+    loads = []
+    original = Image.Image.load
+
+    def counting_load(self):
+        loads.append(self.size)
+        return original(self)
+
+    monkeypatch.setattr(Image.Image, "load", counting_load)
+    assert render_module._open(huge, render_module.BACKGROUND_MAX_PIXELS) is None
+    assert render_module._open(huge, render_module.LOGO_MAX_PIXELS) is None
+    assert (12000, 12000) not in loads
+    medium = _big_png(5000, 5000)  # 25 MP: a background, but too big for a logo
+    assert render_module._open(medium, render_module.LOGO_MAX_PIXELS) is None
+    assert render_module._open(medium, render_module.BACKGROUND_MAX_PIXELS) is not None
+
+
+def test_only_known_image_formats_are_decoded():
+    from bot.poster import render as render_module
+
+    out = io.BytesIO()
+    Image.new("RGB", (20, 20), (1, 2, 3)).save(out, "BMP")
+    assert render_module._open(out.getvalue(), render_module.LOGO_MAX_PIXELS) is None
+    assert render_module._open(_png(), render_module.LOGO_MAX_PIXELS) is not None
+
+
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
+def test_render_skips_huge_images(fonts: FontLibrary):
+    template = replace(default_template(), darken=0)
+    huge = _big_png(12000, 12000)
+    data = sample_data(2, template)
+    data = replace(data, slots=tuple(replace(s, logo=huge) for s in data.slots))
+    image = render_image(data, template, huge, {"club_logo": huge, "qr": huge}, fonts)
+    assert image.getpixel((5, 5)) == (0x1A, 0x1A, 0x2E)
+    club = next(e for e in template.elements if e.id == "club_logo")
+    assert image.getpixel((club.x + club.w // 2, club.y + club.h // 2)) == (0x1A, 0x1A, 0x2E)
+
+
+def test_fitting_loads_few_font_sizes(fonts: FontLibrary):
+    """Each loaded size of a big fallback font costs megabytes: probe sizes are estimated."""
+    from bot.poster.render import _Text
+
+    text = _Text(fonts, outline=True)
+    box = Box("name", 0, 0, 304, 110)
+    finals = set()
+    for n in range(20):
+        line = text.fit("ねこ" * (1 + n % 7), "michroma", 88, 44, box, True)
+        assert line is not None and text.fits(line, box)
+        finals.add(line.size)
+    jp_sizes = {size for font_id, size in text.cache if font_id == "noto_sans_jp"}
+    assert len(jp_sizes) <= len(finals) + 2, (sorted(jp_sizes), sorted(finals))

@@ -25,6 +25,9 @@ LINE_GAP = 2
 ELLIPSIS = "…"
 BOLD_TYPES = ("title", "subtitle")
 TEXT_TYPES = ("title", "date", "subtitle", "footer", "text")
+IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "GIF")
+BACKGROUND_MAX_PIXELS = 40_000_000
+LOGO_MAX_PIXELS = 16_000_000  # DJ logos, club logo and QR code
 
 
 @dataclass(frozen=True)
@@ -186,6 +189,27 @@ class _Text:
     def _largest(
         self, text: str, font_id: str, low: int, high: int, box: Box, bold: bool
     ) -> _Line | None:
+        """Largest fitting size in [low, high], or None.
+
+        Text size scales almost linearly, so the size is estimated from one
+        measurement and then checked; this keeps the number of loaded font sizes
+        small (a loaded size of a large fallback font costs megabytes). A poor
+        estimate falls back to a binary search.
+        """
+        line = self.line(text, font_id, high, bold)
+        if self.fits(line, box):
+            return line
+        left, top, right, bottom = line.ink
+        ratio = min(box.w / max(right - left, 1), box.h / max(bottom - top, 1))
+        size = max(low, min(high - 1, int(high * ratio)))
+        for _ in range(3):
+            if size < low:
+                return None
+            line = self.line(text, font_id, size, bold)
+            if self.fits(line, box):
+                return line
+            size -= 1
+        high = size
         found = None
         while low <= high:
             middle = (low + high) // 2
@@ -228,12 +252,23 @@ class _Text:
 
 # --- images ---
 
-def _open(data: bytes | None) -> Image.Image | None:
-    """Decoded image, or None when missing or not decodable."""
+def _open(
+    data: bytes | None, max_pixels: int, target: tuple[int, int] | None = None
+) -> Image.Image | None:
+    """Decoded image, or None when missing, not decodable or above max_pixels.
+
+    The size is checked from the header before any pixel is decoded, so a small
+    file claiming huge dimensions costs nothing. Large JPEGs decode at a reduced
+    scale that still covers target.
+    """
     if not data:
         return None
     try:
-        image = Image.open(io.BytesIO(data))
+        image = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
+        if image.width * image.height > max_pixels:
+            return None
+        if target is not None and image.format == "JPEG":
+            image.draft("RGB", target)
         image.load()
         return ImageOps.exif_transpose(image)
     except Exception:
@@ -241,7 +276,7 @@ def _open(data: bytes | None) -> Image.Image | None:
 
 
 def _background(data: bytes | None, darken: int) -> Image.Image:
-    image = _open(data)
+    image = _open(data, BACKGROUND_MAX_PIXELS, CANVAS)
     if image is None:
         canvas = Image.new("RGB", CANVAS, FALLBACK_BACKGROUND)
     else:
@@ -255,8 +290,10 @@ def _paste_fitted(
     canvas: Image.Image, data: bytes | None, box: Box, resample: Image.Resampling
 ) -> None:
     """Scale the image to fit inside box (up or down), centred; skip undecodable data."""
-    image = _open(data)
-    if image is None or box.w <= 0 or box.h <= 0:
+    if box.w <= 0 or box.h <= 0:
+        return
+    image = _open(data, LOGO_MAX_PIXELS, (box.w, box.h))
+    if image is None:
         return
     image = image.convert("RGBA")
     scale = min(box.w / image.width, box.h / image.height)

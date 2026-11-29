@@ -6,7 +6,7 @@ import re
 import unicodedata
 import zoneinfo
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from bot.notion.models import EventInfo, SlotInfo
 from bot.poster.fonts import FontLibrary
@@ -176,22 +176,33 @@ def _sha(data: bytes | None) -> str | None:
 def input_digest(
     data: PosterData, template: Template, assets: Mapping[str, bytes], fonts: FontLibrary
 ) -> str:
-    """Hash of everything that changes the rendered poster (not the background)."""
+    """Hash of everything drawn on the poster (not the background).
+
+    Content of disabled or missing elements is left out, so changing it alone
+    keeps the digest. The template itself is always included.
+    """
+    enabled = [e for e in template.elements if e.enabled]
+    types = {e.type for e in enabled}
+    text_ids = {e.id for e in enabled if e.type not in _NO_TEXT_TYPES}
+    font_ids = {e.font for e in enabled if e.type not in _NO_TEXT_TYPES}
     style = template.lineup
-    slots = [
-        replace(
-            slot,
-            genre=slot.genre if style.show_genre else "",
-            logo=slot.logo if style.show_logos else None,
-        )
-        for slot in data.slots
-    ]
-    font_ids = {e.font for e in template.elements} | {style.name_font, style.detail_font}
+    slots = []
+    if "lineup" in types:
+        font_ids |= {style.name_font, style.detail_font}
+        slots = [
+            [
+                s.time,
+                s.name,
+                s.genre if style.show_genre else "",
+                _sha(s.logo) if style.show_logos else None,
+            ]
+            for s in data.slots
+        ]
     content = {
-        "texts": dict(sorted(data.texts.items())),
-        "slots": [[s.time, s.name, s.genre, _sha(s.logo)] for s in slots],
+        "texts": {k: v for k, v in sorted(data.texts.items()) if k in text_ids},
+        "slots": slots,
         "template": to_json(template),
-        "assets": {key: _sha(assets.get(key)) for key in ASSET_KEYS},
+        "assets": {key: _sha(assets.get(key)) for key in ASSET_KEYS if key in types},
         "fonts": {font_id: fonts.digest(font_id) for font_id in sorted(font_ids)},
         "fallback": fonts.fallback_digest(),
     }

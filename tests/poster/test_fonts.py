@@ -53,3 +53,13 @@ def test_every_font_file_has_its_licence():
         assert licence.is_file(), font.name
         assert "SIL Open Font License, Version 1.1" in licence.read_text(encoding="utf-8")
     assert not list(FONT_DIR.glob("*thnocentric*"))
+
+
+def test_fonts_are_loaded_from_files_not_copied_per_size():
+    upload = (FONT_DIR / "orbitron.ttf").read_bytes()
+    library = FontLibrary({"mine": upload})
+    for font_id, text in (("michroma", "DJ ねこ"), ("mine", "Mine")):
+        for size in (20, 21):
+            for _, font in library.runs(text, font_id, size):
+                assert isinstance(font.path, str), font_id
+                assert not hasattr(font, "font_bytes"), font_id

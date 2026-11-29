@@ -144,3 +144,35 @@ def test_digest_includes_used_font_files():
     # A builtin id cannot be replaced by an upload.
     same = FontLibrary({"michroma": (FONT_DIR / "audiowide.ttf").read_bytes()})
     assert input_digest(data, template, {}, same) == input_digest(data, template, {}, one)
+
+
+def _with(template: Template, element_id: str, **changes) -> Template:
+    elements = tuple(
+        replace(e, **changes) if e.id == element_id else e for e in template.elements
+    )
+    return replace(template, elements=elements)
+
+
+def test_digest_ignores_content_that_is_not_drawn(fonts: FontLibrary):
+    from bot.poster.template import Element
+
+    note_box = Element("text1", "text", 32, 1500, 1016, 60, enabled=False, text="{notes}")
+    template = default_template()
+    template = replace(template, elements=(*template.elements, note_box))
+
+    def digest(tpl, event=None, logos=LOGOS, assets=None) -> str:
+        data = build_poster_data(event or _event(), NAMES, logos, tpl, ZONE)
+        return input_digest(data, tpl, assets or {"club_logo": b"c", "qr": b"q"}, fonts)
+
+    # Disabled text element using {notes}.
+    assert digest(template) == digest(template, event=_event(notes="Other"))
+    enabled = _with(template, "text1", enabled=True)
+    assert digest(enabled) != digest(enabled, event=_event(notes="Other"))
+    # Disabled club logo and QR code.
+    hidden = _with(_with(template, "club_logo", enabled=False), "qr", enabled=False)
+    assert digest(hidden) == digest(hidden, assets={"club_logo": b"c2", "qr": b"q2"})
+    assert digest(template) != digest(template, assets={"club_logo": b"c2", "qr": b"q2"})
+    # Disabled lineup: names, logos and slot times are not drawn.
+    no_lineup = _with(template, "lineup", enabled=False)
+    assert digest(no_lineup) == digest(no_lineup, logos={}, event=_event(slot_minutes=30))
+    assert digest(template) != digest(template, event=_event(slot_minutes=30))

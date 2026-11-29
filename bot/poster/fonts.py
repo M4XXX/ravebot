@@ -7,8 +7,10 @@ JP) that has them; emoji usually stay missing.
 import functools
 import hashlib
 import io
+import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
@@ -22,14 +24,22 @@ FALLBACK_IDS = ("noto_sans", "noto_sans_symbols2", "noto_sans_jp")
 type FontCache = dict[tuple[str, int], ImageFont.FreeTypeFont]
 
 
+@dataclass(frozen=True)
+class _Font:
+    path: str  # FreeType reads the file itself: no copy of the font per size
+    cmap: frozenset[int]
+    digest: str
+
+
 @functools.cache
-def _builtin(font_id: str) -> tuple[bytes, frozenset[int]]:
-    """Bytes and character set of a shipped font; read once, never changed."""
-    data = (FONT_DIR / f"{font_id}.ttf").read_bytes()
+def _builtin(font_id: str) -> _Font:
+    """A shipped font; its character set is read once and never changes."""
+    path = FONT_DIR / f"{font_id}.ttf"
+    data = path.read_bytes()
     cmap = _cmap(data)
     if cmap is None:
         raise RuntimeError(f"Shipped font {font_id} cannot be read")
-    return data, cmap
+    return _Font(str(path), cmap, hashlib.sha256(data).hexdigest())
 
 
 def _cmap(data: bytes) -> frozenset[int] | None:
@@ -45,27 +55,36 @@ def _cmap(data: bytes) -> frozenset[int] | None:
 
 def _joins_previous(char: str) -> bool:
     """Marks, joiners and variation selectors stay with the character before them."""
-    return unicodedata.category(char) in ("Mn", "Me", "Cf") or "︀" <= char <= "️"
+    return unicodedata.category(char) in ("Mn", "Me", "Cf") or "\ufe00" <= char <= "\ufe0f"
 
 
 class FontLibrary:
+    """Shipped fonts plus valid uploads.
+
+    Uploads are written once to a private temporary folder that is removed with
+    the library, so every size loads from a file instead of copying the bytes.
+    """
+
     def __init__(self, uploads: Mapping[str, bytes] | None = None) -> None:
-        fonts: dict[str, tuple[bytes, frozenset[int]]] = {
+        fonts: dict[str, _Font] = {
             font_id: _builtin(font_id) for font_id in (*BUILTIN_IDS, *FALLBACK_IDS)
         }
         upload_ids = []
+        self._folder: tempfile.TemporaryDirectory[str] | None = None
         for font_id, data in sorted((uploads or {}).items()):
             if font_id in fonts:
                 continue  # a shipped font cannot be replaced
             cmap = _cmap(data)
-            if cmap is not None:
-                fonts[font_id] = (bytes(data), cmap)
-                upload_ids.append(font_id)
+            if cmap is None:
+                continue
+            if self._folder is None:
+                self._folder = tempfile.TemporaryDirectory(prefix="ravebot-fonts-")
+            path = Path(self._folder.name) / f"upload-{len(upload_ids)}.font"
+            path.write_bytes(data)
+            fonts[font_id] = _Font(str(path), cmap, hashlib.sha256(data).hexdigest())
+            upload_ids.append(font_id)
         self._fonts = fonts
         self._ids = (*BUILTIN_IDS, *upload_ids)
-        self._digests = {
-            font_id: hashlib.sha256(data).hexdigest() for font_id, (data, _) in fonts.items()
-        }
 
     def ids(self) -> list[str]:
         """Selectable fonts: the shipped ones first, then valid uploads by id."""
@@ -76,11 +95,11 @@ class FontLibrary:
         return font_id if font_id in self._ids else DEFAULT_FONT
 
     def digest(self, font_id: str) -> str:
-        return self._digests[self.resolve(font_id)]
+        return self._fonts[self.resolve(font_id)].digest
 
     def fallback_digest(self) -> str:
         return hashlib.sha256(
-            "".join(self._digests[f] for f in FALLBACK_IDS).encode()
+            "".join(self._fonts[f].digest for f in FALLBACK_IDS).encode()
         ).hexdigest()
 
     def runs(
@@ -101,7 +120,7 @@ class FontLibrary:
                 pieces[-1] = (pieces[-1][0] + char, pieces[-1][1])
                 continue
             code = ord(char)
-            chosen = next((f for f in order if code in self._fonts[f][1]), primary)
+            chosen = next((f for f in order if code in self._fonts[f].cmap), primary)
             if char.isspace() and pieces:
                 chosen = pieces[-1][1]  # keep spaces in the current run
             if pieces and pieces[-1][1] == chosen:
@@ -116,7 +135,7 @@ class FontLibrary:
             key = (font_id, size)
             if key not in cache:
                 cache[key] = ImageFont.truetype(
-                    io.BytesIO(self._fonts[font_id][0]),
+                    self._fonts[font_id].path,
                     size,
                     layout_engine=ImageFont.Layout.BASIC,
                 )
