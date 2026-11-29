@@ -187,6 +187,7 @@ ADMIN_VIEWS = {
     "bot.cogs.admin": {"_ConfirmDelete", "_ConfirmCancelEvent"},
     "bot.ui.log_reply": {"LogReplyView", "ReplyModal"},
     "bot.ui.management_lineup": {"ManagementInfoView"},
+    "bot.ui.poster_review": {"PosterReviewView"},
     "bot.ui.schedule_views": {"ApplyChangesView"},
     "bot.ui.setup_rules": {"RuleModal"},
     "bot.ui.setup_wizard": {"SetupWizardView", "ValuesModal"},
@@ -245,7 +246,7 @@ def test_user_views_never_read_another_persons_data_by_id() -> None:
 ANSWER_MODULES = [
     "cogs/admin.py", "cogs/schedule_cog.py", "cogs/setup.py", "cogs/admins_cog.py",
     "ui/management_lineup.py", "ui/schedule_views.py", "ui/log_reply.py", "ui/setup_rules.py",
-    "cogs/announcements_cog.py",
+    "cogs/announcements_cog.py", "ui/poster_review.py",
 ]
 # A public answer is allowed only here: the setup wizard message must stay editable after
 # restarts, which an ephemeral message does not.

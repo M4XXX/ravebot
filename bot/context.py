@@ -143,6 +143,8 @@ class BotContext:
     # ScheduleService: schedule rules, defaults and per-event genre/location/note.
     schedule_service: "Any | None" = None
     announcement_service: "Any | None" = None
+    # PosterService: event posters and their review in the DJ management channel.
+    poster_service: "Any | None" = None
     # Set while the stored Notion databases are gone and no new set was approved yet:
     # the reason, and the coroutine function the admin page calls to create a new set.
     notion_problem: str | None = None

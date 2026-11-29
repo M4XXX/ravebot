@@ -1626,3 +1626,92 @@ def log_poster_image_text(guild_id: int, channel_id: int, message_id: int) -> st
 
 def log_poster_channel_text(channel_id: int) -> str:
     return f"I cannot read the poster image channel <#{channel_id}>."
+
+
+# Poster review in the DJ management channel.
+POSTER_REVIEW_QUESTION = "May this poster be used for public announcements?"
+POSTER_REVIEW_RULE = (
+    "Admins vote with the buttons. It is approved with at least one accept and no block."
+)
+POSTER_REVIEW_OUTDATED = "Outdated: a newer version of this poster exists."
+POSTER_REVIEW_ENDED = "Closed: the event is over or canceled."
+POSTER_STATUS_APPROVED = "Status: approved"
+POSTER_STATUS_BLOCKED = "Status: blocked"
+POSTER_STATUS_WAITING = "Status: waiting for an accept"
+POSTER_NOBODY = "nobody"
+POSTER_ADMINS_ONLY = "Only bot admins can review posters."
+POSTER_REVIEW_UNKNOWN = "I do not know this poster review."
+POSTER_REVIEW_CLOSED = "This review is closed."
+POSTER_REVIEW_OFF = "Posters are switched off or not ready. See /poster show."
+POSTER_VOTE_ACCEPTED = "Saved: you accept this poster."
+POSTER_VOTE_BLOCKED = "Saved: you block this poster. It is not used in announcements."
+POSTER_VOTE_ACCEPTED_OUTDATED = (
+    "Saved: you accept this poster. The event changed after it was made, so it is not "
+    "used; a new version follows once the lineup is fully booked."
+)
+POSTER_ACTION_FAILED = "That did not work. Please try again."
+POSTER_NEW_BG_NOT_LATEST = "Only the newest version of this poster can get a new background."
+POSTER_NEW_BG_NOT_FULL = "The lineup is not fully booked, so no new poster is made."
+POSTER_NO_OTHER_BACKGROUND = (
+    "There is no other background image. Post one in the poster image channel."
+)
+POSTER_NEW_BG_DONE = "A new version with another background is posted for review."
+POSTER_NEW_BG_FAILED = "The new poster could not be made. Nothing was changed."
+
+
+def _poster_mentions(user_ids: Sequence[int]) -> str:
+    return ", ".join(f"<@{uid}>" for uid in user_ids) or POSTER_NOBODY
+
+
+def poster_review_text(
+    event: EventInfo,
+    version: int,
+    accepted: Sequence[int],
+    blocked: Sequence[int],
+    closed: str | None = None,
+) -> str:
+    """The review message; `closed` is the reason line of a closed review."""
+    name = escape_text(event_name(event))
+    lines = [f"**Poster for {name}, {event.date.strftime('%d.%m.%Y')}** (version {version})"]
+    if closed:
+        lines.append(closed)
+    else:
+        lines += [POSTER_REVIEW_QUESTION, POSTER_REVIEW_RULE]
+    if blocked:
+        lines.append(POSTER_STATUS_BLOCKED)
+    elif accepted:
+        lines.append(POSTER_STATUS_APPROVED)
+    else:
+        lines.append(POSTER_STATUS_WAITING)
+    lines.append(f"Accepted by: {_poster_mentions(accepted)}")
+    lines.append(f"Blocked by: {_poster_mentions(blocked)}")
+    return "\n".join(lines)
+
+
+LOG_POSTER_NO_BACKGROUND_TITLE = "No poster background"
+LOG_POSTER_NO_BACKGROUND_TODO = "Post a PNG or JPEG image in the poster image channel."
+LOG_POSTER_RENDER_TITLE = "Poster not created"
+LOG_POSTER_RENDER_TODO = "Check the poster layout, the uploaded fonts and the DJ logos."
+LOG_POSTER_TEMPLATE_TITLE = "Poster layout unreadable"
+LOG_POSTER_TEMPLATE_TEXT = "The stored poster layout cannot be read, so the default layout is used."
+LOG_POSTER_TEMPLATE_TODO = "Save the layout again on the admin page."
+
+
+def log_poster_no_background_text(event: EventInfo) -> str:
+    return (
+        f"No poster could be made for {escape_text(event.event_id)}: "
+        "no usable background image is left."
+    )
+
+
+def log_poster_render_text(event: EventInfo) -> str:
+    return f"The poster for {escape_text(event.event_id)} could not be rendered."
+
+
+def poster_review_channel_problem(channel_id: int, reason: str) -> str:
+    if reason == "missing":
+        return f"A poster review could not be posted: channel {channel_id} was not found."
+    return (
+        "A poster review could not be posted: the bot may not send messages or attach "
+        f"files in channel <#{channel_id}>."
+    )

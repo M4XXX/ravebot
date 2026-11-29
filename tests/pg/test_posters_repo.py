@@ -79,6 +79,16 @@ async def test_blobs_review_message_and_close(pool) -> None:  # noqa: ANN001
     assert (await db_posters.get_poster(pool, poster.id)).review_closed is True
 
 
+async def test_clear_review_message_keeps_a_newer_one(pool) -> None:  # noqa: ANN001
+    poster = await _make(pool)
+    await db_posters.set_review_message(pool, poster.id, CHANNEL, 778)
+    await db_posters.clear_review_message(pool, poster.id, 777)  # an older message
+    assert (await db_posters.get_poster(pool, poster.id)).review_message_id == 778
+    await db_posters.clear_review_message(pool, poster.id, 778)
+    found = await db_posters.get_poster(pool, poster.id)
+    assert found.review_message_id is None and found.review_channel_id == CHANNEL
+
+
 async def test_a_second_vote_overwrites_the_first(pool) -> None:  # noqa: ANN001
     poster = await _make(pool)
     other = await _make(pool, "e2")

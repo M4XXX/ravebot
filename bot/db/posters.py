@@ -163,6 +163,16 @@ async def set_review_message(
     )
 
 
+async def clear_review_message(pool: asyncpg.Pool, poster_id: int, message_id: int) -> None:
+    """Forget a deleted review message; a newer message id stored meanwhile is kept."""
+    await pool.execute(
+        "UPDATE posters SET review_message_id = NULL "
+        "WHERE id = $1 AND review_message_id = $2",
+        poster_id,
+        message_id,
+    )
+
+
 async def close_review(pool: asyncpg.Pool, poster_id: int) -> None:
     await pool.execute("UPDATE posters SET review_closed = true WHERE id = $1", poster_id)
 

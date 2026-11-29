@@ -1,0 +1,681 @@
+"""Event posters: one poster per fully booked event, reviewed in the DJ management channel.
+
+`reconcile` compares the content digest of every upcoming fully booked event with
+its newest stored poster version. No version: a background is taken and the first
+version rendered. Digest changed: a new version is rendered with the stored copy
+of the same background and starts without votes. Every open version without a
+review message (new, deleted by hand, bot restarted before posting) gets one in
+the configured management channel.
+
+Closing: a superseded version loses its buttons and says it is outdated, unless a
+posted announcement still shows it (it keeps Accept and Block so it can still be
+blocked). Reviews of canceled, done or past events are closed. Images of events
+older than PURGE_AFTER_DAYS are removed.
+
+reconcile, vote and new_background run under one lock: creating a version is not
+safe for concurrent calls. Rendering runs in a thread, one at a time. A poster
+failure is logged and never raises into the caller.
+"""
+import asyncio
+import datetime
+import hashlib
+import io
+import logging
+from dataclasses import dataclass, replace
+from typing import Any
+
+import disnake
+
+from bot.db import announcements as db_ann
+from bot.db import config as db_config
+from bot.db import djs as db_djs
+from bot.db import events as db_events
+from bot.db import posters as db_posters
+from bot.db.posters import Poster
+from bot.notion.models import FINISHED_STATUSES, EventInfo
+from bot.poster.data import ASSET_KEYS, PosterData, build_poster_data, input_digest
+from bot.poster.fonts import FontLibrary
+from bot.poster.render import render
+from bot.poster.rules import PosterState, is_approved
+from bot.poster.template import Template, TemplateError, default_template, from_json
+from bot.services import activation, poster_settings
+from bot.services.fully_booked import is_fully_booked
+from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
+from bot.services.poster_backgrounds import BackgroundService
+from bot.services.poster_settings import PosterSettings
+from bot.timezone import get_timezone, local_today
+from bot.ui import texts
+
+logger = logging.getLogger(__name__)
+
+POSTER_DEBOUNCE_SECONDS = 10
+PURGE_AFTER_DAYS = 7
+# Reviews of events older than this are not looked at again (votes there are refused).
+CLOSE_WINDOW_DAYS = 30
+VOTES = ("accept", "block")
+POSTED = "posted"
+FILENAME = "poster.jpg"
+
+_MISSING = "missing"
+_FORBIDDEN = "forbidden"
+_PRESENT = "present"
+_GONE = "gone"
+_UNKNOWN = "unknown"
+
+# Rendering needs a lot of memory: one poster at a time in the whole process.
+_RENDER_LIMIT = asyncio.Semaphore(1)
+
+
+def _today() -> datetime.date:
+    return local_today()
+
+
+def _ended(event: EventInfo, today: datetime.date) -> bool:
+    return event.status in FINISHED_STATUSES or event.date < today
+
+
+def _eligible(event: EventInfo, today: datetime.date) -> bool:
+    return not _ended(event, today) and is_fully_booked(event)
+
+
+@dataclass(frozen=True)
+class _Inputs:
+    """Everything besides the event that goes into a poster."""
+
+    template: Template
+    assets: dict[str, bytes]
+    fonts: FontLibrary
+    zone: str
+
+
+class PosterService:
+    def __init__(
+        self,
+        ctx: Any,
+        bot: Any,
+        backgrounds: BackgroundService,
+        view: disnake.ui.View | None = None,
+    ) -> None:
+        self.ctx = ctx
+        self.bot = bot
+        self.backgrounds = backgrounds
+        self.view = view
+        self._lock = asyncio.Lock()
+        self._pending = False
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._reported: set[tuple[Any, ...]] = set()
+        # Review messages sent whose id could not be stored: stored on the next pass
+        # instead of sending the review again.
+        self._unsaved: dict[int, tuple[int, int]] = {}
+        self._fonts: tuple[tuple[tuple[str, str], ...], FontLibrary] | None = None
+        self._purged_on: datetime.date | None = None
+
+    @property
+    def db(self) -> Any:
+        return self.ctx.db
+
+    # --- scheduling ---------------------------------------------------------
+
+    def _guild(self) -> Any:
+        guilds = getattr(self.bot, "guilds", None)
+        return guilds[0] if guilds else None
+
+    def notify_changed(self) -> None:
+        """Schedule one debounced reconcile; calls while one is waiting are merged."""
+        if self._pending:
+            return
+        self._pending = True
+        self._spawn(self._debounced())
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)  # strong reference until done
+        task.add_done_callback(self._tasks.discard)
+
+    async def _debounced(self) -> None:
+        try:
+            await asyncio.sleep(POSTER_DEBOUNCE_SECONDS)
+            # Cleared before the run so a change during it schedules another one
+            self._pending = False
+            await self.reconcile()
+        finally:
+            self._pending = False
+
+    def _schedule_tick(self) -> None:
+        """Let the announcements follow a vote soon; never raises."""
+        try:
+            service = getattr(self.ctx, "announcement_service", None)
+            if service is not None:
+                self._spawn(service.tick())
+        except Exception:
+            logger.exception("PosterService: scheduling an announcement tick failed")
+
+    async def _settings(self, guild: Any) -> PosterSettings | None:
+        """The settings when posters can work now (active, enabled, ready), else None."""
+        if getattr(self.ctx, "maintenance", None):
+            return None
+        if not await activation.is_active(self.db, guild.id):
+            return None
+        intent = bool(getattr(self.ctx, "poster_intent", False))
+        settings = await poster_settings.load(self.db, guild.id, intent)
+        if not settings.enabled or settings.channel_id is None:
+            return None
+        if await poster_settings.missing_requirements(self.db, guild, settings):
+            return None
+        return settings
+
+    # --- reconcile ----------------------------------------------------------
+
+    async def reconcile(self) -> None:
+        """Create, renew, post and close poster reviews; never raises."""
+        try:
+            async with self._lock:
+                guild = self._guild()
+                if guild is None:
+                    return
+                settings = await self._settings(guild)
+                if settings is None:
+                    return
+                await self._reconcile(guild, settings)
+        except Exception:
+            logger.exception("PosterService: reconcile failed")
+
+    async def _reconcile(self, guild: Any, settings: PosterSettings) -> None:
+        today = _today()
+        events = await db_events.list_events(self.db, include_past=True)
+        inputs = await self._inputs(guild.id)
+        configured = await self._management_channel(guild.id)
+        posts = await db_ann.list_posts(self.db)
+        assigned = await self._assigned(events, today)
+        window = today - datetime.timedelta(days=CLOSE_WINDOW_DAYS)
+        for event in events:
+            if event.date < window:
+                continue
+            try:
+                if _eligible(event, today):
+                    await self._renew(guild, settings, event, inputs, assigned)
+                await self._close_reviews(event, today, posts)
+                if not _ended(event, today):
+                    await self._post_missing(event, configured)
+            except Exception:
+                logger.exception("PosterService: event %s failed", event.page_id)
+        await self._purge(events, today)
+
+    async def _renew(
+        self,
+        guild: Any,
+        settings: PosterSettings,
+        event: EventInfo,
+        inputs: _Inputs,
+        assigned: dict[str, int],
+    ) -> None:
+        """Make sure the newest version shows the event as it is now."""
+        data, digest = await self._content(event, inputs)
+        latest = await db_posters.latest_poster(self.db, event.page_id)
+        if latest is not None and latest.digest == digest and not latest.review_closed:
+            return
+        background = None
+        if latest is not None:
+            background_id = latest.background_id
+            background = await db_posters.get_background_copy(self.db, latest.id)
+        if background is None:
+            others = {b for e, b in assigned.items() if e != event.page_id}
+            taken = await self.backgrounds.take(guild.id, settings.channel_id, set(), others)
+            if taken is None:
+                await self._report(
+                    ("no_background",),
+                    texts.LOG_POSTER_NO_BACKGROUND_TITLE,
+                    texts.log_poster_no_background_text(event),
+                    texts.LOG_POSTER_NO_BACKGROUND_TODO,
+                )
+                return
+            self._reported.discard(("no_background",))
+            background_id, background = taken
+        poster = await self._create(event, data, digest, background_id, background, inputs)
+        if poster is not None:
+            assigned[event.page_id] = poster.background_id
+
+    async def _assigned(self, events: list[EventInfo], today: datetime.date) -> dict[str, int]:
+        """Background of the newest version of every upcoming event, by event."""
+        found: dict[str, int] = {}
+        for event in events:
+            if _ended(event, today):
+                continue
+            latest = await db_posters.latest_poster(self.db, event.page_id)
+            if latest is not None:
+                found[event.page_id] = latest.background_id
+        return found
+
+    async def _create(
+        self,
+        event: EventInfo,
+        data: PosterData,
+        digest: str,
+        background_id: int,
+        background: bytes,
+        inputs: _Inputs,
+    ) -> Poster | None:
+        """Render and store a new version; None (logged once) if rendering fails."""
+        key = ("render", event.page_id)
+        try:
+            async with _RENDER_LIMIT:
+                image = await asyncio.to_thread(
+                    render, data, inputs.template, background, inputs.assets, inputs.fonts
+                )
+        except Exception:
+            logger.warning("PosterService: rendering %s failed", event.page_id, exc_info=True)
+            await self._report(
+                key,
+                texts.LOG_POSTER_RENDER_TITLE,
+                texts.log_poster_render_text(event),
+                texts.LOG_POSTER_RENDER_TODO,
+            )
+            return None
+        self._reported.discard(key)
+        return await db_posters.create_poster(
+            self.db, event.page_id, digest, background_id, background, image
+        )
+
+    async def _close_reviews(
+        self, event: EventInfo, today: datetime.date, posts: list[Any]
+    ) -> None:
+        versions = await db_posters.list_posters(self.db, event.page_id)
+        if not versions:
+            return
+        ended = _ended(event, today)
+        shown = {
+            p.poster_id
+            for p in posts
+            if p.event_id == event.page_id and p.state == POSTED and p.poster_id is not None
+        }
+        latest_id = versions[-1].id
+        for poster in versions:
+            if poster.review_closed:
+                continue
+            if ended:
+                reason = texts.POSTER_REVIEW_ENDED
+            elif poster.id != latest_id and poster.id not in shown:
+                reason = texts.POSTER_REVIEW_OUTDATED
+            else:
+                continue
+            # Closed first: from now on votes are refused even if the edit fails
+            await db_posters.close_review(self.db, poster.id)
+            closed = replace(poster, review_closed=True)
+            unsaved = self._unsaved.pop(poster.id, None)
+            if unsaved is not None:  # sent, id never stored: its buttons go too
+                closed = replace(closed, review_channel_id=unsaved[0], review_message_id=unsaved[1])
+            await self._edit_review(closed, event, reason)
+
+    async def _post_missing(self, event: EventInfo, configured: int | None) -> None:
+        """Post the review of every open version that has no review message."""
+        for poster in await db_posters.list_posters(self.db, event.page_id):
+            if not poster.review_closed and poster.review_message_id is None:
+                await self._post_review(poster, event, configured)
+
+    async def _purge(self, events: list[EventInfo], today: datetime.date) -> None:
+        """Once a day: drop the images of events older than PURGE_AFTER_DAYS."""
+        if self._purged_on == today:
+            return
+        limit = today - datetime.timedelta(days=PURGE_AFTER_DAYS)
+        old = [e.page_id for e in events if e.date < limit]
+        if old:
+            await db_posters.purge_images(self.db, old)
+        self._purged_on = today
+
+    # --- poster content -----------------------------------------------------
+
+    async def _inputs(self, guild_id: int, template: Template | None = None) -> _Inputs:
+        if template is None:
+            template = await self._template(guild_id)
+        assets: dict[str, bytes] = {}
+        uploads: dict[str, bytes] = {}
+        for asset in await db_posters.load_assets(self.db, guild_id):
+            if asset.kind in ASSET_KEYS:
+                assets[asset.kind] = asset.data
+            elif asset.kind == "font":
+                uploads[f"upload:{asset.id}"] = asset.data
+        fonts = await self._font_library(uploads)
+        return _Inputs(template, assets, fonts, get_timezone().key)
+
+    async def _template(self, guild_id: int) -> Template:
+        """The stored template; an unreadable one falls back to the default (logged once)."""
+        raw = await db_posters.get_template(self.db, guild_id)
+        if not raw:
+            return default_template()
+        try:
+            return from_json(raw)
+        except TemplateError:
+            key = ("template", hashlib.sha256(raw.encode()).hexdigest())
+            if key not in self._reported:
+                logger.warning("PosterService: stored template unreadable, default used")
+            await self._report(
+                key,
+                texts.LOG_POSTER_TEMPLATE_TITLE,
+                texts.LOG_POSTER_TEMPLATE_TEXT,
+                texts.LOG_POSTER_TEMPLATE_TODO,
+            )
+            return default_template()
+
+    async def _font_library(self, uploads: dict[str, bytes]) -> FontLibrary:
+        """One library per set of uploads: reading fonts is slow."""
+        key = tuple(
+            sorted((font_id, hashlib.sha256(data).hexdigest()) for font_id, data in uploads.items())
+        )
+        if self._fonts is not None and self._fonts[0] == key:
+            return self._fonts[1]
+        library = await asyncio.to_thread(FontLibrary, uploads)
+        self._fonts = (key, library)
+        return library
+
+    async def _content(self, event: EventInfo, inputs: _Inputs) -> tuple[PosterData, str]:
+        """Poster data of the event (DJ names and logos read now) and its digest."""
+        user_ids: list[int] = []
+        for slot in event.resolved_slots().values():
+            uid = slot.discord_id
+            if slot.dj_page_id is not None and uid is not None and uid not in user_ids:
+                user_ids.append(uid)
+        details = await db_djs.get_dj_details(self.db, user_ids) if user_ids else {}
+        names = {uid: d["dj_name"] for uid, d in details.items() if d.get("dj_name")}
+        logos: dict[int, bytes] = {}
+        for uid in user_ids:
+            logo = await db_djs.get_logo_image(self.db, uid)
+            if logo:
+                logos[uid] = logo
+        data = build_poster_data(event, names, logos, inputs.template, inputs.zone)
+        digest = input_digest(data, inputs.template, inputs.assets, inputs.fonts)
+        return data, digest
+
+    async def _digest(self, event: EventInfo) -> str | None:
+        """The digest of the event now, None if it cannot be computed."""
+        try:
+            guild = self._guild()
+            if guild is None:
+                return None
+            _data, digest = await self._content(event, await self._inputs(guild.id))
+            return digest
+        except Exception:
+            logger.warning("PosterService: digest of %s failed", event.page_id, exc_info=True)
+            return None
+
+    # --- review messages ----------------------------------------------------
+
+    async def _management_channel(self, guild_id: int) -> int | None:
+        value = await db_config.get_value(self.db, guild_id, MANAGEMENT_CHANNEL_KEY)
+        try:
+            return int(value) if value else None
+        except ValueError:
+            return None
+
+    async def _resolve_channel(self, channel_id: int) -> tuple[str, Any]:
+        """(_PRESENT, channel), (_GONE, None) once Discord says it is deleted, or
+        (_UNKNOWN, None) when that cannot be told yet."""
+        channel = self.bot.get_channel(channel_id)
+        if channel is not None:
+            return _PRESENT, channel
+        if not self.bot.is_ready():
+            return _UNKNOWN, None
+        try:
+            return _PRESENT, await self.bot.fetch_channel(channel_id)
+        except disnake.NotFound:
+            return _GONE, None
+        except Exception:
+            logger.warning("PosterService: channel %s lookup failed", channel_id, exc_info=True)
+            return _UNKNOWN, None
+
+    def _review_text(self, poster: Poster, event: EventInfo, closed: str | None = None) -> str:
+        accepted = [a for a, v in poster.votes.items() if v == "accept" and self.ctx.is_admin(a)]
+        blocked = [a for a, v in poster.votes.items() if v == "block" and self.ctx.is_admin(a)]
+        return texts.poster_review_text(event, poster.version, accepted, blocked, closed)
+
+    async def _post_review(self, poster: Poster, event: EventInfo, configured: int | None) -> None:
+        unsaved = self._unsaved.get(poster.id)
+        if unsaved is not None:  # sent before, only the id is missing
+            await db_posters.set_review_message(self.db, poster.id, *unsaved)
+            self._unsaved.pop(poster.id, None)
+            return
+        if configured is None:
+            return
+        state, channel = await self._resolve_channel(configured)
+        if state == _GONE:
+            await self._report_channel(configured, _MISSING)
+            return
+        if channel is None:
+            return  # unknown yet: try again later
+        image = await db_posters.get_image(self.db, poster.id)
+        if image is None:
+            return
+        try:
+            message = await channel.send(
+                content=self._review_text(poster, event),
+                file=disnake.File(io.BytesIO(image), filename=FILENAME),
+                view=self.view,
+                allowed_mentions=disnake.AllowedMentions.none(),
+            )
+        except disnake.Forbidden:
+            await self._report_channel(configured, _FORBIDDEN)
+            return
+        except Exception:
+            logger.exception("PosterService: posting the review of %s failed", event.page_id)
+            return
+        self._unsaved[poster.id] = (channel.id, message.id)
+        await db_posters.set_review_message(self.db, poster.id, channel.id, message.id)
+        self._unsaved.pop(poster.id, None)
+
+    async def _edit_review(
+        self, poster: Poster, event: EventInfo, closed: str | None = None
+    ) -> None:
+        """Show the current votes; a closed review loses its buttons. Never raises.
+
+        A deleted message is forgotten, so an open review is posted again.
+        """
+        if poster.review_message_id is None or poster.review_channel_id is None:
+            return
+        try:
+            _state, channel = await self._resolve_channel(poster.review_channel_id)
+            if channel is None:
+                return
+            kwargs: dict[str, Any] = {
+                "content": self._review_text(poster, event, closed),
+                "allowed_mentions": disnake.AllowedMentions.none(),
+            }
+            if poster.review_closed:
+                kwargs["view"] = None
+            elif self.view is not None:
+                kwargs["view"] = self.view
+            await channel.get_partial_message(poster.review_message_id).edit(**kwargs)
+        except disnake.NotFound:
+            await db_posters.clear_review_message(self.db, poster.id, poster.review_message_id)
+            if not poster.review_closed:
+                self.notify_changed()
+        except Exception:
+            logger.warning(
+                "PosterService: editing the review of poster %s failed", poster.id, exc_info=True
+            )
+
+    # --- votes and new backgrounds -----------------------------------------
+
+    async def _reviewable(self, message_id: int) -> tuple[Poster, EventInfo] | str:
+        """The open poster of a review message and its event, or the refusal text."""
+        poster = await db_posters.get_poster_by_message(self.db, message_id)
+        if poster is None:
+            return texts.POSTER_REVIEW_UNKNOWN
+        if poster.review_closed:
+            return texts.POSTER_REVIEW_CLOSED
+        event = await db_events.get_event(self.db, poster.event_id)
+        if event is None or _ended(event, _today()):
+            return texts.POSTER_REVIEW_CLOSED
+        return poster, event
+
+    async def vote(self, message_id: int, admin_id: int, vote: str) -> str:
+        """Store an admin's vote; returns the private reply text. Never raises."""
+        if vote not in VOTES:
+            raise ValueError(f"Unknown vote: {vote!r}")
+        if not self.ctx.is_admin(admin_id):
+            return texts.POSTER_ADMINS_ONLY
+        if getattr(self.ctx, "maintenance", None):
+            return texts.MAINTENANCE
+        try:
+            async with self._lock:
+                guild = self._guild()
+                if guild is None:
+                    return texts.POSTER_REVIEW_OFF
+                intent = bool(getattr(self.ctx, "poster_intent", False))
+                if not (await poster_settings.load(self.db, guild.id, intent)).enabled:
+                    return texts.POSTER_REVIEW_OFF
+                found = await self._reviewable(message_id)
+                if isinstance(found, str):
+                    return found
+                poster, event = found
+                await db_posters.set_vote(self.db, poster.id, admin_id, vote)
+                poster = await db_posters.get_poster(self.db, poster.id) or poster
+                await self._edit_review(poster, event)
+                fresh = vote == "block" or poster.digest == await self._digest(event)
+        except Exception:
+            logger.exception("PosterService: vote on message %s failed", message_id)
+            return texts.POSTER_ACTION_FAILED
+        self._schedule_tick()
+        if vote == "block":
+            return texts.POSTER_VOTE_BLOCKED
+        return texts.POSTER_VOTE_ACCEPTED if fresh else texts.POSTER_VOTE_ACCEPTED_OUTDATED
+
+    async def new_background(self, message_id: int, admin_id: int) -> str:
+        """Render the newest version again with another background. Never raises."""
+        if not self.ctx.is_admin(admin_id):
+            return texts.POSTER_ADMINS_ONLY
+        if getattr(self.ctx, "maintenance", None):
+            return texts.MAINTENANCE
+        try:
+            async with self._lock:
+                return await self._new_background(message_id)
+        except Exception:
+            logger.exception("PosterService: new background for message %s failed", message_id)
+            return texts.POSTER_NEW_BG_FAILED
+
+    async def _new_background(self, message_id: int) -> str:
+        guild = self._guild()
+        settings = None if guild is None else await self._settings(guild)
+        if settings is None:
+            return texts.POSTER_REVIEW_OFF
+        found = await self._reviewable(message_id)
+        if isinstance(found, str):
+            return found
+        poster, event = found
+        latest = await db_posters.latest_poster(self.db, event.page_id)
+        if latest is None or latest.id != poster.id:
+            return texts.POSTER_NEW_BG_NOT_LATEST
+        if not is_fully_booked(event):
+            return texts.POSTER_NEW_BG_NOT_FULL
+        today = _today()
+        events = await db_events.list_events(self.db, include_past=True)
+        others = {
+            b for e, b in (await self._assigned(events, today)).items() if e != event.page_id
+        }
+        tried = {p.background_id for p in await db_posters.list_posters(self.db, event.page_id)}
+        taken = await self.backgrounds.take(guild.id, settings.channel_id, tried, others)
+        if taken is None:  # every image was tried: any other than the current one
+            taken = await self.backgrounds.take(
+                guild.id, settings.channel_id, {poster.background_id}, others
+            )
+        if taken is None:
+            return texts.POSTER_NO_OTHER_BACKGROUND
+        inputs = await self._inputs(guild.id)
+        data, digest = await self._content(event, inputs)
+        background_id, background = taken
+        created = await self._create(event, data, digest, background_id, background, inputs)
+        if created is None:
+            return texts.POSTER_NEW_BG_FAILED
+        await self._close_reviews(event, today, await db_ann.list_posts(self.db, event.page_id))
+        await self._post_missing(event, await self._management_channel(guild.id))
+        return texts.POSTER_NEW_BG_DONE
+
+    # --- announcements ------------------------------------------------------
+
+    async def state_for(
+        self, event: EventInfo, poster_id: int | None = None
+    ) -> PosterState | None:
+        """Approval and freshness of a version (default: the newest) of the event.
+
+        approved counts the current admins' votes; fresh is True only when the
+        event's digest now equals the version's. Database errors are raised.
+        """
+        if poster_id is None:
+            poster = await db_posters.latest_poster(self.db, event.page_id)
+        else:
+            poster = await db_posters.get_poster(self.db, poster_id)
+        if poster is None or poster.event_id != event.page_id:
+            return None
+        approved = is_approved(poster.votes, self.ctx.is_admin)
+        fresh = poster.digest == await self._digest(event)
+        return PosterState(poster.id, approved, fresh)
+
+    async def file_for(self, poster_id: int) -> disnake.File | None:
+        """The rendered image of a version as a Discord file, None once purged."""
+        image = await db_posters.get_image(self.db, poster_id)
+        if not image:
+            return None
+        return disnake.File(io.BytesIO(image), filename=FILENAME)
+
+    async def affected_events(self, template: Template) -> int:
+        """How many upcoming fully booked events get a new review with this template."""
+        guild = self._guild()
+        if guild is None:
+            return 0
+        inputs = await self._inputs(guild.id, template)
+        today = _today()
+        count = 0
+        for event in await db_events.list_events(self.db):
+            if not _eligible(event, today):
+                continue
+            latest = await db_posters.latest_poster(self.db, event.page_id)
+            if latest is None:
+                continue
+            _data, digest = await self._content(event, inputs)
+            if digest != latest.digest:
+                count += 1
+        return count
+
+    # --- hand-deleted messages ---------------------------------------------
+
+    async def on_raw_message_delete(self, payload: Any) -> None:
+        await self._on_deleted([payload.message_id])
+
+    async def on_raw_bulk_message_delete(self, payload: Any) -> None:
+        await self._on_deleted(list(payload.message_ids))
+
+    async def _on_deleted(self, message_ids: list[int]) -> None:
+        """Forget deleted review messages; open reviews are posted again. Never raises."""
+        try:
+            found = False
+            for message_id in message_ids:
+                poster = await db_posters.get_poster_by_message(self.db, message_id)
+                if poster is None:
+                    continue
+                await db_posters.clear_review_message(self.db, poster.id, message_id)
+                found = found or not poster.review_closed
+            if found:
+                self.notify_changed()
+        except Exception:
+            logger.exception("PosterService: handling a deleted message failed")
+
+    # --- admin log ----------------------------------------------------------
+
+    async def _report(self, key: tuple[Any, ...], title: str, what: str, todo: str) -> None:
+        """One admin log entry per key until the cause is gone."""
+        if key in self._reported:
+            return
+        self._reported.add(key)
+        log = getattr(self.ctx, "log_service", None)
+        if log is None:
+            return
+        try:
+            await log.log_attention(title, what, todo)
+        except Exception:
+            logger.exception("PosterService: admin log entry failed")
+
+    async def _report_channel(self, channel_id: int, reason: str) -> None:
+        await self._report(
+            ("channel", channel_id, reason),
+            texts.LOG_FAILED_TITLE,
+            texts.poster_review_channel_problem(channel_id, reason),
+            texts.MGMT_CHANNEL_TODO,
+        )
