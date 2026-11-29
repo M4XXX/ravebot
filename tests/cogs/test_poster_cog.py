@@ -350,3 +350,110 @@ async def test_events_ignored_without_the_feature(env, monkeypatch, case):
     )
     env.backgrounds.on_message.assert_not_awaited()
     env.backgrounds.on_raw_message_delete.assert_not_awaited()
+
+
+# --- scans and maintenance ---------------------------------------------------------------
+
+
+async def _running_scan(env) -> None:
+    env.backgrounds.release.clear()
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scanning(CHANNEL)
+
+
+async def test_maintenance_cancels_the_scan_and_scans_again_afterwards(env):
+    await _running_scan(env)
+    env.ctx.maintenance = "busy"
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert not env.backgrounds.scanning(CHANNEL)
+    env.service.notify_changed.assert_not_called()
+    env.ctx.maintenance = None
+    env.backgrounds.release.set()
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scans == [(G, CHANNEL)] * 2
+
+
+async def test_maintenance_between_scans_leads_to_a_rescan(env):
+    await env.cog._poster_cycle()
+    await env.settle()
+    env.ctx.maintenance = "busy"
+    await env.cog._poster_cycle()
+    env.ctx.maintenance = None
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scans == [(G, CHANNEL)] * 2
+
+
+@pytest.mark.parametrize(
+    "listener", ["on_message", "on_raw_message_delete", "on_raw_bulk_message_delete"]
+)
+async def test_an_event_dropped_in_maintenance_leads_to_a_rescan(env, listener):
+    """The maintenance may be over before the loop sees it."""
+    await env.cog._poster_cycle()
+    await env.settle()
+    env.ctx.maintenance = "busy"
+    event = (
+        _message()
+        if listener == "on_message"
+        else SimpleNamespace(guild_id=G, channel_id=CHANNEL, message_id=1)
+    )
+    await getattr(env.cog, listener)(event)
+    env.ctx.maintenance = None
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scans == [(G, CHANNEL)] * 2
+
+
+@pytest.mark.parametrize("by_command", [True, False])
+async def test_a_scan_of_another_channel_cancels_the_older_one(env, by_command):
+    await _running_scan(env)
+    if by_command:
+        await env.run("poster_channel", env.channels[OTHER])
+    else:
+        env.channel_id = OTHER
+        await env.cog._poster_cycle()
+        await env.settle()
+    assert not env.backgrounds.scanning(CHANNEL)
+    assert env.backgrounds.scanning(OTHER)
+    assert env.backgrounds.scans == [(G, CHANNEL), (G, OTHER)]
+    env.backgrounds.release.set()
+    await env.settle()
+
+
+async def test_clearing_the_channel_cancels_the_scan(env):
+    await _running_scan(env)
+    await env.run("poster_channel", None)
+    assert not env.backgrounds.scanning(CHANNEL)
+
+
+async def test_a_slow_scan_start_does_not_replace_a_newer_channel(env, monkeypatch):
+    """The loop read the old channel; the command changes it before the loop goes on."""
+    env.backgrounds.release.clear()
+    load = poster_settings.load
+    gate = asyncio.Event()
+    calls = 0
+
+    async def slow_first(db, guild_id, intent):
+        nonlocal calls
+        calls += 1
+        first = calls == 1
+        settings = await load(db, guild_id, intent)
+        if first:
+            await gate.wait()
+        return settings
+
+    monkeypatch.setattr(poster_settings, "load", slow_first)
+    cycle = asyncio.create_task(env.cog._poster_cycle())
+    await env.settle()
+    command = asyncio.create_task(env.run("poster_channel", env.channels[OTHER]))
+    await env.settle()
+    gate.set()
+    await asyncio.gather(cycle, command)
+    await env.settle()
+    assert env.backgrounds.scanning(OTHER)
+    assert not env.backgrounds.scanning(CHANNEL)
+    env.backgrounds.release.set()
+    await env.settle()

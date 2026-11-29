@@ -25,6 +25,7 @@ from bot.services.poster_backgrounds import (
 
 G = 1
 C = 20
+BOT_ID = 999
 MB = 1024 * 1024
 T0 = datetime.datetime(2026, 11, 1, tzinfo=datetime.UTC)
 
@@ -51,13 +52,14 @@ def attachment(attachment_id, content_type="image/png", size=1000, link=None):
     )
 
 
-def message(message_id, *attachments, minutes=0, guild_id=G):
+def message(message_id, *attachments, minutes=0, guild_id=G, author_id=1):
     return SimpleNamespace(
         id=message_id,
         guild=None if guild_id is None else SimpleNamespace(id=guild_id),
         channel=SimpleNamespace(id=C),
         created_at=T0 + datetime.timedelta(minutes=minutes),
         attachments=list(attachments),
+        author=SimpleNamespace(id=author_id),
     )
 
 
@@ -96,6 +98,8 @@ class Channel:
 
 
 class Bot:
+    user = SimpleNamespace(id=BOT_ID)
+
     def __init__(self, channel):
         self.channel = channel
         self.fetch_channel = AsyncMock(side_effect=http_error(disnake.NotFound, 404))
@@ -655,3 +659,25 @@ async def test_a_failed_scan_is_no_longer_running(repo):
     svc, _ = service(channel)
     await svc.scan(G, C)
     assert not svc.scanning(C)
+
+
+async def test_scan_skips_the_bots_own_messages(repo):
+    channel = Channel(
+        message(100, attachment(1), author_id=BOT_ID),
+        message(101, attachment(2), attachment(3, size=21 * MB), author_id=BOT_ID),
+        message(102, attachment(4)),
+    )
+    svc, log = service(channel)
+    assert await svc.scan(G, C) == 1
+    assert sorted(repo) == [4]
+    log.log_attention.assert_not_awaited()
+
+
+async def test_on_message_skips_the_bots_own_messages(repo):
+    svc, log = service(Channel())
+    own = message(100, attachment(1), attachment(2, size=21 * MB), author_id=BOT_ID)
+    await svc.on_message(own)
+    assert repo == {}
+    log.log_attention.assert_not_awaited()
+    await svc.on_message(message(101, attachment(3)))
+    assert sorted(repo) == [3]

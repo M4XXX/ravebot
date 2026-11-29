@@ -114,6 +114,8 @@ class BackgroundService:
             }
             channel = await self._channel(channel_id)
             async for message in channel.history(limit=None):
+                if self._own(message):
+                    continue
                 for attachment in _images(message):
                     new += await self._store(guild_id, channel_id, message, attachment, known)
         except (disnake.Forbidden, disnake.NotFound):
@@ -127,7 +129,7 @@ class BackgroundService:
     async def on_message(self, message: Any) -> None:
         """Collect the images of a new message in the poster channel. Never raises."""
         images = _images(message)
-        if message.guild is None or not images:
+        if message.guild is None or not images or self._own(message):
             return
         try:
             guild_id = message.guild.id
@@ -231,6 +233,11 @@ class BackgroundService:
             raise
         async with _PROCESS_LIMIT:
             return await asyncio.to_thread(prepare_background, data)
+
+    def _own(self, message: Any) -> bool:
+        """The bot's own messages (posters, if channels are shared) are no source."""
+        user = self._bot.user
+        return user is not None and message.author.id == user.id
 
     async def _channel(self, channel_id: int) -> Any:
         channel = self._bot.get_channel(channel_id)

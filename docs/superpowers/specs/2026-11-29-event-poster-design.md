@@ -40,7 +40,7 @@ The bot creates one lineup poster per event from the booking data, admins review
 
 ## Backgrounds
 
-- Source: all PNG and JPEG attachments in the poster image channel, existing history and new messages.
+- Source: all PNG and JPEG attachments in the poster image channel, existing history and new messages. Images in the bot's own messages are not used.
 - Selection: the newest unused image first; if every image is used, the least recently used one. No image: no poster, one admin log entry.
 - **(my call)** "Used" means a poster with that image was attached to a public announcement. An image on another upcoming event's current poster is also skipped while others exist.
 - Each event keeps its background across re-renders. A processed copy is stored with the poster, so deleting the source message does not change existing posters. A deleted source is not selected again.
