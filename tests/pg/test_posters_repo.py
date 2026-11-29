@@ -172,7 +172,7 @@ async def test_a_logo_or_qr_code_replaces_the_old_one(pool, kind: str) -> None: 
     second = await db_posters.put_asset(pool, G, kind, "b.png", b"b")
     await db_posters.put_asset(pool, G + 1, kind, "c.png", b"c")
     assert first == second
-    assert await db_posters.list_assets(pool, G) == [
+    assert await db_posters.load_assets(pool, G) == [
         db_posters.Asset(first, G, kind, "b.png", b"b")
     ]
 
@@ -186,6 +186,23 @@ async def test_fonts_accumulate_and_delete_is_limited_to_the_guild(pool) -> None
     assert len(await db_posters.list_assets(pool, G)) == 2
     await db_posters.delete_asset(pool, G, one)
     assert [a.id for a in await db_posters.list_assets(pool, G)] == [two]
+
+
+async def test_listing_assets_leaves_out_the_data(pool) -> None:  # noqa: ANN001
+    logo = await db_posters.put_asset(pool, G, "club_logo", "logo.png", b"logo")
+    font = await db_posters.put_asset(pool, G, "font", "one.ttf", b"font")
+    await db_posters.put_asset(pool, G + 1, "font", "other.ttf", b"other")
+    listed = await db_posters.list_assets(pool, G)
+    assert listed == [
+        db_posters.AssetInfo(logo, G, "club_logo", "logo.png"),
+        db_posters.AssetInfo(font, G, "font", "one.ttf"),
+    ]
+    assert not any(hasattr(a, "data") for a in listed)
+    assert await db_posters.load_assets(pool, G) == [
+        db_posters.Asset(logo, G, "club_logo", "logo.png", b"logo"),
+        db_posters.Asset(font, G, "font", "one.ttf", b"font"),
+    ]
+    assert await db_posters.load_assets(pool, G + 2) == []
 
 
 async def test_unknown_asset_kinds_are_refused(pool) -> None:  # noqa: ANN001
@@ -239,5 +256,5 @@ async def test_posters_survive_a_backup_round_trip(  # noqa: ANN001
     assert await db_posters.get_image(pool, poster.id) == b"img"
     assert await db_posters.list_backgrounds(pool, G) == [_background()]
     assert await db_posters.get_template(pool, G) == "{}"
-    assert (await db_posters.list_assets(pool, G))[0].data == b"\x00\xff"
+    assert (await db_posters.load_assets(pool, G))[0].data == b"\x00\xff"
     assert (await _make(pool)).id == poster.id + 1  # the serial continues

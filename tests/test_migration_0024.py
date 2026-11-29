@@ -48,7 +48,7 @@ def test_0024_upgrade() -> None:
     ) in sql
     assert "attachment_id BIGINT PRIMARY KEY" in sql
     assert "state TEXT NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'rejected', 'removed'))" in sql
-    assert "last_used_at TIMESTAMPTZ," in sql or "last_used_at TIMESTAMPTZ )" in sql
+    assert "last_used_at TIMESTAMPTZ )" in sql
     assert "background BYTEA," in sql
     assert "image BYTEA," in sql
     assert "review_channel_id BIGINT," in sql

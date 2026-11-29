@@ -34,11 +34,17 @@ class Background:
 
 
 @dataclass(frozen=True)
-class Asset:
+class AssetInfo:
+    """An asset without its file (see load_assets)."""
+
     id: int
     guild_id: int
     kind: str  # club_logo, qr, font
     name: str
+
+
+@dataclass(frozen=True)
+class Asset(AssetInfo):
     data: bytes
 
 
@@ -53,6 +59,7 @@ _VOTES = ", ".join(
     for column, alias in (("admin_id", "voters"), ("vote", "vote_values"))
 )
 _SELECT = f"SELECT {_COLS}, {_VOTES} FROM posters"
+_ASSET_COLS = "id, guild_id, kind, name"
 _BACKGROUND_COLS = (
     "attachment_id, guild_id, channel_id, message_id, posted_at, state, last_used_at"
 )
@@ -245,15 +252,26 @@ async def save_template(pool: asyncpg.Pool, guild_id: int, raw: str) -> None:
     )
 
 
-async def list_assets(pool: asyncpg.Pool, guild_id: int) -> list[Asset]:
+def _asset_info(row) -> AssetInfo:
+    return AssetInfo(int(row["id"]), int(row["guild_id"]), row["kind"], row["name"])
+
+
+async def list_assets(pool: asyncpg.Pool, guild_id: int) -> list[AssetInfo]:
+    """The guild's assets without their files, for listings."""
     rows = await pool.fetch(
-        "SELECT id, guild_id, kind, name, data FROM poster_assets "
-        "WHERE guild_id = $1 ORDER BY id",
+        f"SELECT {_ASSET_COLS} FROM poster_assets WHERE guild_id = $1 ORDER BY id",
         guild_id,
     )
-    return [
-        Asset(int(r["id"]), int(r["guild_id"]), r["kind"], r["name"], r["data"]) for r in rows
-    ]
+    return [_asset_info(r) for r in rows]
+
+
+async def load_assets(pool: asyncpg.Pool, guild_id: int) -> list[Asset]:
+    """The guild's assets with their files, for the renderer."""
+    rows = await pool.fetch(
+        f"SELECT {_ASSET_COLS}, data FROM poster_assets WHERE guild_id = $1 ORDER BY id",
+        guild_id,
+    )
+    return [Asset(**vars(_asset_info(r)), data=r["data"]) for r in rows]
 
 
 async def put_asset(
