@@ -1609,7 +1609,8 @@ def poster_missing_permission(permission: str, channel_name: str) -> str:
 
 LOG_POSTER_IMAGE_TITLE = "Poster image skipped"
 LOG_POSTER_IMAGE_TODO = (
-    "Post another PNG or JPEG of at most 20 MB and 36 megapixels in the poster image channel."
+    "Post another PNG or JPEG of at most 20 MB, 36 megapixels and 12000 px per side "
+    "in the poster image channel."
 )
 LOG_POSTER_CHANNEL_TITLE = "Poster images not readable"
 LOG_POSTER_CHANNEL_TODO = (

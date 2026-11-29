@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 
 from bot.db import posters
 from bot.db.posters import Background
-from bot.poster.render import JPEG_QUALITY
+from bot.poster.render import JPEG_QUALITY, MAX_IMAGE_SIDE
 from bot.poster.rules import choose_background
 from bot.poster.template import CANVAS
 from bot.services import logo
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 MAX_BACKGROUND_BYTES = 20 * 1024 * 1024
 MAX_BACKGROUND_PIXELS = 36_000_000
+MAX_BACKGROUND_SIDE = MAX_IMAGE_SIDE
 CONTENT_TYPES = ("image/png", "image/jpeg")
 FETCH_TIMEOUT_SECONDS = 30.0
 DOWNLOAD_TIMEOUT_SECONDS = 60.0
@@ -40,7 +41,8 @@ class BackgroundError(ValueError):
 def prepare_background(data: bytes) -> bytes:
     """Validate PNG/JPEG bytes and return them cover-cropped to CANVAS as JPEG.
 
-    The pixel count is checked from the header before any pixel is decoded.
+    Pixel count and side lengths are checked from the header before any pixel is
+    decoded.
     """
     if len(data) > MAX_BACKGROUND_BYTES:
         raise BackgroundError("file too large")
@@ -48,6 +50,8 @@ def prepare_background(data: bytes) -> bytes:
         with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as image:
             if image.width * image.height > MAX_BACKGROUND_PIXELS:
                 raise BackgroundError("too many pixels")
+            if max(image.size) > MAX_BACKGROUND_SIDE:
+                raise BackgroundError("side too long")
             if image.format != "PNG":  # JPEG or MPO: decode at a reduced scale
                 # EXIF orientations 5 to 8 swap width and height.
                 turned = image.getexif().get(0x0112) in (5, 6, 7, 8)
@@ -72,12 +76,11 @@ class _Gone(Exception):
 
 
 def _images(message: Any) -> list[Any]:
-    """The attachments of a message that can be backgrounds."""
+    """The PNG and JPEG attachments of a message, of any size."""
     return [
         a
         for a in message.attachments
         if (a.content_type or "").split(";")[0].strip().lower() in CONTENT_TYPES
-        and a.size <= MAX_BACKGROUND_BYTES
     ]
 
 
@@ -87,9 +90,15 @@ class BackgroundService:
         self._db = db
         self._log = log_service
         self._unreadable: set[int] = set()  # channels already reported
+        # Oversized images reported by this process: a scan and on_message can both
+        # see an image as unknown. Across restarts the stored row prevents a repeat.
+        self._oversized: set[int] = set()
 
     async def scan(self, guild_id: int, channel_id: int) -> int:
-        """Read the whole channel history; return the number of new images. Never raises."""
+        """Read the whole channel history; return the number of new usable images.
+
+        Never raises.
+        """
         new = 0
         try:
             known = {
@@ -98,10 +107,7 @@ class BackgroundService:
             channel = await self._channel(channel_id)
             async for message in channel.history(limit=None):
                 for attachment in _images(message):
-                    await self._store(guild_id, channel_id, message, attachment)
-                    if attachment.id not in known:
-                        known.add(attachment.id)
-                        new += 1
+                    new += await self._store(guild_id, channel_id, message, attachment, known)
         except (disnake.Forbidden, disnake.NotFound):
             await self._report_channel(channel_id)
         except Exception:
@@ -110,11 +116,16 @@ class BackgroundService:
 
     async def on_message(self, message: Any) -> None:
         """Collect the images of a new message in the poster channel. Never raises."""
-        if message.guild is None:
+        images = _images(message)
+        if message.guild is None or not images:
             return
         try:
-            for attachment in _images(message):
-                await self._store(message.guild.id, message.channel.id, message, attachment)
+            guild_id = message.guild.id
+            known = {
+                b.attachment_id for b in await posters.list_backgrounds(self._db, guild_id)
+            }
+            for attachment in images:
+                await self._store(guild_id, message.channel.id, message, attachment, known)
         except Exception:
             logger.warning("Could not store images of message %s", message.id, exc_info=True)
 
@@ -173,11 +184,7 @@ class BackgroundService:
             except BackgroundError as exc:
                 logger.info("Poster image %s rejected: %s", choice.attachment_id, exc)
                 await self._set_state(choice, "rejected")
-                await self._log.log_attention(
-                    texts.LOG_POSTER_IMAGE_TITLE,
-                    texts.log_poster_image_text(guild_id, channel_id, choice.message_id),
-                    texts.LOG_POSTER_IMAGE_TODO,
-                )
+                await self._report_image(guild_id, channel_id, choice.message_id)
                 failures = 0
             except disnake.Forbidden:
                 await self._report_channel(channel_id)
@@ -223,17 +230,49 @@ class BackgroundService:
         return channel
 
     async def _store(
-        self, guild_id: int, channel_id: int, message: Any, attachment: Any
-    ) -> None:
+        self,
+        guild_id: int,
+        channel_id: int,
+        message: Any,
+        attachment: Any,
+        known: set[int],
+    ) -> bool:
+        """Store one image; True if it is new (not in `known`) and usable.
+
+        A file above the byte limit is stored rejected and reported when new.
+        """
+        oversized = attachment.size > MAX_BACKGROUND_BYTES
         await posters.upsert_background(
             self._db,
             Background(
-                attachment.id, guild_id, channel_id, message.id, message.created_at, "ok", None
+                attachment.id,
+                guild_id,
+                channel_id,
+                message.id,
+                message.created_at,
+                "rejected" if oversized else "ok",
+                None,
             ),
         )
+        if attachment.id in known:
+            return False
+        known.add(attachment.id)
+        if not oversized:
+            return True
+        if attachment.id not in self._oversized:
+            self._oversized.add(attachment.id)
+            await self._report_image(guild_id, channel_id, message.id)
+        return False
 
     async def _set_state(self, background: Background, state: str) -> None:
         await posters.set_background_state(self._db, background.attachment_id, state)
+
+    async def _report_image(self, guild_id: int, channel_id: int, message_id: int) -> None:
+        await self._log.log_attention(
+            texts.LOG_POSTER_IMAGE_TITLE,
+            texts.log_poster_image_text(guild_id, channel_id, message_id),
+            texts.LOG_POSTER_IMAGE_TODO,
+        )
 
     async def _report_channel(self, channel_id: int) -> None:
         if channel_id in self._unreadable:

@@ -212,7 +212,26 @@ def test_prepare_rejects_37_megapixels_without_decoding(monkeypatch):
         prepare_background(data)
 
 
+@pytest.mark.parametrize("size", [(1, 12001), (12001, 1)])
+def test_prepare_rejects_a_side_above_12000_px_without_decoding(monkeypatch, size):
+    data = image_bytes("PNG", size)
+    monkeypatch.setattr(
+        "PIL.ImageFile.ImageFile.load", lambda self: pytest.fail("decoded")
+    )
+    with pytest.raises(BackgroundError):
+        prepare_background(data)
+
+
+@pytest.mark.parametrize("size", [(1, 12000), (12000, 1)])
+def test_prepare_accepts_a_side_of_12000_px(size):
+    assert Image.open(io.BytesIO(prepare_background(image_bytes("PNG", size)))).size == (
+        1080,
+        1920,
+    )
+
+
 def test_prepare_pixel_limit_is_36_megapixels():
+    assert pb.MAX_BACKGROUND_SIDE == 12_000
     assert pb.MAX_BACKGROUND_PIXELS == 36_000_000
     assert pb.MAX_BACKGROUND_BYTES == 20 * MB
 
@@ -258,8 +277,64 @@ async def test_scan_collects_all_images_of_the_full_history(repo):
     svc, _ = service(channel)
     assert await svc.scan(G, C) == 3
     assert channel.history_limits == [None]
-    assert sorted(repo) == [1, 2, 7]
+    assert sorted(repo) == [1, 2, 5, 7]
     assert repo[2] == Background(2, G, C, 100, T0, "ok", None)
+    assert repo[5] == Background(5, G, C, 100, T0, "rejected", None)
+
+
+async def test_oversized_image_is_logged_once_across_rescans_and_restarts(repo, web):
+    channel = Channel(message(100, attachment(5, "image/jpeg", size=20 * MB + 1)))
+    svc, log = service(channel)
+    assert await svc.scan(G, C) == 0
+    log.log_attention.assert_awaited_once()
+    assert f"{G}/{C}/100" in log.log_attention.await_args.args[1]
+    assert await svc.scan(G, C) == 0
+    await svc.on_message(channel.messages[100])
+    log.log_attention.assert_awaited_once()
+
+    restarted, new_log = service(channel)
+    assert await restarted.scan(G, C) == 0
+    await restarted.on_message(channel.messages[100])
+    new_log.log_attention.assert_not_awaited()
+    assert await restarted.take(G, C, set(), set()) is None
+    assert channel.fetched == []
+
+
+async def test_live_oversized_image_is_logged_once(repo):
+    posted = message(100, attachment(5, size=21 * MB))
+    svc, log = service(Channel(posted))
+    await svc.on_message(posted)
+    await svc.on_message(posted)
+    assert await svc.scan(G, C) == 0
+    assert repo[5].state == "rejected"
+    log.log_attention.assert_awaited_once()
+    assert f"{G}/{C}/100" in log.log_attention.await_args.args[1]
+
+
+async def test_oversized_image_seen_concurrently_is_logged_once(repo, monkeypatch):
+    posted = message(100, attachment(5, size=21 * MB))
+    svc, log = service(Channel(posted))
+    listing = posters.list_backgrounds
+
+    async def slow_list(db, guild_id):
+        found = await listing(db, guild_id)
+        await asyncio.sleep(0.01)
+        return found
+
+    monkeypatch.setattr(posters, "list_backgrounds", slow_list)
+    await asyncio.gather(svc.scan(G, C), svc.on_message(posted))
+    log.log_attention.assert_awaited_once()
+
+
+async def test_ignored_files_are_neither_stored_nor_logged(repo):
+    posted = message(
+        100, attachment(3, "image/gif", size=21 * MB), attachment(4, "video/mp4")
+    )
+    svc, log = service(Channel(posted))
+    assert await svc.scan(G, C) == 0
+    await svc.on_message(posted)
+    assert repo == {}
+    log.log_attention.assert_not_awaited()
 
 
 async def test_scan_counts_new_images_only_and_keeps_state(repo):
@@ -301,7 +376,8 @@ async def test_scan_never_raises(repo):
 async def test_on_message_takes_the_guild_of_the_message(repo):
     svc, _ = service(Channel())
     await svc.on_message(mixed_message())
-    assert sorted(repo) == [1, 2]
+    assert sorted(repo) == [1, 2, 5]
+    assert [repo[i].state for i in (1, 2, 5)] == ["ok", "ok", "rejected"]
     assert {b.guild_id for b in repo.values()} == {G}
 
 

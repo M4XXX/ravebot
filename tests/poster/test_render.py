@@ -157,6 +157,25 @@ def test_images_above_the_pixel_cap_are_rejected_before_decoding(monkeypatch):
     assert render_module._open(medium, render_module.BACKGROUND_MAX_PIXELS) is not None
 
 
+@pytest.mark.parametrize("size", [(1, 12001), (12001, 1)])
+def test_images_with_a_side_above_12000_px_are_rejected_before_decoding(monkeypatch, size):
+    from bot.poster import render as render_module
+
+    thin = _big_png(*size)
+    monkeypatch.setattr(
+        "PIL.ImageFile.ImageFile.load", lambda self: pytest.fail("decoded")
+    )
+    assert render_module._open(thin, render_module.BACKGROUND_MAX_PIXELS) is None
+    assert render_module._open(thin, render_module.LOGO_MAX_PIXELS) is None
+
+
+def test_a_side_of_12000_px_is_decoded():
+    from bot.poster import render as render_module
+
+    thin = _big_png(1, 12000)
+    assert render_module._open(thin, render_module.LOGO_MAX_PIXELS) is not None
+
+
 def test_only_known_image_formats_are_decoded():
     from bot.poster import render as render_module
 

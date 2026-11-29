@@ -28,6 +28,8 @@ TEXT_TYPES = ("title", "date", "subtitle", "footer", "text")
 IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "GIF")
 BACKGROUND_MAX_PIXELS = 40_000_000
 LOGO_MAX_PIXELS = 16_000_000  # DJ logos, club logo and QR code
+# A very thin image passes a pixel cap but needs far more memory to decode and scale.
+MAX_IMAGE_SIDE = 12_000
 
 
 @dataclass(frozen=True)
@@ -255,7 +257,8 @@ class _Text:
 def _open(
     data: bytes | None, max_pixels: int, target: tuple[int, int] | None = None
 ) -> Image.Image | None:
-    """Decoded image, or None when missing, not decodable or above max_pixels.
+    """Decoded image, or None when missing, not decodable, above max_pixels or with a
+    side above MAX_IMAGE_SIDE.
 
     The size is checked from the header before any pixel is decoded, so a small
     file claiming huge dimensions costs nothing. Large JPEGs decode at a reduced
@@ -265,7 +268,7 @@ def _open(
         return None
     try:
         image = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
-        if image.width * image.height > max_pixels:
+        if image.width * image.height > max_pixels or max(image.size) > MAX_IMAGE_SIDE:
             return None
         if target is not None and image.format == "JPEG":
             image.draft("RGB", target)
