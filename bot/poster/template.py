@@ -106,13 +106,18 @@ def from_json(raw: str) -> Template:
 
 
 def _build[T](cls: type[T], data: Any, where: str) -> T:
-    """Create a dataclass from a JSON object with exact keys and scalar types."""
+    """Create a dataclass from a JSON object with exact keys and scalar types.
+
+    Strings must be storable: valid UTF-8 without NUL.
+    """
     if not isinstance(data, dict):
         raise TemplateError(f"{where} must be an object.")
     known = {f.name: f for f in fields(cls)}
     unknown = sorted(data.keys() - known.keys())
     if unknown:
-        raise TemplateError(f"Unknown key in {where}: {', '.join(unknown)}")
+        # ascii(): a key may hold characters that cannot be encoded or shown.
+        names = ", ".join(map(ascii, unknown))
+        raise TemplateError(f"Unknown key in {where}: {names}")
     for name, field in known.items():
         if name not in data:
             if field.default is MISSING:
@@ -120,7 +125,17 @@ def _build[T](cls: type[T], data: Any, where: str) -> T:
         # type() instead of isinstance(): bool must not pass as int.
         elif field.type in (int, str, bool) and type(data[name]) is not field.type:
             raise TemplateError(f"Wrong type for {name} in {where}.")
+        elif isinstance(data[name], str) and not _storable(data[name]):
+            raise TemplateError(f"Invalid character in {name} in {where}.")
     return cls(**data)
+
+
+def _storable(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in value
 
 
 def _require(condition: bool, message: str) -> None:

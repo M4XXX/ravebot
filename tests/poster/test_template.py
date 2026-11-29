@@ -163,3 +163,41 @@ def test_rejects_unreadable_json(raw):
 
 def test_template_error_is_value_error():
     assert issubclass(TemplateError, ValueError)
+
+
+STRING_FIELDS = {
+    "id": lambda d, v: _element(d, "title").update(id=v),
+    "text": lambda d, v: _element(d, "title").update(text=v),
+    "font": lambda d, v: _element(d, "title").update(font=v),
+    "name_font": lambda d, v: d["lineup"].update(name_font=v),
+    "detail_font": lambda d, v: d["lineup"].update(detail_font=v),
+}
+
+
+@pytest.mark.parametrize("value", ["a\ud800", "a\x00"], ids=["surrogate", "nul"])
+@pytest.mark.parametrize("mutate", STRING_FIELDS.values(), ids=STRING_FIELDS.keys())
+def test_rejects_unstorable_strings(mutate, value):
+    data = _data()
+    mutate(data, value)
+
+    with pytest.raises(TemplateError):
+        from_json(json.dumps(data))
+
+
+@pytest.mark.parametrize("key", ["k\ud800", "k\x00"], ids=["surrogate", "nul"])
+@pytest.mark.parametrize(
+    "target",
+    [lambda d: d, lambda d: _element(d, "title"), lambda d: d["lineup"]],
+    ids=["template", "element", "lineup"],
+)
+def test_unknown_key_is_escaped_in_error(target, key):
+    data = _data()
+    target(data)[key] = 1
+
+    with pytest.raises(TemplateError) as caught:
+        from_json(json.dumps(data))
+
+    message = str(caught.value)
+    assert message.encode("utf-8")
+    assert "\x00" not in message
+    assert ascii(key) in message
