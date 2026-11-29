@@ -923,10 +923,13 @@ class SetupWizardView(disnake.ui.View):
                 ID_MGMT_CHANNEL: MGMT_KEY,
                 ID_ANN_CHANNEL: ANN_KEY,
             }[cid]
+            types = [disnake.ChannelType.text]
+            if cid == ID_ANN_CHANNEL:  # a Discord announcement channel is of type news
+                types.append(disnake.ChannelType.news)
             item = disnake.ui.ChannelSelect(
                 custom_id=cid,
                 placeholder="Select a channel",
-                channel_types=[disnake.ChannelType.text],
+                channel_types=types,
                 default_values=defaults,  # type: ignore[arg-type]
             )
             item.callback = self._select_handler(self._choose_channel, key)  # type: ignore[method-assign,assignment]
