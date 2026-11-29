@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import disnake
 import pytest
 
+from bot.context import BotContext
 from bot.services import activation, poster_settings
 from bot.services.poster_settings import PosterSettings
 from bot.ui import texts
@@ -18,6 +19,7 @@ OTHER = 30
 class Backgrounds:
     def __init__(self) -> None:
         self.scans: list[tuple[int, int]] = []
+        self.stops: list = []  # the stop check handed to each scan
         self.release = asyncio.Event()
         self.release.set()
         self._running: set[int] = set()
@@ -27,8 +29,9 @@ class Backgrounds:
     def scanning(self, channel_id: int) -> bool:
         return channel_id in self._running
 
-    async def scan(self, guild_id: int, channel_id: int) -> int:
+    async def scan(self, guild_id: int, channel_id: int, stop) -> int:
         self.scans.append((guild_id, channel_id))
+        self.stops.append(stop)
         self._running.add(channel_id)
         try:
             await self.release.wait()
@@ -79,12 +82,10 @@ class Env:
         self.service = SimpleNamespace(
             backgrounds=self.backgrounds, reconcile=AsyncMock(), notify_changed=MagicMock()
         )
-        self.ctx = MagicMock()
-        self.ctx.db = MagicMock()
-        self.ctx.maintenance = None
+        config = SimpleNamespace(admin_user_ids=frozenset({1}))
+        self.ctx = BotContext(config=config, db=MagicMock())
         self.ctx.poster_intent = True
         self.ctx.poster_service = self.service
-        self.ctx.is_admin = lambda uid: uid == 1
 
         from bot.cogs.poster_cog import PosterCog
 
@@ -457,3 +458,59 @@ async def test_a_slow_scan_start_does_not_replace_a_newer_channel(env, monkeypat
     assert not env.backgrounds.scanning(CHANNEL)
     env.backgrounds.release.set()
     await env.settle()
+
+
+async def test_a_short_unobserved_maintenance_leads_to_a_rescan(env):
+    await env.cog._poster_cycle()
+    await env.settle()
+    env.ctx.maintenance = "busy"
+    env.ctx.maintenance = None  # over before any loop pass or event
+    await env.cog._poster_cycle()
+    await env.settle()
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scans == [(G, CHANNEL)] * 2
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_running_scan_is_told_to_stop_when_maintenance_starts(env, ended):
+    await _running_scan(env)
+    stop = env.backgrounds.stops[0]
+    assert stop() is False
+    env.ctx.maintenance = "busy"
+    if ended:
+        env.ctx.maintenance = None
+    assert stop() is True
+    env.ctx.maintenance = None
+    env.backgrounds.release.set()
+    await env.settle()
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scans == [(G, CHANNEL)] * 2
+    assert env.backgrounds.stops[1]() is False
+
+
+@pytest.mark.parametrize("ended", [False, True])
+@pytest.mark.parametrize("awaited", ["is_active", "load"])
+async def test_no_scan_starts_if_maintenance_began_while_preparing_it(
+    env, monkeypatch, awaited, ended
+):
+    module = activation if awaited == "is_active" else poster_settings
+    real = getattr(module, awaited)
+
+    async def interrupted(*args):
+        result = await real(*args)
+        env.ctx.maintenance = "busy"
+        if ended:
+            env.ctx.maintenance = None
+        return result
+
+    monkeypatch.setattr(module, awaited, interrupted)
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scans == []
+    monkeypatch.setattr(module, awaited, real)
+    env.ctx.maintenance = None
+    await env.cog._poster_cycle()
+    await env.settle()
+    assert env.backgrounds.scans == [(G, CHANNEL)]

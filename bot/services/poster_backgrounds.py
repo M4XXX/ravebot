@@ -6,6 +6,7 @@ fetched again when it is taken, because Discord attachment URLs expire.
 import asyncio
 import io
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import disnake
@@ -99,10 +100,13 @@ class BackgroundService:
         """True while the history of this channel is being read."""
         return channel_id in self._scanning
 
-    async def scan(self, guild_id: int, channel_id: int) -> int:
+    async def scan(
+        self, guild_id: int, channel_id: int, stop: Callable[[], bool] | None = None
+    ) -> int:
         """Read the whole channel history; return the number of new usable images.
 
-        Returns 0 at once if the channel is already being scanned. Never raises.
+        `stop` is asked before each image is stored; once True, the scan ends without
+        writing. Returns 0 at once if the channel is already being scanned. Never raises.
         """
         if channel_id in self._scanning:
             return 0
@@ -117,6 +121,8 @@ class BackgroundService:
                 if self._own(message):
                     continue
                 for attachment in _images(message):
+                    if stop is not None and stop():
+                        return new
                     new += await self._store(guild_id, channel_id, message, attachment, known)
         except (disnake.Forbidden, disnake.NotFound):
             await self._report_channel(channel_id)

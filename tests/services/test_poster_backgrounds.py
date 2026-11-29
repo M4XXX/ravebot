@@ -681,3 +681,20 @@ async def test_on_message_skips_the_bots_own_messages(repo):
     log.log_attention.assert_not_awaited()
     await svc.on_message(message(101, attachment(3)))
     assert sorted(repo) == [3]
+
+
+async def test_scan_writes_nothing_more_once_told_to_stop(repo):
+    channel = Channel(
+        message(100, attachment(1), attachment(2)), message(101, attachment(3))
+    )
+    svc, _ = service(channel)
+    assert await svc.scan(G, C, lambda: bool(repo)) == 1  # stop after the first write
+    assert sorted(repo) == [1]
+    assert not svc.scanning(C)
+
+
+async def test_scan_told_to_stop_at_once_writes_nothing(repo):
+    svc, log = service(Channel(message(100, attachment(5, size=21 * MB))))
+    assert await svc.scan(G, C, lambda: True) == 0
+    assert repo == {}
+    log.log_attention.assert_not_awaited()

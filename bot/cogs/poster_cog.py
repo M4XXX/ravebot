@@ -4,11 +4,13 @@ The loop reconciles the poster reviews every minute and reads the whole history 
 the image channel when that is due: once after the start, after the channel changed
 and after it became readable. Scans run in their own task, so neither a command nor
 the loop waits for them. Only one scan runs: a new one cancels older ones.
-Maintenance cancels it, and the channel is read again afterwards. New and deleted
-messages are passed to the background service for the image channel only. Admin only.
+A scan stops writing once maintenance starts, and the channel is read again after
+every maintenance, also one that no loop pass saw. New and deleted messages are
+passed to the background service for the image channel only. Admin only.
 """
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import disnake
@@ -41,6 +43,8 @@ class PosterCog(commands.Cog):
         self._scan_lock = asyncio.Lock()
         # (channel id, readable) of the last scan started; None while no channel is set
         self._scanned: tuple[int, bool] | None = None
+        # ctx.maintenance_starts when the scans were last checked against it
+        self._maintenance_seen = ctx.maintenance_starts
 
     def cog_load(self) -> None:
         self._poster_loop.start()
@@ -56,9 +60,9 @@ class PosterCog(commands.Cog):
         await run_cycle("posters", self._poster_cycle)
 
     async def _poster_cycle(self) -> None:
+        self._check_maintenance()
         if self.ctx.maintenance:  # an import replaces the data: no writes until it is done
             logger.debug("posters: maintenance, skipping cycle")
-            self._invalidate_scans()
             return
         service = self.ctx.poster_service
         if service is None:
@@ -84,6 +88,10 @@ class PosterCog(commands.Cog):
             logger.warning("posters: could not start the channel scan", exc_info=True)
 
     async def _start_scan(self, force: bool) -> None:
+        self._check_maintenance()
+        if self.ctx.maintenance:
+            return
+        stale = self._maintenance_since_now()
         service = self.ctx.poster_service
         db = self.ctx.db
         if service is None or db is None or not self.ctx.poster_intent or not self.bot.guilds:
@@ -92,6 +100,8 @@ class PosterCog(commands.Cog):
         if not await activation.is_active(db, guild.id):
             return
         settings = await poster_settings.load(db, guild.id, self.ctx.poster_intent)
+        if stale():
+            return  # the next cycle looks again
         channel_id = settings.channel_id
         if channel_id is None:
             self._invalidate_scans()
@@ -105,7 +115,7 @@ class PosterCog(commands.Cog):
         if service.backgrounds.scanning(channel_id):
             return  # the next cycle looks again
         self._scanned = key
-        task = asyncio.create_task(self._scan(service, guild.id, channel_id))
+        task = asyncio.create_task(self._scan(service, guild.id, channel_id, stale))
         self._scans[task] = channel_id  # strong reference until done
         task.add_done_callback(lambda done: self._scans.pop(done, None))
 
@@ -120,9 +130,22 @@ class PosterCog(commands.Cog):
         self._cancel_scans()
         self._scanned = None
 
-    async def _scan(self, service: Any, guild_id: int, channel_id: int) -> None:
+    def _check_maintenance(self) -> None:
+        """Invalidate the scans if maintenance is active or ran since the last check."""
+        if self.ctx.maintenance or self.ctx.maintenance_starts != self._maintenance_seen:
+            self._maintenance_seen = self.ctx.maintenance_starts
+            self._invalidate_scans()
+
+    def _maintenance_since_now(self) -> Callable[[], bool]:
+        """A check that turns True once maintenance is active or has started again."""
+        starts = self.ctx.maintenance_starts
+        return lambda: bool(self.ctx.maintenance) or self.ctx.maintenance_starts != starts
+
+    async def _scan(
+        self, service: Any, guild_id: int, channel_id: int, stop: Callable[[], bool]
+    ) -> None:
         try:
-            await service.backgrounds.scan(guild_id, channel_id)
+            await service.backgrounds.scan(guild_id, channel_id, stop)
             service.notify_changed()
         except Exception:
             logger.exception("posters: scan of channel %s failed", channel_id)
@@ -132,17 +155,15 @@ class PosterCog(commands.Cog):
     async def _backgrounds_for(self, guild_id: int | None, channel_id: int) -> Any:
         """The background service if this is the configured image channel, else None.
 
-        In maintenance the event is dropped and the channel is scanned again later.
+        In maintenance the event is dropped; the scan after it makes up for that.
         Never raises.
         """
-        if self.ctx.maintenance:
-            self._invalidate_scans()
-            return None
         service = self.ctx.poster_service
         if (
             guild_id is None
             or service is None
             or self.ctx.db is None
+            or self.ctx.maintenance
             or not self.ctx.poster_intent
         ):
             return None
