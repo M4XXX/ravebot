@@ -1605,3 +1605,23 @@ POSTER_MISSING_INTENT = (
 
 def poster_missing_permission(permission: str, channel_name: str) -> str:
     return f"I am missing the permission {permission} in #{channel_name}."
+
+
+LOG_POSTER_IMAGE_TITLE = "Poster image skipped"
+LOG_POSTER_IMAGE_TODO = (
+    "Post another PNG or JPEG of at most 20 MB and 36 megapixels in the poster image channel."
+)
+LOG_POSTER_CHANNEL_TITLE = "Poster images not readable"
+LOG_POSTER_CHANNEL_TODO = (
+    "Check that the poster image channel exists and that I have View Channel and "
+    "Read Message History there."
+)
+
+
+def log_poster_image_text(guild_id: int, channel_id: int, message_id: int) -> str:
+    link = f"https://discord.com/channels/{guild_id}/{channel_id}/{message_id}"
+    return f"An image in [this message]({link}) cannot be used as a poster background."
+
+
+def log_poster_channel_text(channel_id: int) -> str:
+    return f"I cannot read the poster image channel <#{channel_id}>."

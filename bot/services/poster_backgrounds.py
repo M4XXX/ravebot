@@ -1,0 +1,246 @@
+"""Poster background images: collected from a Discord channel, prepared on demand.
+
+Only the position of an image (message and attachment id) is stored; the file is
+fetched again when it is taken, because Discord attachment URLs expire.
+"""
+import asyncio
+import io
+import logging
+from typing import Any
+
+import disnake
+from PIL import Image, ImageOps
+
+from bot.db import posters
+from bot.db.posters import Background
+from bot.poster.render import JPEG_QUALITY
+from bot.poster.rules import choose_background
+from bot.poster.template import CANVAS
+from bot.services import logo
+from bot.ui import texts
+
+logger = logging.getLogger(__name__)
+
+MAX_BACKGROUND_BYTES = 20 * 1024 * 1024
+MAX_BACKGROUND_PIXELS = 36_000_000
+CONTENT_TYPES = ("image/png", "image/jpeg")
+FETCH_TIMEOUT_SECONDS = 30.0
+DOWNLOAD_TIMEOUT_SECONDS = 60.0
+# One take() gives up after this many images in a row could not be fetched (network
+# down, no permission), so a large channel cannot keep the caller busy for hours.
+MAX_FAILURES_IN_A_ROW = 5
+# Decoding a large image needs a lot of memory: one at a time.
+_PROCESS_LIMIT = asyncio.Semaphore(1)
+
+
+class BackgroundError(ValueError):
+    """The file cannot be used as a poster background."""
+
+
+def prepare_background(data: bytes) -> bytes:
+    """Validate PNG/JPEG bytes and return them cover-cropped to CANVAS as JPEG.
+
+    The pixel count is checked from the header before any pixel is decoded.
+    """
+    if len(data) > MAX_BACKGROUND_BYTES:
+        raise BackgroundError("file too large")
+    try:
+        with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as image:
+            if image.width * image.height > MAX_BACKGROUND_PIXELS:
+                raise BackgroundError("too many pixels")
+            if image.format != "PNG":  # JPEG or MPO: decode at a reduced scale
+                # EXIF orientations 5 to 8 swap width and height.
+                turned = image.getexif().get(0x0112) in (5, 6, 7, 8)
+                image.draft("RGB", CANVAS[::-1] if turned else CANVAS)
+            image.load()
+            upright = ImageOps.exif_transpose(image).convert("RGB")
+            fitted = ImageOps.fit(upright, CANVAS, Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            # A new image carries no metadata of the source file into the copy.
+            Image.frombytes("RGB", CANVAS, fitted.tobytes()).save(
+                out, "JPEG", quality=JPEG_QUALITY
+            )
+            return out.getvalue()
+    except (BackgroundError, MemoryError):
+        raise
+    except Exception as exc:
+        raise BackgroundError("not a readable PNG or JPEG image") from exc
+
+
+class _Gone(Exception):
+    """The attachment was edited out of its message."""
+
+
+def _images(message: Any) -> list[Any]:
+    """The attachments of a message that can be backgrounds."""
+    return [
+        a
+        for a in message.attachments
+        if (a.content_type or "").split(";")[0].strip().lower() in CONTENT_TYPES
+        and a.size <= MAX_BACKGROUND_BYTES
+    ]
+
+
+class BackgroundService:
+    def __init__(self, bot: Any, db: Any, log_service: Any) -> None:
+        self._bot = bot
+        self._db = db
+        self._log = log_service
+        self._unreadable: set[int] = set()  # channels already reported
+
+    async def scan(self, guild_id: int, channel_id: int) -> int:
+        """Read the whole channel history; return the number of new images. Never raises."""
+        new = 0
+        try:
+            known = {
+                b.attachment_id for b in await posters.list_backgrounds(self._db, guild_id)
+            }
+            channel = await self._channel(channel_id)
+            async for message in channel.history(limit=None):
+                for attachment in _images(message):
+                    await self._store(guild_id, channel_id, message, attachment)
+                    if attachment.id not in known:
+                        known.add(attachment.id)
+                        new += 1
+        except (disnake.Forbidden, disnake.NotFound):
+            await self._report_channel(channel_id)
+        except Exception:
+            logger.warning("Scan of poster channel %s failed", channel_id, exc_info=True)
+        return new
+
+    async def on_message(self, message: Any) -> None:
+        """Collect the images of a new message in the poster channel. Never raises."""
+        if message.guild is None:
+            return
+        try:
+            for attachment in _images(message):
+                await self._store(message.guild.id, message.channel.id, message, attachment)
+        except Exception:
+            logger.warning("Could not store images of message %s", message.id, exc_info=True)
+
+    async def on_raw_message_delete(self, payload: Any) -> None:
+        """Mark the images of deleted messages removed. Never raises.
+
+        Takes the payload of a single delete or of a bulk delete.
+        """
+        if payload.guild_id is None:
+            return
+        deleted = getattr(payload, "message_ids", None) or {payload.message_id}
+        try:
+            for background in await posters.list_backgrounds(self._db, payload.guild_id):
+                if background.message_id in deleted:
+                    await self._set_state(background, "removed")
+        except Exception:
+            logger.warning("Could not mark images of %s removed", deleted, exc_info=True)
+
+    async def take(
+        self, guild_id: int, channel_id: int, tried: set[int], assigned: set[int]
+    ) -> tuple[int, bytes] | None:
+        """The next usable background as (attachment id, prepared JPEG), or None.
+
+        Does not mark the image used. Deleted images are marked removed and bad
+        files rejected; images that cannot be fetched right now are only skipped.
+        Database errors are raised.
+        """
+        backgrounds = [
+            b
+            for b in await posters.list_backgrounds(self._db, guild_id)
+            if b.channel_id == channel_id
+        ]
+        skipped = set(tried)
+        channel = None
+        failures = 0
+        # Every pass adds one image to `skipped`, so the loop ends.
+        while failures < MAX_FAILURES_IN_A_ROW:
+            choice = choose_background(backgrounds, skipped, assigned)
+            if choice is None:
+                break
+            skipped.add(choice.attachment_id)
+            if channel is None:
+                try:
+                    channel = await self._channel(channel_id)
+                except (disnake.Forbidden, disnake.NotFound):
+                    await self._report_channel(channel_id)
+                    break
+                except Exception:
+                    logger.warning("Poster channel %s unavailable", channel_id, exc_info=True)
+                    break
+            try:
+                data = await self._load(channel, choice)
+            except (disnake.NotFound, _Gone):
+                await self._set_state(choice, "removed")
+                failures = 0
+            except BackgroundError as exc:
+                logger.info("Poster image %s rejected: %s", choice.attachment_id, exc)
+                await self._set_state(choice, "rejected")
+                await self._log.log_attention(
+                    texts.LOG_POSTER_IMAGE_TITLE,
+                    texts.log_poster_image_text(guild_id, channel_id, choice.message_id),
+                    texts.LOG_POSTER_IMAGE_TODO,
+                )
+                failures = 0
+            except disnake.Forbidden:
+                await self._report_channel(channel_id)
+                failures += 1
+            except Exception:
+                logger.warning(
+                    "Poster image %s could not be fetched", choice.attachment_id, exc_info=True
+                )
+                failures += 1
+            else:
+                return choice.attachment_id, data
+        return None
+
+    async def _load(self, channel: Any, background: Background) -> bytes:
+        """Fetch, download and prepare one image.
+
+        Raises disnake.NotFound or _Gone if it is gone and BackgroundError if the
+        file is bad; anything else may work on a later try.
+        """
+        async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
+            message = await channel.fetch_message(background.message_id)
+        attachment = next(
+            (a for a in message.attachments if a.id == background.attachment_id), None
+        )
+        if attachment is None:
+            raise _Gone
+        try:
+            data = await logo.download_attachment(
+                attachment, max_bytes=MAX_BACKGROUND_BYTES, timeout=DOWNLOAD_TIMEOUT_SECONDS
+            )
+        except logo.LogoError as exc:
+            if exc.reason == "too_big":
+                raise BackgroundError("file too large") from exc
+            raise
+        async with _PROCESS_LIMIT:
+            return await asyncio.to_thread(prepare_background, data)
+
+    async def _channel(self, channel_id: int) -> Any:
+        channel = self._bot.get_channel(channel_id)
+        if channel is None:
+            async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
+                channel = await self._bot.fetch_channel(channel_id)
+        return channel
+
+    async def _store(
+        self, guild_id: int, channel_id: int, message: Any, attachment: Any
+    ) -> None:
+        await posters.upsert_background(
+            self._db,
+            Background(
+                attachment.id, guild_id, channel_id, message.id, message.created_at, "ok", None
+            ),
+        )
+
+    async def _set_state(self, background: Background, state: str) -> None:
+        await posters.set_background_state(self._db, background.attachment_id, state)
+
+    async def _report_channel(self, channel_id: int) -> None:
+        if channel_id in self._unreadable:
+            return
+        self._unreadable.add(channel_id)
+        await self._log.log_attention(
+            texts.LOG_POSTER_CHANNEL_TITLE,
+            texts.log_poster_channel_text(channel_id),
+            texts.LOG_POSTER_CHANNEL_TODO,
+        )

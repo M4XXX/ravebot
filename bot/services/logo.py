@@ -93,10 +93,15 @@ def _is_allowed_url(url: str) -> bool:
         return False
 
 
-async def _fetch(client: httpx.AsyncClient, url: str) -> bytes:
+async def _fetch(
+    client: httpx.AsyncClient,
+    url: str,
+    max_bytes: int = MAX_LOGO_BYTES,
+    timeout: float | None = None,
+) -> bytes:
     try:
         async with client.stream(
-            "GET", url, follow_redirects=False, timeout=_DOWNLOAD_TIMEOUT_SECONDS
+            "GET", url, follow_redirects=False, timeout=timeout or _DOWNLOAD_TIMEOUT_SECONDS
         ) as response:
             if response.status_code != 200:
                 raise LogoError("download_failed")
@@ -104,7 +109,7 @@ async def _fetch(client: httpx.AsyncClient, url: str) -> bytes:
             total = 0
             async for chunk in response.aiter_bytes():
                 total += len(chunk)
-                if total > MAX_LOGO_BYTES:
+                if total > max_bytes:
                     raise LogoError("too_big")
                 chunks.append(chunk)
             return b"".join(chunks)
@@ -113,18 +118,28 @@ async def _fetch(client: httpx.AsyncClient, url: str) -> bytes:
 
 
 async def download_attachment(
-    attachment: disnake.Attachment, *, client: httpx.AsyncClient | None = None
+    attachment: disnake.Attachment,
+    *,
+    client: httpx.AsyncClient | None = None,
+    max_bytes: int = MAX_LOGO_BYTES,
+    timeout: float | None = None,
 ) -> bytes:
+    """Download a Discord attachment: Discord hosts only, at most max_bytes.
+
+    Also used for poster backgrounds. timeout (default: the logo timeout) limits the
+    whole download. Raises LogoError: bad_source, too_big or download_failed.
+    """
     if not _is_allowed_url(attachment.url):
         raise LogoError("bad_source")
-    if attachment.size > MAX_LOGO_BYTES:
+    if attachment.size > max_bytes:
         raise LogoError("too_big")
+    timeout = timeout or _DOWNLOAD_TIMEOUT_SECONDS
     try:
-        async with asyncio.timeout(_DOWNLOAD_TIMEOUT_SECONDS):
+        async with asyncio.timeout(timeout):
             if client is not None:
-                return await _fetch(client, attachment.url)
+                return await _fetch(client, attachment.url, max_bytes, timeout)
             async with httpx.AsyncClient() as own_client:
-                return await _fetch(own_client, attachment.url)
+                return await _fetch(own_client, attachment.url, max_bytes, timeout)
     except TimeoutError as exc:
         raise LogoError("download_failed") from exc
 
