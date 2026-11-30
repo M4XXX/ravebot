@@ -269,8 +269,8 @@ def test_add_rule_form_is_a_separate_block_after_the_rule_list() -> None:
 
     view = RuleView(Rule(1, "location", "Hall B", 2, datetime.date(2026, 12, 5)), "Rave Night")
     page = render_schedule(_schedule_overview([view]), [], "t")
-    listing = page.index("#1 Location: Hall B")
-    block = page.index('<div class="sub"><h4>Add a rule</h4>')
+    listing = page.index("Location \u2192 Hall B")
+    block = page.index('<div class="addbox"><div class="ah"><h4>Add a rule</h4>')
     assert listing < block < page.index('action="/schedule/rules/add"')
 
 
@@ -523,3 +523,99 @@ def test_digits_rule_refuses_ids_from_2_pow_63() -> None:
 
     js = Path("bot/web/static/admin-forms.js").read_text()
     assert '"9223372036854775807"' in js
+
+
+# --- rule lists redesign (B11) ----------------------------------------------------------
+
+
+def _rules_data(rules, event=None):
+    from bot.web.service import AnnouncementPageData
+
+    base = _ann_data()
+    return AnnouncementPageData(base.settings, list(rules), event)
+
+
+def test_schedule_rules_card_heading_count_and_rows() -> None:
+    from bot.services.schedule_rules import Rule
+    from bot.web.pages import render_schedule
+    from bot.web.schedule_page import RuleView
+
+    views = [
+        RuleView(
+            Rule(1, "genre", "Techno", 2, datetime.date(2026, 12, 5)),
+            "Rave Night \u00b7 05.12.2026",
+        ),
+        RuleView(
+            Rule(2, "location", "Warehouse 9", 4, datetime.date(2026, 12, 12)),
+            "Rave Night \u00b7 12.12.2026",
+        ),
+    ]
+    page = render_schedule(_schedule_overview(views), [], "t")
+    assert 'Rules <span class="rcount">2 rules</span>' in page
+    assert '<ol class="rlist">' in page and page.count('<span class="num">') == 2
+    assert "<b>Genre \u2192 Techno</b>" in page
+    assert "every 2nd event \u00b7 starting with Rave Night \u00b7 05.12.2026" in page
+    assert "every 4th event" in page
+    assert 'class="btn g sm" href="/schedule/rules/1/edit"' in page
+    assert 'class="btn red sm" href="/schedule/rules/2/remove"' in page
+    assert '<div class="af"><button class="btn" type="submit">Add rule</button></div>' in page
+
+
+def test_schedule_rules_singular_every_and_empty_state() -> None:
+    from bot.services.schedule_rules import Rule
+    from bot.web.pages import render_schedule
+    from bot.web.schedule_page import RuleView
+
+    one = RuleView(Rule(1, "genre", "House", 1, datetime.date(2026, 12, 5)), "X")
+    page = render_schedule(_schedule_overview([one]), [], "t")
+    assert "1 rule</span>" in page and "every event \u00b7 starting with X" in page
+    empty = render_schedule(_schedule_overview(), [], "t")
+    assert "0 rules</span>" in empty and '<div class="empty">' in empty
+    assert "keep the defaults" in empty and "<ol" not in empty
+
+
+def test_ordinals() -> None:
+    from bot.web.pages import _every_text
+
+    got = [_every_text(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 52)]
+    assert got == [
+        "every event", "every 2nd event", "every 3rd event", "every 4th event",
+        "every 11th event", "every 12th event", "every 13th event", "every 21st event",
+        "every 22nd event", "every 52nd event",
+    ]
+
+
+def test_announcement_rules_card_rows_with_upcoming_event() -> None:
+    from bot.db.announcements import AnnouncementRule
+    from bot.web.pages import _ann_rules_card
+
+    ev = _event()
+    rules = [
+        AnnouncementRule(1, 3, datetime.time(18, 0), datetime.datetime(2026, 1, 1)),
+        AnnouncementRule(2, 1, datetime.time(20, 0), datetime.datetime(2026, 1, 1)),
+        AnnouncementRule(3, 0, datetime.time(9, 5), datetime.datetime(2026, 1, 1)),
+    ]
+    card = _ann_rules_card(_rules_data(rules, ev), "t", None)
+    assert 'Posting rules <span class="rcount">3 rules</span>' in card
+    assert "<b>3 days before \u00b7 18:00</b>" in card
+    assert "<b>1 day before \u00b7 20:00</b>" in card
+    assert "<b>On the day \u00b7 09:05</b>" in card
+    day = ev.date
+    first = day - datetime.timedelta(days=3)
+    posted = first.strftime("%a %d.%m.")
+    assert f"{ev.event_id} {day.strftime('%d.%m.')} \u2192 posted {posted} 18:00" in card
+    assert 'href="/announcements/rules/1/edit"' in card and "btn g sm" in card
+    assert '<div class="af"><button class="btn" type="submit">Add rule</button></div>' in card
+    assert "0 days means on the day of the event" in card or "number of days" in card
+
+
+def test_announcement_rules_without_event_and_empty() -> None:
+    from bot.db.announcements import AnnouncementRule
+    from bot.web.pages import _ann_rules_card
+
+    rule = AnnouncementRule(1, 3, datetime.time(18, 0), datetime.datetime(2026, 1, 1))
+    assert "No upcoming event" in _ann_rules_card(_rules_data([rule]), "t", None)
+    empty = _ann_rules_card(_rules_data([]), "t", None)
+    assert "0 rules</span>" in empty and "Nothing is posted before events" in empty
+    one = _ann_rules_card(_rules_data([rule]), "t", None)
+    assert "1 rule</span>" in one

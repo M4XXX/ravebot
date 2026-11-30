@@ -278,7 +278,7 @@ async def test_sub_pages_show_rules_and_both_editors(store) -> None:
             assert resp.status == 200
             texts_by_kind[kind] = await resp.text()
     general = texts_by_kind[GENERAL]
-    assert "3 days before at 18:00" in general
+    assert "3 days before \u00b7 18:00" in general
     assert 'href="/announcements/rules/1/edit"' in general
     assert 'href="/announcements/rules/1/remove"' in general
     for kind, text in texts_by_kind.items():
@@ -714,7 +714,7 @@ async def test_rule_add(store) -> None:
         page = await (await client.get(resp.headers["Location"], headers=headers)).text()
     rule = store.rules[1]
     assert rule.days_before == 0 and rule.post_time == datetime.time(9, 30)
-    assert "The announcement rule was added." in page and "0 days before at 09:30" in page
+    assert "The announcement rule was added." in page and "On the day \u00b7 09:30" in page
 
 
 @pytest.mark.parametrize(

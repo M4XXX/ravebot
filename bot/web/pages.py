@@ -15,6 +15,7 @@ from bot.db.announcements import AnnouncementRule
 from bot.db.issues import IssueRow
 from bot.policy import MAX_CUTOFF_MINUTES, MAX_SLOT_LIMIT, MIN_SLOT_LIMIT, BookingRules
 from bot.poster.data import dj_preview_lineup
+from bot.services.announcement_settings import rule_post_time
 from bot.services.announcement_template import (
     DEFAULT_TEMPLATES,
     GENERAL,
@@ -186,6 +187,30 @@ padding-top:10px;border-top:1px solid #ffffff14;font-size:13px}
 .perm .y{color:#4cd9a0;font-weight:700}.perm .n{color:#ff8da1;font-weight:700}
 .perm small{opacity:.65}
 @media (max-width:560px){.perm{grid-template-columns:22px 1fr}}
+.rcount{display:inline-block;margin-left:8px;font-size:11px;padding:1px 8px;border-radius:999px;
+background:#9d8cff33;color:#e8eaff;letter-spacing:0;text-transform:none;vertical-align:middle}
+.rlist{list-style:none;margin:8px 0 0;padding:0;border:1px solid #ffffff1a;border-radius:8px;
+overflow:hidden}
+.rlist li{display:grid;grid-template-columns:44px 1fr auto;align-items:center;gap:12px;
+padding:10px 12px;border-top:1px solid #ffffff14;background:#00000022}
+.rlist li:first-child{border-top:none}
+.rlist li:nth-child(even){background:#ffffff08}
+.num{width:32px;height:32px;border-radius:8px;background:#7c5cff33;color:#cfc6ff;display:flex;
+align-items:center;justify-content:center;font-weight:700;font-size:13px}
+.rmain b{display:block;font-size:14px}.rmain small{opacity:.65;font-size:12px}
+.racts{display:flex;gap:6px}
+.btn.sm{padding:4px 10px;font-size:12px}
+.addbox{margin-top:16px;border:1px solid #9d8cff44;border-radius:10px;background:#9d8cff0f;
+overflow:hidden}
+.addbox .ah{padding:12px 14px 4px}.addbox .ah h4{margin:0 0 4px;font-size:13px}
+.addbox .ah p{margin:0}
+.addbox .ab{padding:4px 14px 2px}
+.addbox .af{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;
+border-top:1px solid #9d8cff33;background:#00000026}
+.empty{padding:16px;text-align:center;opacity:.7;border:1px dashed #ffffff33;border-radius:8px;
+margin-top:8px}
+@media (max-width:560px){.rlist li{grid-template-columns:44px 1fr}
+.racts{grid-column:1/-1;justify-content:flex-end}}
 """
 
 
@@ -851,14 +876,62 @@ def _anchor_select(options: list[tuple[str, str]], selected: str | None = None) 
     )
 
 
-def _rule_row(view: RuleView) -> str:
-    rule = view.rule
+def _count_label(count: int) -> str:
+    return f"{count} rule{'' if count == 1 else 's'}"
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _every_text(every: int) -> str:
+    return "every event" if every == 1 else f"every {_ordinal(every)} event"
+
+
+def _rule_item(number: int, main: str, second: str, edit: str, remove: str) -> str:
     return (
-        f'<div class="row"><div class="who"><b>#{_e(rule.id)} '
-        f"{_e(texts.field_name(rule.field))}: {_e(rule.value)}</b>"
-        f"<small>every {_e(rule.every)} &middot; from {_e(view.label)}</small></div>"
-        f'<a class="btn g" href="/schedule/rules/{_e(rule.id)}/edit">Edit</a>'
-        f'<a class="btn red" href="/schedule/rules/{_e(rule.id)}/remove">Remove</a></div>'
+        f'<li><span class="num">{number}</span>'
+        f'<span class="rmain"><b>{_e(main)}</b><small>{_e(second)}</small></span>'
+        f'<span class="racts"><a class="btn g sm" href="{_e(edit)}">Edit</a>'
+        f'<a class="btn red sm" href="{_e(remove)}">Remove</a></span></li>'
+    )
+
+
+def _rules_card(
+    title: str,
+    items: list[str],
+    empty: str,
+    add_help: str,
+    action: str,
+    csrf: str,
+    fields: str,
+) -> str:
+    """A rules card: heading with the count, one framed numbered list (or the empty
+    state) and the add form in its own box with a footer bar."""
+    listing = (
+        f'<ol class="rlist">{"".join(items)}</ol>' if items else f'<div class="empty">{empty}</div>'
+    )
+    return (
+        f'<section class="card"><h3>{title} <span class="rcount">{_count_label(len(items))}'
+        f"</span></h3>{listing}"
+        '<div class="addbox"><div class="ah"><h4>Add a rule</h4>'
+        f'<p class="muted">{add_help}</p></div>'
+        f'<form method="post" action="{action}">{_csrf_field(csrf)}'
+        f'<div class="ab">{fields}</div>'
+        '<div class="af"><button class="btn" type="submit">Add rule</button></div>'
+        "</form></div></section>"
+    )
+
+
+def _rule_row(view: RuleView, number: int) -> str:
+    rule = view.rule
+    return _rule_item(
+        number,
+        f"{texts.field_name(rule.field)} \u2192 {rule.value}",
+        f"{_every_text(rule.every)} \u00b7 starting with {view.label}",
+        f"/schedule/rules/{rule.id}/edit",
+        f"/schedule/rules/{rule.id}/remove",
     )
 
 
@@ -925,7 +998,7 @@ def render_schedule(
         '<p class="muted">Used by scheduled events when no rule sets the value. '
         "Empty means none.</p></section>"
     )
-    rows = "".join(_rule_row(v) for v in overview.rules) or '<p class="muted">No rules yet.</p>'
+    items = [_rule_row(v, i) for i, v in enumerate(overview.rules, 1)]
     field_options = "".join(
         f'<option value="{k}"{" selected" if values.get("field") == k else ""}>{_e(v)}</option>'
         for k, v in _FIELD_CHOICES
@@ -937,15 +1010,15 @@ def render_schedule(
         f"{field_options}</select>",
         "Whether the rule sets the genre or the location.",
     )
-    rules = (
-        f'<section class="card"><h3>Rules ({len(overview.rules)})</h3>{rows}'
-        '<div class="sub"><h4>Add a rule</h4>'
-        '<p class="muted">A rule sets the genre or location of every n-th scheduled event, '
-        "counted from the event you pick. A value set by hand always wins.</p>"
-        f'<form method="post" action="/schedule/rules/add">{_csrf_field(csrf)}'
-        + _rule_inputs(values, anchor_options, field_select)
-        + '<div class="actions"><button class="btn" type="submit">Add rule</button></div>'
-        "</form></div></section>"
+    rules = _rules_card(
+        "Rules",
+        items,
+        "No rules yet. Events keep the defaults. Add one below.",
+        "A rule sets the genre or location of every n-th scheduled event, "
+        "counted from the event you pick. A value set by hand always wins.",
+        "/schedule/rules/add",
+        csrf,
+        _rule_inputs(values, anchor_options, field_select),
     )
     events = "".join(_event_row(d) for d in overview.dates) or '<p class="muted">None.</p>'
     return _page(
@@ -1185,11 +1258,23 @@ def _ann_rule_inputs(values: dict[str, str]) -> str:
     )
 
 
-def _ann_rule_row(rule: AnnouncementRule) -> str:
-    return (
-        f'<div class="row"><div class="who"><b>{_e(_ann_rule_text(rule))}</b></div>'
-        f'<a class="btn g" href="/announcements/rules/{_e(rule.id)}/edit">Edit</a>'
-        f'<a class="btn red" href="/announcements/rules/{_e(rule.id)}/remove">Remove</a></div>'
+def _ann_rule_row(rule: AnnouncementRule, number: int, event) -> str:
+    days = rule.days_before
+    when = "On the day" if days == 0 else f"{days} day{'' if days == 1 else 's'} before"
+    if event is None:
+        second = "No upcoming event"
+    else:
+        post = rule_post_time(event, rule)
+        second = (
+            f"{event.event_id} {event.date.strftime('%d.%m.')} \u2192 "
+            f"posted {post.strftime('%a %d.%m. %H:%M')}"
+        )
+    return _rule_item(
+        number,
+        f"{when} \u00b7 {_hhmm(rule.post_time)}",
+        second,
+        f"/announcements/rules/{rule.id}/edit",
+        f"/announcements/rules/{rule.id}/remove",
     )
 
 
@@ -1242,18 +1327,16 @@ def _ann_settings_card(
 def _ann_rules_card(
     data: AnnouncementPageData, csrf: str, values: dict[str, str] | None
 ) -> str:
-    rows = "".join(_ann_rule_row(r) for r in data.rules)
-    if not rows:
-        rows = '<p class="muted">No rules: the general announcement posts nothing.</p>'
-    return (
-        f'<section class="card"><h3>General announcement rules ({len(data.rules)})</h3>{rows}'
-        '<div class="sub"><h4>Add a rule</h4>'
-        '<p class="muted">Each rule posts one message per event: the given number of days '
-        "before the event at the given time.</p>"
-        f'<form method="post" action="/announcements/rules/add">{_csrf_field(csrf)}'
-        + _ann_rule_inputs(values or {"days": "", "time": "18:00"})
-        + '<div class="actions"><button class="btn" type="submit">Add rule</button></div>'
-        "</form></div></section>"
+    items = [_ann_rule_row(r, i, data.event) for i, r in enumerate(data.rules, 1)]
+    return _rules_card(
+        "Posting rules",
+        items,
+        "No rules yet. Nothing is posted before events. Add one below.",
+        "Each rule posts one message per event: the given number of days "
+        "before the event at the given time. 0 days means on the day of the event.",
+        "/announcements/rules/add",
+        csrf,
+        _ann_rule_inputs(values or {"days": "", "time": "18:00"}),
     )
 
 
