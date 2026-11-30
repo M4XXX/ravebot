@@ -550,13 +550,16 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
     draft.data.setdefault("first_event_date", "")
 
 
-async def _load_draft(db: Any, guild_id: int) -> SetupDraft | None:
+async def load_draft(db: Any, guild_id: int) -> SetupDraft | None:
     draft = await get_draft(db, guild_id)
     if draft is not None:
         before_posters = not draft.data.get(STEPS_V7_MARKER)
         migrate_legacy_draft(draft)
         if before_posters:  # saved before the Posters step: start from the stored state
-            draft.data.update(await _stored_poster_data(db, guild_id))
+            stored = await _stored_poster_data(db, guild_id)
+            draft.data.update(stored)
+            draft.data["orig_poster_enabled"] = stored[POSTER_ON_KEY]
+            draft.data["orig_poster_channel"] = stored.get(POSTER_CHANNEL_KEY)
     return draft
 
 
@@ -1025,7 +1028,7 @@ class SetupWizardView(disnake.ui.View):
 
     async def _draft(self, inter: Any) -> SetupDraft | None:
         """The open draft of this message; otherwise the refusal is sent and None returned."""
-        draft = await _load_draft(_db(self.ctx), inter.guild_id)
+        draft = await load_draft(_db(self.ctx), inter.guild_id)
         refusal = _refusal(draft, inter.message.id)
         if refusal is not None:
             await _private(inter, refusal)
@@ -1277,7 +1280,7 @@ class SetupWizardView(disnake.ui.View):
             return
         await inter.response.defer(with_message=False)
         async with guild_lock(inter.guild_id):
-            draft = await _load_draft(_db(self.ctx), inter.guild_id)
+            draft = await load_draft(_db(self.ctx), inter.guild_id)
             refusal = _refusal(draft, message_id)
             if refusal is not None or draft is None:
                 await _private(inter, refusal or texts.SETUP_ALREADY_DONE)
@@ -1400,7 +1403,7 @@ class SetupWizardView(disnake.ui.View):
     async def on_change(self, inter: Any) -> None:
         await inter.response.defer()
         async with guild_lock(inter.guild_id):
-            existing = await _load_draft(_db(self.ctx), inter.guild_id)
+            existing = await load_draft(_db(self.ctx), inter.guild_id)
             if existing is not None and existing.message_id != inter.message.id:
                 await _private(
                     inter, texts.SETUP_ALREADY_OPEN.format(url=_jump_url(inter, existing))
@@ -1461,7 +1464,7 @@ class ValuesModal(disnake.ui.Modal):
         await inter.response.defer(with_message=False)
         guild_id: Any = inter.guild_id
         async with guild_lock(guild_id):
-            draft = await _load_draft(_db(ctx), guild_id)
+            draft = await load_draft(_db(ctx), guild_id)
             refusal = _refusal(draft, self._message_id)
             if refusal is not None or draft is None:
                 await _private(inter, refusal or texts.SETUP_ALREADY_DONE)
@@ -1803,7 +1806,7 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
     async with guild_lock(guild_id):
         if await refuse_in_maintenance(inter, ctx):  # started while this waited
             return
-        draft = await _load_draft(db, guild_id)
+        draft = await load_draft(db, guild_id)
         refusal = _refusal(draft, inter.message.id)
         if refusal is None and draft is not None and draft.data.get("rerun"):
             refusal = texts.SETUP_ALREADY_DONE
@@ -1908,7 +1911,7 @@ async def save_from_draft(ctx: "BotContext", inter: Any) -> None:
     async with guild_lock(guild_id):
         if await refuse_in_maintenance(inter, ctx):  # started while this waited
             return
-        draft = await _load_draft(_db(ctx), guild_id)
+        draft = await load_draft(_db(ctx), guild_id)
         refusal = _refusal(draft, inter.message.id)
         if refusal is None and draft is not None and not draft.data.get("rerun"):
             refusal = texts.SETUP_NOT_A_RERUN
@@ -1936,3 +1939,6 @@ async def save_from_draft(ctx: "BotContext", inter: Any) -> None:
         await inter.edit_original_message(content=texts.SETUP_SAVED, view=None)
         if rules is not None:
             await _offer_apply(ctx, inter, guild_id)
+
+
+_load_draft = load_draft  # the name the wizard code and its tests use

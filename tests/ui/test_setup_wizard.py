@@ -119,7 +119,6 @@ def store():
         patch("bot.ui.setup_wizard.get_draft", s.get_draft),
         patch("bot.ui.setup_wizard.save_draft", s.save_draft),
         patch("bot.ui.setup_wizard.delete_draft", s.delete_draft),
-        patch("bot.cogs.setup.get_draft", s.get_draft),
         patch("bot.cogs.setup.save_draft", s.save_draft),
         patch("bot.ui.setup_wizard.db_config.get_value", s.get_value),
         patch("bot.ui.setup_wizard.db_config.set_value", s.set_value),
@@ -3040,3 +3039,13 @@ async def test_summary_lists_the_poster_settings(store):
     lines = await sw.summary_lines(ctx, make_guild(), dict(FULL), GUILD)
     assert "Event posters: off" in lines
     assert "Poster image channel: not set" in lines
+
+
+@pytest.mark.asyncio
+async def test_an_older_draft_remembers_the_stored_poster_state_as_original(store):
+    store.config[(GUILD, "poster_enabled")] = "true"
+    store.config[(GUILD, "poster_channel")] = str(POSTER_CH)
+    seed(store, STEP["booking_rules"], dict(FULL), legacy=True)
+    draft = await sw._load_draft(MagicMock(), GUILD)
+    assert draft.data["orig_poster_enabled"] is True
+    assert draft.data["orig_poster_channel"] == POSTER_CH

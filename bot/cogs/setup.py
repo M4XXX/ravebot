@@ -7,14 +7,14 @@ from disnake.ext import commands
 
 from bot.cogs import SERVER_ONLY
 from bot.context import BotContext
-from bot.db.setup_drafts import SetupDraft, get_draft, save_draft
+from bot.db.setup_drafts import SetupDraft, save_draft
 from bot.services import activation
 from bot.ui import texts
 from bot.ui.setup_wizard import (
     SetupWizardView,
     entry_view,
     guild_lock,
-    migrate_legacy_draft,
+    load_draft,
     prefilled_data,
     render_step,
 )
@@ -74,9 +74,8 @@ class SetupCog(commands.Cog):
             await inter.response.send_message(texts.SETUP_NOT_IN_GUILD, ephemeral=True)
             return
         async with guild_lock(guild_id):
-            draft = await get_draft(db, guild_id)
+            draft = await load_draft(db, guild_id)
             if draft is not None:
-                migrate_legacy_draft(draft)
                 message = await self._open_message(inter, draft)
                 if message is not None:
                     await inter.response.send_message(
