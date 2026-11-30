@@ -205,8 +205,7 @@
       snapDistance: SNAP_DISTANCE / scale, // canvas pixels
       lines: snapLines(element),
       used: {}, // lines that snapped in this drag ("x:540"), never snapped again
-      held: { x: null, y: null }, // the snap each axis keeps while the pointer stays near
-      guides: []
+      held: { x: null, y: null } // the snap (and its guide) each axis keeps while near
     };
     box.addEventListener("pointermove", moveDrag);
     box.addEventListener("pointerup", endDrag);
@@ -224,15 +223,17 @@
       e.w = clamp(Math.round(drag.w + dx), MIN_BOX, CANVAS_W - e.x);
       e.h = clamp(Math.round(drag.h + dy), MIN_BOX, CANVAS_H - e.y);
       // Only the moved edges (right, bottom) snap.
-      e.w = clamp(Math.round(e.w + snap("x", [e.x + e.w])), MIN_BOX, CANVAS_W - e.x);
-      e.h = clamp(Math.round(e.h + snap("y", [e.y + e.h])), MIN_BOX, CANVAS_H - e.y);
+      e.w = clamp(Math.round(e.w + snap("x", [e.x + e.w], e.w, MIN_BOX, CANVAS_W - e.x)),
+        MIN_BOX, CANVAS_W - e.x);
+      e.h = clamp(Math.round(e.h + snap("y", [e.y + e.h], e.h, MIN_BOX, CANVAS_H - e.y)),
+        MIN_BOX, CANVAS_H - e.y);
     } else {
       e.x = clamp(Math.round(drag.x + dx), 0, CANVAS_W - e.w);
       e.y = clamp(Math.round(drag.y + dy), 0, CANVAS_H - e.h);
-      e.x = clamp(Math.round(e.x + snap("x", [e.x, e.x + e.w / 2, e.x + e.w])), 0,
-        CANVAS_W - e.w);
-      e.y = clamp(Math.round(e.y + snap("y", [e.y, e.y + e.h / 2, e.y + e.h])), 0,
-        CANVAS_H - e.h);
+      e.x = clamp(Math.round(e.x + snap("x", [e.x, e.x + e.w / 2, e.x + e.w], e.x, 0,
+        CANVAS_W - e.w)), 0, CANVAS_W - e.w);
+      e.y = clamp(Math.round(e.y + snap("y", [e.y, e.y + e.h / 2, e.y + e.h], e.y, 0,
+        CANVAS_H - e.h)), 0, CANVAS_H - e.h);
     }
     if (e.x !== drag.x || e.y !== drag.y || e.w !== drag.w || e.h !== drag.h) {
       changed();
@@ -250,9 +251,8 @@
       box.releasePointerCapture(event.pointerId);
     }
     if (drag) {
-      drag.guides.forEach(function (guide) {
-        guide.remove();
-      });
+      release("x");
+      release("y");
     }
     drag = null;
   }
@@ -275,22 +275,26 @@
 
   // Returns how far to shift the box on one axis so that one of its own lines
   // (`positions`, before snapping) sits on a candidate line; 0 for no snap.
-  // Each line snaps once per drag: it holds while the pointer stays within
-  // SNAP_DISTANCE screen pixels and is used up once the box leaves it.
-  function snap(axis, positions) {
+  // `value` is the coordinate the shift applies to (x/y for a move, w/h for a resize)
+  // and `low`..`high` its allowed range: a line the box cannot reach there is skipped.
+  // Each line snaps once per drag: it holds (with its guide) while the pointer stays
+  // within SNAP_DISTANCE screen pixels and is used up once the box leaves it.
+  function snap(axis, positions, value, low, high) {
     var held = drag.held[axis];
     if (held) {
       var shift = held.line - positions[held.index];
       if (Math.abs(shift) <= drag.snapDistance) {
         return shift;
       }
-      drag.held[axis] = null;
+      release(axis);
     }
     var best = null;
     positions.forEach(function (position, index) {
       drag.lines[axis].forEach(function (line) {
         var distance = Math.abs(line - position);
+        var target = Math.round(value + line - position);
         if (distance <= drag.snapDistance && !drag.used[axis + ":" + line] &&
+            target >= low && target <= high &&
             (best === null || distance < best.distance)) {
           best = { line: line, index: index, distance: distance };
         }
@@ -300,9 +304,18 @@
       return 0;
     }
     drag.used[axis + ":" + best.line] = true;
+    best.guide = showGuide(axis, best.line);
     drag.held[axis] = best;
-    showGuide(axis, best.line);
     return best.line - positions[best.index];
+  }
+
+  // Ends the snap on one axis and removes its guide.
+  function release(axis) {
+    var held = drag.held[axis];
+    if (held) {
+      held.guide.remove();
+      drag.held[axis] = null;
+    }
   }
 
   function showGuide(axis, line) {
@@ -324,7 +337,7 @@
       style.top = (line / CANVAS_H) * 100 + "%";
     }
     canvas.appendChild(guide);
-    drag.guides.push(guide);
+    return guide;
   }
 
   function nudge(event) {
@@ -757,19 +770,28 @@
       if (previewPending) {
         previewQueued = true;
       } else {
-        preview();
+        preview(false);
       }
     }, PREVIEW_DELAY);
   }
 
-  function preview() {
+  function cancelScheduledPreview() {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+  }
+
+  // `announce`: only the Real preview button writes progress and success into the
+  // status line (a live region); automatic previews stay quiet. Errors show for both.
+  function preview(announce) {
     if (previewPending) {
       previewQueued = true;
       return;
     }
     previewPending = true;
     previewButton.disabled = true;
-    showStatus("Rendering the preview…", true);
+    if (announce) {
+      showStatus("Rendering the preview…", true);
+    }
     var body = new FormData();
     body.append("csrf", csrf);
     body.append("template", JSON.stringify(template));
@@ -786,7 +808,11 @@
             previewUrl = URL.createObjectURL(blob);
             background.src = previewUrl;
             background.hidden = false;
-            showStatus("Preview updated.", true);
+            if (announce) {
+              showStatus("Preview updated.", true);
+            } else if (status.className) {
+              showStatus("", true); // the error no longer applies
+            }
           });
         }
         if (type.indexOf("text/plain") === 0) {
@@ -805,15 +831,14 @@
         previewButton.disabled = false;
         if (previewQueued) {
           previewQueued = false;
-          preview();
+          preview(false);
         }
       });
   }
 
   previewButton.addEventListener("click", function () {
-    clearTimeout(previewTimer); // this request already carries the newest template
-    previewTimer = null;
-    preview();
+    cancelScheduledPreview(); // this request already carries the newest template
+    preview(true);
   });
 
   // ---- save, reset, leaving ----
@@ -821,11 +846,15 @@
   saveForm.addEventListener("submit", function () {
     saveForm.querySelector('input[name="template"]').value = JSON.stringify(template);
     leaving = true;
+    cancelScheduledPreview();
+    previewQueued = false;
   });
   resetForm.addEventListener("submit", function () {
     // Sent along so Cancel on the confirmation can bring the edits back.
     resetForm.querySelector('input[name="template"]').value = JSON.stringify(template);
     leaving = true;
+    cancelScheduledPreview();
+    previewQueued = false;
   });
   window.addEventListener("beforeunload", function (event) {
     if (dirty && !leaving) {
@@ -837,5 +866,5 @@
 
   drawCanvas();
   refresh();
-  preview();
+  preview(false);
 })();
