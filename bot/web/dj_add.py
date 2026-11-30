@@ -11,10 +11,12 @@ from aiohttp import web
 from bot.services.dj_admin import parse_discord_id
 from bot.web.app import _field, _read_form, _upload_bytes
 from bot.web.poster_service import PreviewError
-from bot.web.service import FORMAT_MESSAGE
 
 SCRIPT_PATH = "/static/dj-add.js"
 _SCRIPT_FILE = Path(__file__).resolve().parent / "static" / "dj-add.js"
+INVALID_TEXT = (
+    "This is not a valid Discord user ID (17 to 20 digits). The DJ cannot be saved with it."
+)
 GUEST_TEXT = (
     "No Discord user ID: the bot books this DJ but never sends them messages."
 )
@@ -28,7 +30,7 @@ NO_SERVER = "this server"
 
 
 def _result(state: str, text: str, **extra: Any) -> web.Response:
-    will_be = "Guest" if state in ("guest", "invalid") else "Discord DJ"
+    will_be = {"guest": "Guest", "invalid": None}.get(state, "Discord DJ")
     body = {
         "state": state, "name": None, "avatar": None, "sees_channel": None,
         "will_be": will_be, "text": text, **extra,
@@ -48,7 +50,7 @@ def register(app: web.Application, service: Any) -> None:
             return _result("guest", GUEST_TEXT)
         user_id = parse_discord_id(raw)
         if user_id is None:
-            return _result("invalid", FORMAT_MESSAGE)
+            return _result("invalid", INVALID_TEXT)
         try:
             found = await service.check_discord_user(user_id)
         except Exception:

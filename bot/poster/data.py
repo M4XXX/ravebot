@@ -144,6 +144,31 @@ _SAMPLE_NAMES = (
 )
 
 
+SAMPLE_TITLE = "Sample Night"
+SAMPLE_DATE = datetime.date(2026, 11, 14)
+SAMPLE_START = datetime.time(20, 0)
+SAMPLE_SLOT_MINUTES = 60
+
+
+def dj_preview_lineup() -> dict[str, str]:
+    """What the Add a DJ page's Discord mock shows: the same sample event as the poster
+    preview (three slots, sample DJs 1 and 3, the new DJ between them)."""
+    times = [
+        format_time(
+            datetime.datetime.combine(SAMPLE_DATE, SAMPLE_START)
+            + datetime.timedelta(minutes=SAMPLE_SLOT_MINUTES * n),
+            "24h",
+        )
+        for n in range(3)
+    ]
+    return {
+        "title": SAMPLE_TITLE,
+        "date": format_date(SAMPLE_DATE, "weekday_dmy"),
+        "times": "|".join(times),
+        "names": "|".join((_sample_name(1), _sample_name(3))),
+    }
+
+
 def sample_data(
     count: int, template: Template, *, guest: tuple[int, str, bytes | None] | None = None
 ) -> PosterData:
@@ -162,14 +187,14 @@ def sample_data(
     )
     event = EventInfo(
         page_id="sample",
-        event_id="2026-11-14 Sample Night",
-        date=datetime.date(2026, 11, 14),
+        event_id=f"{SAMPLE_DATE} {SAMPLE_TITLE}",
+        date=SAMPLE_DATE,
         status=None,
         genre="Techno",
         notes="",
         slot_count=count,
-        start=datetime.time(20, 0),
-        slot_minutes=60,
+        start=SAMPLE_START,
+        slot_minutes=SAMPLE_SLOT_MINUTES,
         slots=slots,
         location="Sample Club",
     )

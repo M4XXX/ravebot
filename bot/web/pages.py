@@ -10,6 +10,7 @@ from urllib.parse import quote
 from bot.db.announcements import AnnouncementRule
 from bot.db.issues import IssueRow
 from bot.policy import BookingRules
+from bot.poster.data import dj_preview_lineup
 from bot.services.announcement_template import (
     DEFAULT_TEMPLATES,
     GENERAL,
@@ -600,6 +601,11 @@ def render_djs(
     )
 
 
+def _sample_attrs() -> str:
+    """The sample lineup (one source with the poster preview) as data attributes."""
+    return "".join(f' data-{key}="{_e(value)}"' for key, value in dj_preview_lineup().items())
+
+
 def render_dj_add(
     csrf: str,
     message: ActionResult | None = None,
@@ -635,7 +641,7 @@ def render_dj_add(
         '<img data-dj-poster alt="Poster lineup preview" hidden>'
         '<p class="muted">Drawn by the poster renderer with the current template.</p></section>'
         '<section class="card"><h3>Discord lineup preview</h3>'
-        '<div data-dj-discord></div>'
+        f'<div data-dj-discord{_sample_attrs()}></div>'
         '<p class="muted">A mock of the public lineup message, not sent anywhere.</p></section>'
         '</div><script src="/static/dj-add.js" defer></script>'
     )

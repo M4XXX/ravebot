@@ -58,7 +58,9 @@
     who.appendChild(el("b", "", data.name || (data.state === "guest" ? "Guest" : "Discord user")));
     who.appendChild(el("small", "", data.text));
     row.appendChild(who);
-    row.appendChild(el("span", "tag", "Will be: " + data.will_be));
+    if (data.will_be) {
+      row.appendChild(el("span", "tag", "Will be: " + data.will_be));
+    }
     resultBox.appendChild(row);
   }
 
@@ -122,17 +124,21 @@
     nm.appendChild(el("span", "when", "Today at 18:00"));
     main.appendChild(nm);
     var em = el("div", "em");
-    em.appendChild(el("b", "", "Sample Night"));
-    var date = el("div", "", "Saturday, 14 November 2026 21:00");
+    em.appendChild(el("b", "", discordBox.dataset.title || ""));
+    var date = el("div", "", (discordBox.dataset.date || "") + " " + ((discordBox.dataset.times || "").split("|")[0]));
     date.style.fontSize = "13px";
     date.style.marginTop = "2px";
     em.appendChild(date);
     var cols = el("div", "cols");
+    // The sample event comes from the server (same one as the poster preview).
+    var data = discordBox.dataset;
+    var times = (data.times || "").split("|");
+    var names = (data.names || "").split("|");
     var cells = [
       ["Slot", "h"], ["DJ", "h"],
-      ["21:00", ""], ["Kira Lumen", ""],
-      ["22:00", ""], [shown, "new"],
-      ["23:00", ""], ["Orbit 7", ""]
+      [times[0] || "", ""], [names[0] || "", ""],
+      [times[1] || "", ""], [shown, "new"],
+      [times[2] || "", ""], [names[1] || "", ""]
     ];
     cells.forEach(function (cell) {
       cols.appendChild(el("span", cell[1], cell[0]));

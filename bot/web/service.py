@@ -658,14 +658,18 @@ class AdminPageService:
         self._cache[user_id] = (self._clock() + ttl, info)
         return info
 
-    async def _lookup(self, user_id: int) -> UserInfo:
+    async def _lookup(self, user_id: int, strict: bool = False) -> UserInfo:
         guild = self._bot.guilds[0] if self._bot.guilds else None
         if guild is not None:
             member = guild.get_member(user_id)
             if member is None:
                 try:
                     member = await guild.fetch_member(user_id)
-                except (disnake.NotFound, disnake.HTTPException):
+                except disnake.NotFound:
+                    member = None
+                except disnake.HTTPException:
+                    if strict:  # a temporary error does not mean "not on the server"
+                        raise
                     member = None
             if member is not None:
                 return UserInfo(
@@ -685,7 +689,7 @@ class AdminPageService:
         whether they can view the DJ management channel (None when none is set).
         """
         try:
-            info = await self._lookup(user_id)
+            info = await self._lookup(user_id, strict=True)
         except disnake.NotFound:
             return None
         if not info.on_server or not self._bot.guilds:

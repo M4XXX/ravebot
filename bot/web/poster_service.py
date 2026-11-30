@@ -16,6 +16,7 @@ from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
 from bot.notion.models import EventInfo
 from bot.poster.data import PosterData, sample_data, sample_data_with_dj
+from bot.poster.dim import render_dimmed
 from bot.poster.fonts import BUILTIN_IDS, check_font
 from bot.poster.render import render
 from bot.poster.template import Template, TemplateError, default_template, from_json, to_json
@@ -285,6 +286,7 @@ class PosterPageService:
         event: EventInfo | None,
         sample: Callable[[], PosterData],
         background_event: str | None,
+        draw: Callable[..., bytes] | None = None,
     ) -> bytes:
         """Render the event's data, else `sample()`; the caller holds the preview lock."""
         poster_service = self._ctx.poster_service
@@ -299,7 +301,8 @@ class PosterPageService:
             if data is None:
                 data = sample()
             background = await self._background(db, guild, background_event)
-            return await asyncio.to_thread(render, data, template, background, assets, fonts)
+            drawer = draw or render
+            return await asyncio.to_thread(drawer, data, template, background, assets, fonts)
         except PreviewError:
             raise
         except Exception:
@@ -310,27 +313,29 @@ class PosterPageService:
         """The stored template with three sample slots, the new DJ in slot 2.
 
         Raises PreviewError (also for an unusable logo). Works with posters switched off;
-        renders through the same lock as the editor preview.
+        the logo is processed and the poster drawn under the editor preview's lock. The
+        sample DJs 1 and 3 are dimmed.
         """
         shown = " ".join(name.split())[:MAX_DJ_NAME]
         if not shown:
             raise PreviewError(DJ_PREVIEW_NO_NAME)
-        if logo:
-            try:
-                logo = await process_logo_async(logo)
-            except LogoError as exc:
-                raise PreviewError(logo_error_text(exc)) from None
         target = self._target()
         if target is None or self._ctx.poster_service is None:
             raise PreviewError(texts.SCHEDULE_NOT_READY)
         db, guild = target
         async with self._preview_lock:
+            if logo:
+                try:
+                    logo = await process_logo_async(logo)
+                except LogoError as exc:
+                    raise PreviewError(logo_error_text(exc)) from None
             try:
                 template = from_json(await self._template_json(db, guild.id))
             except TemplateError:
                 raise PreviewError(PREVIEW_FAILED) from None
             return await self._draw(
-                db, guild, template, None, lambda: sample_data_with_dj(template, shown, logo), None
+                db, guild, template, None, lambda: sample_data_with_dj(template, shown, logo),
+                None, render_dimmed,
             )
 
     # --- uploads ------------------------------------------------------------

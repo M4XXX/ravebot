@@ -1,7 +1,7 @@
 """Tests for the Discord check and the previews on the Add a DJ page."""
 import io
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import disnake
@@ -146,6 +146,7 @@ async def test_invalid_id(store, raw) -> None:
     service = CheckFake()
     _, body = await _check(service, discord_id=raw)
     assert body["state"] == "invalid" and "17 to 20 digits" in body["text"]
+    assert body["will_be"] is None and "cannot be saved" in body["text"]
     assert service.looked_up == []
 
 
@@ -285,3 +286,70 @@ async def test_service_outage_raises(store) -> None:
     bot = _bot(guild, None, RuntimeError("down"))
     with pytest.raises(RuntimeError):
         await AdminPageService(_ctx(), bot).check_discord_user(UID)
+
+
+# --- dimmed neighbours, one lineup, lock, strict lookup ----------------------------------------
+
+
+def test_dimmed_rows_are_darker_and_the_new_dj_row_is_not() -> None:
+    from bot.poster.dim import render_dimmed
+    from bot.poster.fonts import FontLibrary
+    from bot.poster.render import lineup_layout, render
+    from bot.poster.template import default_template
+
+    template = default_template()
+    data = sample_data_with_dj(template, "Luna Drift", None)
+    fonts = FontLibrary()
+    plain = Image.open(io.BytesIO(render(data, template, None, {}, fonts))).convert("L")
+    dimmed = Image.open(io.BytesIO(render_dimmed(data, template, None, {}, fonts))).convert("L")
+    element = next(e for e in template.elements if e.type == "lineup")
+    rows = lineup_layout(3, element, template.lineup).rows
+
+    def mean(image, row):
+        crop = image.crop((row.x, row.y, row.x + row.w, row.y + row.h))
+        return sum(crop.get_flattened_data()) / (row.w * row.h)
+
+    assert mean(dimmed, rows[0]) < mean(plain, rows[0]) * 0.7
+    assert mean(dimmed, rows[2]) < mean(plain, rows[2]) * 0.7
+    assert abs(mean(dimmed, rows[1]) - mean(plain, rows[1])) < 1.5  # JPEG noise only
+
+
+async def test_page_gives_the_mock_the_poster_sample_lineup(store) -> None:
+    from bot.poster.data import dj_preview_lineup
+
+    ctx, headers, _ = await _client(CheckFake())
+    async with ctx as client:
+        page = await (await client.get("/djs/add", headers=headers)).text()
+    lineup = dj_preview_lineup()
+    assert lineup["names"] == "Nova Pulse|DJ Static" and lineup["times"] == "20:00|21:00|22:00"
+    for key, value in lineup.items():
+        assert f'data-{key}="{value}"' in page
+    data = sample_data_with_dj(default_template(), "X", None)
+    assert [s.time for s in data.slots] == lineup["times"].split("|")
+    assert [data.slots[0].name, data.slots[2].name] == lineup["names"].split("|")
+
+
+async def test_logo_is_processed_inside_the_preview_lock(store, monkeypatch) -> None:
+    from bot.web import poster_service
+
+    service = CheckFake()
+    seen: list[bool] = []
+    real = poster_service.process_logo_async
+
+    async def spy(data):
+        seen.append(service.poster._preview_lock.locked())
+        return await real(data)
+
+    monkeypatch.setattr(poster_service, "process_logo_async", spy)
+    resp, _ = await _preview(service, name="Luna", logo=_png())
+    assert resp.status == 200 and seen == [True]
+
+
+async def test_service_temporary_error_is_not_reported_as_not_member(store) -> None:
+    guild = _guild(None)
+    resp = MagicMock()
+    resp.status = 503
+    guild.fetch_member = AsyncMock(side_effect=disnake.HTTPException(resp, "down"))
+    user = SimpleNamespace(id=UID, global_name="G", name="raw", display_avatar=MagicMock())
+    with pytest.raises(disnake.HTTPException):
+        await AdminPageService(_ctx(), _bot(guild, user)).check_discord_user(UID)
