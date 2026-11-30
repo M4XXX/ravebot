@@ -282,3 +282,38 @@ async def test_posters_survive_a_backup_round_trip(  # noqa: ANN001
     assert await db_posters.get_template(pool, G) == "{}"
     assert (await db_posters.load_assets(pool, G))[0].data == b"\x00\xff"
     assert (await _make(pool)).id == poster.id + 1  # the serial continues
+
+
+async def test_poster_blobs_and_votes_survive_an_import_into_empty_tables(  # noqa: ANN001
+    pool, tmp_path, monkeypatch
+) -> None:
+    import os
+
+    from tests.pg.conftest import TABLES
+
+    monkeypatch.setenv("BACKUP_DIR", str(tmp_path))
+    image, background = os.urandom(700_000), os.urandom(650_000)  # about the size of a JPEG
+    first = await db_posters.create_poster(pool, "e1", "d1", 900, background, image)
+    second = await db_posters.create_poster(pool, "e1", "d2", 900, b"bg2", b"img2")
+    await db_posters.set_vote(pool, first.id, ADMIN, "accept")
+    await db_posters.set_vote(pool, first.id, ADMIN + 1, "block")
+    await db_posters.upsert_background(pool, _background())
+    await db_posters.save_template(pool, G, '{"a": 1}')
+    await db_posters.put_asset(pool, G, "font", "f.ttf", b"\x00\x01font")
+    stored = [await db_posters.get_poster(pool, p.id) for p in (first, second)]
+    backup = await export_database(pool)
+    await pool.execute(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE")
+    assert await pool.fetchval("SELECT count(*) FROM posters") == 0
+    ctx = SimpleNamespace(
+        db=pool, maintenance=None, sync_problem=None, notion_client=None, sync_cycle=None,
+        admins=SimpleNamespace(load=AsyncMock()),
+        config=SimpleNamespace(postgres_url=URL),
+    )
+    result = await restore.import_database(ctx, backup)
+    assert result.ok and result.message == texts.IMPORT_DONE
+    assert [await db_posters.get_poster(pool, p.id) for p in (first, second)] == stored
+    assert stored[0].votes == {ADMIN: "accept", ADMIN + 1: "block"}
+    assert await db_posters.get_image(pool, first.id) == image
+    assert await db_posters.get_background_copy(pool, first.id) == background
+    assert await db_posters.get_image(pool, second.id) == b"img2"
+    assert [a.name for a in await db_posters.load_assets(pool, G)] == ["f.ttf"]
