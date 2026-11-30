@@ -44,10 +44,11 @@
 | 📋 **Live lineup post** | A new *Lineup Update* appears in your DJ channel whenever the lineup changes, with a *Book a slot* button. |
 | 🗂️ **Postgres first, Notion optional** | Events, slots, DJs and settings live in PostgreSQL, and no Discord reply ever waits for Notion. With a Notion integration the bot mirrors everything into Notion databases it creates itself; hand edits there are checked and synced back, conflicts wait for your choice. |
 | 🛰️ **Guided setup** | `/setup` walks you through channels, roles, event defaults, the schedule with default genre, location and rules, time zone and invites. The bot stays idle until you press *Activate*. |
-| 🖼️ **Event posters** | A fully booked event gets a poster: a background picture from a channel you choose, with the title, date and lineup on top. Admins accept or block it in the DJ management channel, and announcements carry only approved posters. Needs the Message Content Intent. |
+| 🖼️ **Event posters** | A fully booked event gets a poster: a background picture from a channel you choose, with the title, date and lineup on top. Design the layout in a drag and drop editor on the admin page (snapping guides, live preview, full screen) and upload your club logo, QR code and fonts. Admins accept or block each poster in the DJ management channel, and announcements carry only approved posters. Needs the Message Content Intent. |
+| 📣 **Event announcements** | A general announcement before the event, posted by rules such as "3 days before at 18:00", and a start announcement that shows who plays now and who is next. Both use templates you can edit and check on the admin page. |
 | 🔔 **Quiet admin log** | Only what matters: bookings, new DJs, problems and the DMs people send the bot, with a *Reply* button. |
 | 💾 **Backups and recovery** | Download a backup of the whole database from the admin page and restore it later. The bot saves a safety backup before every restore, rebuild or import, and can rebuild PostgreSQL from Notion after a data loss. |
-| 🪐 **Admin page** | An optional password protected web page: admins, DJs, the schedule (defaults, rules, genre, location and notes of upcoming events), backups, the Notion sync status with conflicts and warnings, resync and rebuild. |
+| 🪐 **Admin page** | An optional password protected web page with a tile for every area: admins, DJs (with a Discord check and live poster and lineup previews), the schedule, booking rules, announcements, the poster editor, backups and the Notion sync with conflicts, resync and rebuild. Every field shows its limits and checks your input while you type. |
 
 ---
 
@@ -90,11 +91,11 @@ PostgreSQL is the source of truth. Every change is written there first and the D
   </tr>
   <tr>
     <td width="50%" valign="top"><b>Schedule on the admin page: defaults, rules, next events</b><br><img src="docs/assets/admin-schedule.png" alt="Schedule page of the admin page"></td>
-    <td width="50%" valign="top"></td>
+    <td width="50%" valign="top"><b>Event poster for a fully booked event</b><br><img src="docs/assets/poster.jpg" alt="Event poster with the lineup of six DJs"></td>
   </tr>
 </table>
 
-<sub>The screenshots show the real texts and layouts, rendered from the sources in <code>docs/assets/src</code>.</sub>
+<sub>The screenshots show the real texts and layouts, rendered from the sources in <code>docs/assets/src</code>. The poster is drawn by the bot's own poster renderer with sample DJs and a generated background.</sub>
 
 ---
 
@@ -249,13 +250,18 @@ The database updates itself: migrations run at every start. Read the [release no
 
 Set `ADMIN_PAGE_PASSWORD` and open `http://YOUR-SERVER:PORT/`.
 
+The landing page shows the server, a checklist of the bot's permissions and a tile with a status line for every area. Each area has its own page with a back link at the top and a **Back** button at the bottom.
+
 - **Admins:** add admins by Discord user ID, remove them again, see who can use the commands. Admins added there can use every admin command.
-- **DJs:** add, edit and remove DJs, also guests without Discord, with logo upload.
+- **DJs:** search the list, add, edit and remove DJs, also guests without Discord, with logo upload. **Check** asks Discord whether the ID is on the server, and live previews show the DJ on the poster and in the lineup post.
 - **Schedule:** see the schedule settings, set the default genre and location, add, edit and remove rules, edit genre, location and note of upcoming events, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
+- **Booking rules:** the slot limit per DJ and the cancellation cutoff.
+- **Announcements:** channel and switches, then a page each for the general announcement (posting rules and template) and the start announcement (template), with a check and preview before saving.
+- **Poster:** settings, the drag and drop template editor with snapping guides, a live preview with sample DJs or a real event and a full screen mode, and upload cards for the club logo, the QR code and fonts.
 - **Data and backup:** download a backup, restore one from a file.
 - **Notion sync** (with Notion turned on): last sync, changes waiting for Notion, errors, open conflicts and warnings with their choices, **Resync all to Notion**, **Rebuild from Notion**, and **Retry the import from Notion** while the bot is paused after a failed one-time import.
 
-Restore, rebuild, resync, new databases and the conflict choices each have a confirm step. The page has **no HTTPS**: use it on your local network only and never expose it to the internet. Details: [user guide](docs/user-guide.md#77-the-admin-page).
+Every field shows its limit and checks your input while you type; the page also works without JavaScript. Restore, rebuild, resync, new databases, poster template changes and the conflict choices each have a confirm step. The page has **no HTTPS**: use it on your local network only and never expose it to the internet. Details: [user guide](docs/user-guide.md#77-the-admin-page).
 
 ---
 
