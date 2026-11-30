@@ -30,8 +30,8 @@ its review stays blockable: on the claimed row before the send (the claim is
 released if the send fails), and after an edit right when Discord confirmed it
 (the old version stays recorded while it is still shown). Each version is checked
 again right before it is attached, so a closed review is never attached. With the
-feature disabled pictures stay as they are and new posts get none; a canceled post
-loses its picture. The digest gains "|poster:<id>" only while a poster is shown.
+feature disabled no picture is added or replaced and new posts get none, but a shown
+picture that is no longer approved is removed; a canceled post loses its picture. The digest gains "|poster:<id>" only while a poster is shown.
 Poster states are asked once per event and version per tick. A poster failure is
 logged once and the text goes out alone.
 """
@@ -609,9 +609,23 @@ class AnnouncementService:
     ) -> tuple[int | None, int | None]:
         """(wanted, fallback): the version the posted message should show now, and the
         one it shows if a new wanted version cannot be attached: the current picture
-        while it is still approved, else none (a blocked picture never stays)."""
-        if not post.with_poster or not self._posters_on():
-            return post.poster_id, post.poster_id  # unchanged while the feature is off
+        while it is still approved, else none (a blocked picture never stays).
+
+        While the feature is off (or its settings are unreadable) no picture is added
+        or replaced, but a shown one that is no longer approved is still removed."""
+        if not post.with_poster or self.posters is None:
+            return post.poster_id, post.poster_id
+        if not self._posters_on():
+            if post.poster_id is None:
+                return None, None
+            try:
+                shown = await self._state(event, post.poster_id)
+            except Exception:
+                self._poster_problem(("state", event.page_id), f"poster state of {event.page_id}")
+                return post.poster_id, post.poster_id
+            self._poster_logged.discard(("state", event.page_id))
+            keep = post.poster_id if shown is not None and shown.approved else None
+            return keep, keep
         try:
             latest = await self._state(event)
             shown = None if post.poster_id is None else await self._state(event, post.poster_id)

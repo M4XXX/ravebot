@@ -1078,11 +1078,8 @@ async def test_feature_disabled_keeps_pictures_and_new_posts_get_none(env: Env) 
     env.events(_event())
     await env.service.tick(DUE)
     env.set_posters(enabled=False)
-    posters.vote(pid, 2, "block")
-    calls = posters.calls
     r2 = env.store.add_rule(2)
     await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))
-    assert posters.calls == calls  # not asked while off
     assert _pictures(env) == [f"poster-{pid}.jpg", None]
     assert _post(env, r1.id).poster_id == pid
     assert _post(env, r2.id).poster_id is None
@@ -1399,3 +1396,34 @@ async def test_refusal_memory_is_cleared_after_success_and_when_the_post_ends(en
     await env.service.tick(DUE + datetime.timedelta(hours=5))
     assert env.service._attach_failed == {}
     assert old != new
+
+
+# --- final review fixes -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_block_while_posters_are_off_removes_the_shown_picture(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    env.set_posters(enabled=False)
+    posters.vote(pid, 2, "block")
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs["attachments"] == [] and "file" not in kwargs
+    _assert_removed(env)
+    # withdrawn while off: never added again while off
+    posters.vote(pid, 2, None)
+    await env.service.tick(LATER2)
+    assert _pictures(env) == [None] and len(env.channel.edit_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_posters_off_never_replace_the_shown_picture(env: Env) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    env.set_posters(enabled=False)
+    await env.service.tick(LATER)
+    assert env.channel.edit_calls == []
+    assert _post(env).poster_id == old
