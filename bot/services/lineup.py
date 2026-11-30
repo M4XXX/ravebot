@@ -205,7 +205,7 @@ class LineupService:
         except Exception:
             logger.warning("LineupService: storing the last lineup post failed", exc_info=True)
             return _SENT
-        if replace_old:
+        if replace_old and record is not None:
             try:
                 await channel.get_partial_message(record.message_id).delete()
             except disnake.NotFound:

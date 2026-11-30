@@ -1784,7 +1784,7 @@ async def test_cancel_confirm_releases_only_the_own_booking() -> None:
 async def test_outreach_accept_offers_open_slots_from_fresh_event() -> None:
     from bot.ui.views import OutreachView, SlotSelectionView
 
-    ctx = make_real_ctx(db=None)
+    ctx = make_real_ctx(db=MagicMock())  # event reads are faked
     stale = make_event(page_id="evt-o", slot_count=3)
     fresh = make_event(
         page_id="evt-o", slot_count=3, slots=[make_slot(2, dj_page_id="dj-x")]
@@ -1811,7 +1811,7 @@ async def test_outreach_accept_offers_open_slots_from_fresh_event() -> None:
 async def test_outreach_accept_full_event_releases_lock() -> None:
     from bot.ui.views import OutreachView
 
-    ctx = make_real_ctx(db=None)
+    ctx = make_real_ctx(db=MagicMock())  # event reads are faked
     full = _make_event(event_id="evt-of", slots=2, djs_booked=2)
     ctx.notion_client = MagicMock()
     fake_events.list_events = AsyncMock(return_value=[full])
@@ -2797,7 +2797,7 @@ async def test_booking_confirm_books_an_active_event() -> None:
 async def test_outreach_accept_refuses_a_canceled_event() -> None:
     from bot.ui.views import OutreachView
 
-    ctx = make_real_ctx(db=None)
+    ctx = make_real_ctx(db=MagicMock())  # event reads are faked
     stale = make_event(page_id="evt-oc", slot_count=3)
     canceled = make_event(page_id="evt-oc", slot_count=3, status="Canceled")
     ctx.notion_client = MagicMock()

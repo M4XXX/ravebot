@@ -17,7 +17,7 @@ import disnake
 from bot import maintenance as maintenance_ops
 from bot.backup.export import export_database
 from bot.backup.restore import import_database
-from bot.context import BotContext
+from bot.context import BotContext, require_db
 from bot.db import announcements as db_ann
 from bot.db import config as config_db
 from bot.db import events as db_events
@@ -313,7 +313,7 @@ class AdminPageService:
 
     async def export_backup(self) -> bytes:
         """The gzip JSON export of the whole database (raises when it fails)."""
-        return await export_database(self._ctx.db)
+        return await export_database(require_db(self._ctx))
 
     async def import_backup(self, data: bytes) -> ActionResult:
         try:
@@ -373,7 +373,7 @@ class AdminPageService:
             return ActionResult(False, RETRY_NOTHING)
         if maintenance_ops.running():
             return ActionResult(False, texts.OPERATION_BUSY)
-        if ctx.notion_client is None:
+        if ctx.notion_client is None and connect is not None:
             # The databases could not be read at startup: try them again first.
             try:
                 error = await connect()
@@ -494,7 +494,7 @@ class AdminPageService:
             return channel_id
         guild = home_guild(self._bot)
         channel = guild.get_channel(channel_id) if guild is not None else None
-        if not isinstance(channel, disnake.TextChannel):
+        if guild is None or not isinstance(channel, disnake.TextChannel):
             return ANN_NO_TEXT_CHANNEL
         missing = missing_permissions(channel, guild.me)
         if missing:

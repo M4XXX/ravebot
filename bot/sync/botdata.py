@@ -17,6 +17,7 @@ import asyncpg
 
 from bot.backup.export import _encode, _quote
 from bot.db import mirror
+from bot.db.types import Executor
 from bot.notion.models import (
     BOTDATA_TOO_LARGE_NOTE,
     PROP_BOTDATA_KEY,
@@ -67,7 +68,7 @@ _EXCLUDED_COLUMNS = {"dj_conversations": {"logo_image"}}
 _WHERE = {"config": " WHERE guild_id <> 0"}
 
 
-async def _columns(db: asyncpg.Pool | asyncpg.Connection, table: str) -> list[tuple[str, str]]:
+async def _columns(db: Executor, table: str) -> list[tuple[str, str]]:
     rows = await db.fetch(
         "SELECT a.attname AS name, format_type(a.atttypid, NULL) AS type "
         "FROM pg_attribute a WHERE a.attrelid = to_regclass($1) "
@@ -83,7 +84,7 @@ def _key(table: str, row: dict[str, Any]) -> str:
 
 
 async def _table_rows(
-    db: asyncpg.Pool | asyncpg.Connection, table: str
+    db: Executor, table: str
 ) -> dict[str, tuple[str, dict[str, Any]]]:
     cols = await _columns(db, table)
     if not cols:
@@ -139,7 +140,7 @@ def _select_name(page: dict[str, Any]) -> str | None:
     return sel.get("name") if sel else None
 
 
-async def restore_botdata(conn: asyncpg.Connection, pages: list[dict[str, Any]]) -> int:
+async def restore_botdata(conn: Executor, pages: list[dict[str, Any]]) -> int:
     """Write the rows of Bot data pages back into their tables; returns how many.
 
     Unknown tables, unreadable payloads and columns the table no longer has are skipped.

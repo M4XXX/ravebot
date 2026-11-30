@@ -9,11 +9,11 @@ from typing import Any
 
 import asyncpg
 
+from bot.db.types import Executor
 from bot.sync.payloads import payload_hash
 
 __all__ = ["MirrorRow", "forget", "get", "get_all", "open_issue_keys", "set_synced"]
 
-Executor = asyncpg.Pool | asyncpg.Connection
 
 _COLUMNS = "entity, entity_key, notion_page_id, synced_hash, synced_payload, synced_at"
 

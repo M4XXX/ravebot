@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 import asyncpg
 
+from bot.db.types import Executor
+
 
 @dataclass(frozen=True)
 class SlotLock:
@@ -33,7 +35,7 @@ FOR UPDATE OF s
 
 
 async def _lock_slot_row(
-    conn: asyncpg.Connection, event_id: str, slot_index: int
+    conn: Executor, event_id: str, slot_index: int
 ) -> asyncpg.Record | None:
     """Lock the existing slot row of an existing event (None: the slot is gone).
 
@@ -245,7 +247,7 @@ async def force_slot_holder(
 
 
 async def init_event_slots(
-    pool: asyncpg.Pool | asyncpg.Connection,
+    pool: Executor,
     event_id: str,
     slots_per_event: int,
 ) -> None:

@@ -18,6 +18,7 @@ from bot.db import events as db_events
 from bot.db import schedule_rules as db_rules
 from bot.db.config import get_value
 from bot.db.manual_events import get_manual_page_ids
+from bot.db.types import Executor
 from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.services import event_replenish
 from bot.services.management_lineup import notify_management
@@ -104,13 +105,13 @@ def clean_value(kind: str, value: str | None) -> str | None:
     return value
 
 
-async def _interval_days(db: asyncpg.Pool | asyncpg.Connection, guild_id: int) -> int:
+async def _interval_days(db: Executor, guild_id: int) -> int:
     raw = await get_value(db, guild_id, "event_interval_days")
     return max(1, event_replenish._to_int(raw, 7))
 
 
 async def load_resolver(
-    db: asyncpg.Pool | asyncpg.Connection, guild_id: int, interval_days: int
+    db: Executor, guild_id: int, interval_days: int
 ) -> Resolver:
     """Read rules and defaults once; the returned function resolves a field for a date."""
     rules = await db_rules.list_rules(db, guild_id)
@@ -122,7 +123,7 @@ async def load_resolver(
     return resolver
 
 
-async def schedule_guild_id(db: asyncpg.Pool | asyncpg.Connection) -> int | None:
+async def schedule_guild_id(db: Executor) -> int | None:
     """The guild holding rules or defaults (lowest if several); None without any."""
     return await db.fetchval(
         "SELECT min(guild_id) FROM ("
@@ -134,7 +135,7 @@ async def schedule_guild_id(db: asyncpg.Pool | asyncpg.Connection) -> int | None
     )
 
 
-async def resolver_without_bot(db: asyncpg.Pool | asyncpg.Connection) -> Resolver:
+async def resolver_without_bot(db: Executor) -> Resolver:
     """A resolver for code that has no bot (Notion intake, import): the guild holding the
     rules and defaults. Without any, every field resolves to None."""
     guild_id = await schedule_guild_id(db)
@@ -143,7 +144,7 @@ async def resolver_without_bot(db: asyncpg.Pool | asyncpg.Connection) -> Resolve
     return await load_resolver(db, guild_id, await _interval_days(db, guild_id))
 
 
-async def recompute_hand_markers(conn: asyncpg.Connection, guild_id: int | None) -> None:
+async def recompute_hand_markers(conn: Executor, guild_id: int | None) -> None:
     """Set genre_by_hand/location_by_hand from the stored values (after an import).
 
     Scheduled event: by hand when the value differs from what the rules resolve for its

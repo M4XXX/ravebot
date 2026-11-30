@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import asyncpg
 
 from bot.db.bookings import init_event_slots
+from bot.db.types import Executor
 from bot.notion.models import EventInfo, SlotInfo
 from bot.timezone import local_today
 
@@ -30,7 +31,6 @@ __all__ = [
     "update_event",
 ]
 
-Executor = asyncpg.Pool | asyncpg.Connection
 
 
 class DuplicateEventError(Exception):
@@ -168,7 +168,7 @@ async def get_event(db: Executor, uid: str) -> EventInfo | None:
     return (await _hydrate(db, [row]))[0]
 
 
-async def _insert(db: asyncpg.Connection, draft: EventDraft, uid: str) -> None:
+async def _insert(db: Executor, draft: EventDraft, uid: str) -> None:
     try:
         await db.execute(
             """
@@ -229,7 +229,9 @@ async def update_event(db: Executor, uid: str, **fields: object) -> bool:
     if unknown:
         raise ValueError(f"Unknown event field(s): {', '.join(sorted(unknown))}")
     if not fields:
-        return await db.fetchval("SELECT EXISTS (SELECT 1 FROM events WHERE uid = $1)", uid)
+        return bool(
+            await db.fetchval("SELECT EXISTS (SELECT 1 FROM events WHERE uid = $1)", uid)
+        )
     sets = []
     values: list[object] = [uid]
     for name, value in fields.items():

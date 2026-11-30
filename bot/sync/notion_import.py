@@ -24,6 +24,7 @@ from bot.backup.export import write_safety_export
 from bot.db import mirror, outbox
 from bot.db.config import GLOBAL_GUILD_ID, get_value, set_value
 from bot.db.events import EventDraft, insert_event
+from bot.db.types import Executor
 from bot.notion.models import (
     PROP_DJ_LOGO,
     PROP_EVENT_BOT_ID,
@@ -265,7 +266,7 @@ async def import_from_notion(
 
 
 async def _write(
-    conn: asyncpg.Connection,
+    conn: Executor,
     mode: str,
     events: list[_Event],
     djs: list[_Dj],
@@ -343,7 +344,7 @@ async def _write(
 
 
 async def _unreadable_dj(
-    conn: asyncpg.Connection,
+    conn: Executor,
     mode: str,
     event: _Event,
     index: int,
@@ -376,7 +377,7 @@ async def _unreadable_dj(
 
 
 async def _check_events(
-    conn: asyncpg.Connection, events: list[_Event], problems: list[str], notes: list[str]
+    conn: Executor, events: list[_Event], problems: list[str], notes: list[str]
 ) -> list[_Event]:
     """Events to insert; an event already in Postgres under its uid is kept as it is."""
     rows = await conn.fetch("SELECT uid, event_id FROM events")
@@ -395,7 +396,7 @@ async def _check_events(
 
 
 async def _check_djs(
-    conn: asyncpg.Connection, djs: list[_Dj], problems: list[str], notes: list[str]
+    conn: Executor, djs: list[_Dj], problems: list[str], notes: list[str]
 ) -> list[_Dj]:
     """DJs to insert. Existing rows win; a page without Discord ID joins a same-named DJ."""
     rows = await conn.fetch("SELECT discord_user_id, dj_name FROM djs")
@@ -424,11 +425,13 @@ async def _check_djs(
     return result
 
 
-async def _assign_guest_ids(conn: asyncpg.Connection, djs: list[_Dj]) -> None:
+async def _assign_guest_ids(conn: Executor, djs: list[_Dj]) -> None:
     """Keep the guest id sequence below every imported guest id, then hand out new ones."""
     lowest = min((d.discord_id for d in djs if d.discord_id is not None), default=0)
     if lowest < 0:
         row = await conn.fetchrow("SELECT last_value, is_called FROM guest_dj_id_seq")
+        if row is None:  # a sequence always has its one row
+            raise RuntimeError("guest_dj_id_seq has no state")
         upcoming = row["last_value"] - 1 if row["is_called"] else row["last_value"]
         if upcoming >= lowest:
             await conn.execute("SELECT setval('guest_dj_id_seq', $1, true)", lowest)
@@ -437,7 +440,7 @@ async def _assign_guest_ids(conn: asyncpg.Connection, djs: list[_Dj]) -> None:
             dj.discord_id = await conn.fetchval("SELECT nextval('guest_dj_id_seq')")
 
 
-async def _mirror_djs(conn: asyncpg.Connection, djs: list[_Dj]) -> None:
+async def _mirror_djs(conn: Executor, djs: list[_Dj]) -> None:
     """Notion payload as synced state; queue the DJs whose Postgres row differs."""
     rows = await conn.fetch(
         "SELECT discord_user_id, dj_name, vrchat_name, stream_url_primary, stream_url_backup"
@@ -453,7 +456,7 @@ async def _mirror_djs(conn: asyncpg.Connection, djs: list[_Dj]) -> None:
 
 
 async def _set_holders(
-    conn: asyncpg.Connection, uid: str, slot_count: int, holders: dict[int, int | None]
+    conn: Executor, uid: str, slot_count: int, holders: dict[int, int | None]
 ) -> None:
     """Notion's holder for every slot 0..slot_count-1 (free when Notion has none).
 

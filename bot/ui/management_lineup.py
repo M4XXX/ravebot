@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 
 import disnake
 
+from bot.context import require_db
 from bot.db import djs as db_djs
 from bot.db import events as db_events
 from bot.db.management_lineup import get_record_by_message
@@ -236,8 +237,8 @@ class ManagementInfoView(GatedView):
         if not self.ctx.is_admin(inter.author.id):
             await _reply(inter, texts.MGMT_INFO_ADMINS_ONLY)
             return
-        db = self.ctx.db
         try:
+            db = require_db(self.ctx)
             record = await get_record_by_message(db, inter.message.id)
         except Exception:
             logger.exception("Lineup info: record lookup failed")

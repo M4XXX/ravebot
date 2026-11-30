@@ -13,7 +13,7 @@ Applied changes are collected and posted as one log entry per cycle
 import dataclasses
 import datetime
 import logging
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import asyncpg
 
@@ -49,6 +49,7 @@ from bot.services.event_replenish import replenish_guard
 from bot.services.fully_booked import recheck_fully_booked
 from bot.services.management_lineup import notify_management
 from bot.services.schedule import resolver_without_bot as _resolver
+from bot.services.schedule_rules import Field
 from bot.sync.payloads import event_draft
 from bot.sync.plan import Change
 from bot.sync.worker import changed
@@ -195,7 +196,9 @@ class Intake:
         if value is not None:
             return {field: value, f"{field}_by_hand": True}
         manual = event.page_id in await get_manual_page_ids(self._db, [event.page_id])
-        resolved = None if manual else (await _resolver(self._db))(field, event.date)
+        resolved = None
+        if not manual:
+            resolved = (await _resolver(self._db))(cast(Field, field), event.date)
         return {field: resolved, f"{field}_by_hand": False}
 
     async def _new_event(self, change: Change, draft: EventDraft) -> None:

@@ -103,6 +103,8 @@ async def rebuild_from_notion(ctx: Any, *, post_result: bool = True) -> ActionRe
             else:
                 ctx.maintenance = paused
     ctx.rebuild_report = report
+    if report is None:  # not reached: without a report the import raised above
+        return ActionResult(False, texts.REBUILD_FAILED)
     if report.result.ok:
         await ensure_mirror(ctx, "the rebuild")
     if post_result:

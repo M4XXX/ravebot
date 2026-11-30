@@ -100,6 +100,19 @@ class FlowLock:
         return False
 
 
+def require_db(ctx: Any) -> "asyncpg.Pool":
+    """The database pool of the context; raises when it is not open yet.
+
+    ``ctx.db`` is None only before main() opened the pool, so a command, view or loop
+    never sees it None in practice. Code that needs the pool asks here instead of passing
+    an Optional on, which gives a clear error instead of a crash one call later.
+    """
+    db = ctx.db
+    if db is None:
+        raise RuntimeError("The database pool is not open yet.")
+    return db
+
+
 @dataclass
 class BotContext:
     """Shared application context passed to all Cogs and Services.

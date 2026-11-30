@@ -2,6 +2,7 @@
 import asyncpg
 
 from bot.db.config import get_value, set_value
+from bot.db.types import Executor
 from bot.services.schedule_rules import Field, Rule
 
 DEFAULT_GENRE_KEY = "default_genre"
@@ -18,7 +19,7 @@ def _rule(row: asyncpg.Record) -> Rule:
     )
 
 
-async def list_rules(db: asyncpg.Pool | asyncpg.Connection, guild_id: int) -> list[Rule]:
+async def list_rules(db: Executor, guild_id: int) -> list[Rule]:
     rows = await db.fetch(
         f"SELECT {_COLS} FROM schedule_rules WHERE guild_id = $1 ORDER BY field, anchor, id",
         guild_id,
@@ -27,7 +28,7 @@ async def list_rules(db: asyncpg.Pool | asyncpg.Connection, guild_id: int) -> li
 
 
 async def get_rule(
-    db: asyncpg.Pool | asyncpg.Connection, guild_id: int, rule_id: int
+    db: Executor, guild_id: int, rule_id: int
 ) -> Rule | None:
     row = await db.fetchrow(
         f"SELECT {_COLS} FROM schedule_rules WHERE guild_id = $1 AND id = $2", guild_id, rule_id
@@ -35,16 +36,18 @@ async def get_rule(
     return _rule(row) if row else None
 
 
-async def insert_rule(db: asyncpg.Pool | asyncpg.Connection, guild_id: int, rule: Rule) -> Rule:
+async def insert_rule(db: Executor, guild_id: int, rule: Rule) -> Rule:
     row = await db.fetchrow(
         "INSERT INTO schedule_rules (guild_id, field, value, every, anchor)"
         f" VALUES ($1, $2, $3, $4, $5) RETURNING {_COLS}",
         guild_id, rule.field, rule.value, rule.every, rule.anchor,
     )
+    if row is None:  # INSERT ... RETURNING always yields the row
+        raise RuntimeError("The new schedule rule was not returned")
     return _rule(row)
 
 
-async def update_rule(db: asyncpg.Pool | asyncpg.Connection, guild_id: int, rule: Rule) -> bool:
+async def update_rule(db: Executor, guild_id: int, rule: Rule) -> bool:
     result = await db.execute(
         "UPDATE schedule_rules SET field = $3, value = $4, every = $5, anchor = $6"
         " WHERE guild_id = $1 AND id = $2",
@@ -54,7 +57,7 @@ async def update_rule(db: asyncpg.Pool | asyncpg.Connection, guild_id: int, rule
 
 
 async def delete_rule(
-    db: asyncpg.Pool | asyncpg.Connection, guild_id: int, rule_id: int
+    db: Executor, guild_id: int, rule_id: int
 ) -> bool:
     result = await db.execute(
         "DELETE FROM schedule_rules WHERE guild_id = $1 AND id = $2", guild_id, rule_id
@@ -62,11 +65,11 @@ async def delete_rule(
     return result.endswith(" 1")
 
 
-async def get_default(db: asyncpg.Pool, guild_id: int, field: Field) -> str | None:
+async def get_default(db: Executor, guild_id: int, field: Field) -> str | None:
     return await get_value(db, guild_id, _DEFAULT_KEYS[field]) or None
 
 
-async def set_default(db: asyncpg.Pool, guild_id: int, field: Field, value: str | None) -> None:
+async def set_default(db: Executor, guild_id: int, field: Field, value: str | None) -> None:
     await set_value(db, guild_id, _DEFAULT_KEYS[field], value or "")
 
 

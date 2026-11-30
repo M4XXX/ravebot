@@ -16,7 +16,7 @@ import logging
 from disnake.ext import commands, tasks
 
 from bot.cogs.loop_support import first_guild_id, guard_db, prepare_loop, run_cycle
-from bot.context import BotContext
+from bot.context import BotContext, require_db
 from bot.db import events as db_events
 from bot.notion.models import EventInfo
 from bot.services import activation
@@ -102,7 +102,7 @@ class EventsCog(commands.Cog):
         # Fetch events from Postgres (AC1, AC4)
         listed_at = datetime.datetime.now(datetime.UTC)
         try:
-            events = await db_events.list_events(self.ctx.db)
+            events = await db_events.list_events(require_db(self.ctx))
         except Exception as exc:
             logger.warning("Event poll failed — skipping cycle: %s", exc)
             if self.ctx.log_service is not None:
@@ -119,7 +119,7 @@ class EventsCog(commands.Cog):
 
         # Announce events that became fully booked (and clear the flag of reopened ones)
         await check_fully_booked(
-            self.ctx.db, self.ctx.log_service, events, listed_at=listed_at
+            require_db(self.ctx), self.ctx.log_service, events, listed_at=listed_at
         )
 
         service = self.ctx.management_lineup_service

@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 class OnboardingCog(commands.Cog):
     """Handles DJ role detection, DM onboarding flow, and FallbackMenuView."""
 
+    bot: commands.Bot  # set by main._add_cog before the cog is added
+
     def __init__(self, ctx: BotContext) -> None:
         self.ctx = ctx
         self._reply_view: LogReplyView | None = None

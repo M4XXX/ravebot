@@ -4,6 +4,8 @@ Keyed by the Notion page id of the Events row.
 """
 import asyncpg
 
+from bot.db.types import Executor
+
 
 async def mark_manual(pool: asyncpg.Pool, page_id: str) -> None:
     """Record the event as manual (idempotent)."""
@@ -13,7 +15,7 @@ async def mark_manual(pool: asyncpg.Pool, page_id: str) -> None:
     )
 
 
-async def get_manual_page_ids(pool: asyncpg.Pool, page_ids: list[str]) -> set[str]:
+async def get_manual_page_ids(pool: Executor, page_ids: list[str]) -> set[str]:
     """The given page ids that are manual events (one query; none for empty input)."""
     if not page_ids:
         return set()

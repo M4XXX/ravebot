@@ -1308,7 +1308,7 @@ class SetupWizardView(disnake.ui.View):
                 anchor = datetime.date.fromisoformat(chosen[0])
             except ValueError:
                 anchor = None
-            if anchor not in labels:
+            if anchor is None or anchor not in labels:
                 await _private(inter, texts.RULE_ANCHOR_NOT_UPCOMING)
                 return
             rule = Rule(None, pending["field"], pending["value"], pending["every"], anchor)

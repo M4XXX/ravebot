@@ -1240,7 +1240,7 @@ def rule_line(rule_id: int | None, field: str, value: str, every: int, anchor_la
     )
 
 
-def rule_conflict(lines: Sequence[str]) -> str:
+def rule_conflict(lines: Sequence[tuple[int | None, str]]) -> str:
     return "\n".join(
         f"This rule collides with #{rid} ({summary}). Remove that rule first."
         for rid, summary in lines
