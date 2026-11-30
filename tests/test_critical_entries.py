@@ -276,7 +276,7 @@ async def test_post_error_escapes_trigger_and_action() -> None:
         ErrorCode.ERR_DM_FAILED, "@everyone <@123> **bold**", "_under_ @here", "todo"
     )
     desc = log.only.description
-    assert "@everyone" not in desc.replace("@​everyone", "")
+    assert "@everyone" not in desc.replace("@\u200beveryone", "")
     assert "<@123>" not in desc and "**bold**" not in desc and "@here" not in desc.replace(
-        "@​here", ""
+        "@\u200bhere", ""
     )

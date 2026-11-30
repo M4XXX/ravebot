@@ -109,7 +109,7 @@ You need about 20 minutes. The steps below use Unraid; Docker, Docker Compose an
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**.
 2. **Bot** → **Reset Token** → copy the token. This is your `DISCORD_BOT_TOKEN`.
-3. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent**. Without it DJ onboarding never starts.
+3. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent**. Without it DJ onboarding never starts. Also turn **Public Bot** off: RaveBot works on exactly one server, and only you should be able to add it.
 4. **Installation** (or **OAuth2 → URL Generator**): scopes `bot` and `applications.commands`. Use this invite link and replace `YOUR_APP_ID` with the **Application ID** from **General Information**:
 
    ```
@@ -238,7 +238,7 @@ Every release publishes a new image to GitHub Container Registry and a GitHub re
 | Always the newest release | `ghcr.io/m4xxx/ravebot:latest` | Unraid **Docker** tab → **Check for Updates** → **apply update** |
 | A fixed version | `ghcr.io/m4xxx/ravebot:1.3.0` | Change the version number in the container and **Apply** |
 
-The database updates itself: migrations run at every start. Read the [release notes](https://github.com/M4XXX/ravebot/releases) before you update.
+The database updates itself: migrations run at every start. Read the [release notes](https://github.com/M4XXX/ravebot/releases) before you update. To go back to an older version, undo the database changes with the newer image first: see [Going back to an older version](docs/user-guide.md#going-back-to-an-older-version).
 
 **Updating from a version that kept its data in Notion (1.1 and older):** map the backup folder first (see step 4). The first start saves a safety backup and copies events, slots and DJs from Notion into PostgreSQL once. Booking and edits are paused until that worked. If it fails (for example two events with the same title in Notion), the log channel says why: fix it in Notion, then press **Retry the import from Notion** on the admin page or restart the bot.
 

@@ -1,4 +1,5 @@
 """Tests for bot/main.py — bot factory and startup wiring."""
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -146,6 +147,8 @@ class _Startup:
         self.pool.close = AsyncMock()
         self.bot = MagicMock()
         self.bot.start = AsyncMock(side_effect=self._start)
+        self.bot.is_closed = MagicMock(return_value=False)
+        self.bot.close = AsyncMock()
         self.api = MagicMock()
         self.api.close = AsyncMock()
         self.client = MagicMock()
@@ -248,7 +251,9 @@ class _Startup:
                  main_mod, "run_startup_rebuild_if_needed", side_effect=self._startup_rebuild
              ), \
              patch.object(main_mod, "pause_if_import_pending", side_effect=self._pause_check), \
-             patch.object(main_mod, "stop_admin_page", new=self.stop_page):
+             patch.object(main_mod, "stop_admin_page", new=self.stop_page), \
+             patch.object(main_mod, "install_stop_handlers") as stop_handlers:
+            self.stop_handlers = stop_handlers
             self.api_cls = api_cls
             self.make_bot = make_bot
             await main_mod.main()
@@ -852,3 +857,71 @@ async def test_startup_wires_the_poster_feature() -> None:
     cogs = [c.args[0] for c in s.bot.add_cog.call_args_list]
     assert any(isinstance(c, PosterCog) and c.bot is s.bot for c in cogs)
     assert s.ctx.announcement_service.posters is service
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_the_bot_and_installs_the_stop_handlers() -> None:
+    s = _Startup()
+    await s.run()
+    s.stop_handlers.assert_called_once_with(s.bot)
+    s.bot.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_login_still_closes_the_bot_session() -> None:
+    s = _Startup()
+    s.bot.start = AsyncMock(side_effect=RuntimeError("Improper token"))
+    with pytest.raises(RuntimeError):
+        await s.run()
+    s.bot.close.assert_awaited_once()
+    s.stop_page.assert_awaited_once_with(s.runner)
+    s.pool.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_bot_is_not_closed_again_and_a_close_error_does_not_stop_cleanup() -> None:
+    s = _Startup()
+    s.bot.is_closed = MagicMock(return_value=True)
+    await s.run()
+    s.bot.close.assert_not_awaited()
+
+    s = _Startup()
+    s.bot.close = AsyncMock(side_effect=RuntimeError("gateway gone"))
+    await s.run()
+    s.stop_page.assert_awaited_once_with(s.runner)
+    s.pool.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sigterm_and_sigint_close_the_bot_once() -> None:
+    import signal
+
+    from bot import main as main_mod
+
+    bot = MagicMock()
+    bot.is_closed = MagicMock(return_value=False)
+    closed = asyncio.Event()
+
+    async def close() -> None:
+        closed.set()
+
+    bot.close = AsyncMock(side_effect=close)
+    loop = asyncio.get_running_loop()
+    with patch.object(loop, "add_signal_handler") as add:
+        main_mod.install_stop_handlers(bot)
+    assert [c.args[0] for c in add.call_args_list] == [signal.SIGTERM, signal.SIGINT]
+    handler, arg = add.call_args_list[0].args[1:]
+    handler(arg)
+    handler(arg)  # a second signal while closing starts no second close
+    await asyncio.wait_for(closed.wait(), 1)
+    await asyncio.sleep(0)
+    bot.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_no_signal_support_is_not_an_error() -> None:
+    from bot import main as main_mod
+
+    loop = asyncio.get_running_loop()
+    with patch.object(loop, "add_signal_handler", side_effect=NotImplementedError):
+        main_mod.install_stop_handlers(MagicMock())

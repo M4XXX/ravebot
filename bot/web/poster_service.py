@@ -34,7 +34,6 @@ logger = logging.getLogger(__name__)
 SHOWN_EVENTS = 10
 CHANNEL_FORMAT = "The channel ID must be a number. Copy it from Discord (developer mode)."
 NO_TEXT_CHANNEL = "There is no text channel with this ID on the server."
-CHANNEL_UNREADABLE = "I cannot read the history of this channel: {missing}"
 SETTINGS_SAVED = "Poster settings saved."
 SAVE_FAILED = "The poster settings could not be saved. Please try again."
 TEMPLATE_SAVED = "Poster template saved."

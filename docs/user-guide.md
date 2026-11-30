@@ -24,6 +24,8 @@ Before deploying RaveBot you need:
 
 - **Discord Application** - a bot account with a token from [discord.com/developers/applications](https://discord.com/developers/applications).
   > **Critical:** Under **Bot** → **Privileged Gateway Intents**, enable **Server Members Intent**. Without it, `on_member_update` never fires and DJ onboarding never triggers automatically.
+
+  > **One server only:** RaveBot runs one rave on one Discord server. Under **Bot**, turn **Public Bot** off so nobody else can add it to another server. If the bot is on more than one server, it is not defined which one it works with.
 - **Notion account (optional)** - a Notion workspace with an internal integration, created at [notion.so/my-integrations](https://www.notion.so/my-integrations). Without it the bot runs on PostgreSQL alone.
 - **PostgreSQL 16** - a PostgreSQL instance reachable from the bot container. It holds all of the bot's data (events, slots, DJs, settings). On Unraid this is typically a separate PostgreSQL Docker container.
 - **Docker** (or Podman) on your host machine.
@@ -278,6 +280,26 @@ If you see these three lines, the bot is running correctly.
 - **Repository `...:latest`:** on the **Docker** tab click **Check for Updates**, then apply the update of `ravebot`. Unraid pulls the newest release and restarts the container. The database updates itself at the start.
 - **Repository with a version (`...:1.1.0`):** change the version in the container settings and click **Apply**.
 - Read the [release notes](https://github.com/M4XXX/ravebot/releases) first. Your variables and the data in PostgreSQL and Notion stay as they are. The first start after the update to PostgreSQL as the source of truth imports your Notion data once (see 2.11).
+- Stopping or updating the container shuts the bot down cleanly: it closes the Discord connection, the admin page and the database connections within a few seconds.
+
+### Going back to an older version
+
+A newer version updates the database when it starts. An older image does not know these changes and refuses to start ("Can't locate revision ..." in the log). Undo the database changes with the **newer** image first, then switch:
+
+1. Download a backup on the admin page (**Data & backup**), just in case.
+2. While the newer version still runs, open its console (Unraid: **Docker** tab, click the icon, **Console**; Docker: `docker exec -it ravebot sh`) and run, with the revision of the version you go back to from the table below:
+   ```
+   python -m alembic -c alembic.ini downgrade 0023
+   ```
+3. Change the repository to the older version (for example `ghcr.io/m4xxx/ravebot:1.3.0-rc2`) and click **Apply**.
+
+| Going back to | Revision |
+|---|---|
+| 1.3.0-rc2 | `0023` |
+| 1.3.0-rc1 | `0019` |
+| 1.2.0 | `0016` |
+
+Going back drops what only the newer version knows: to 1.3.0-rc2 the poster settings, templates, uploads and posters; to 1.2.0 also the events, slots, rules and announcements in PostgreSQL (1.2 keeps events in Notion). A backup made by a newer version cannot be restored into an older one.
 
 ---
 

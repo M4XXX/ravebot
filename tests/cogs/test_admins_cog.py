@@ -218,7 +218,7 @@ async def test_list_splits_messages_and_escapes_names() -> None:
     for uid in [1, 3, 4] + [1000 + i for i in range(120)]:
         assert sum(f"(ID {uid})" in line for line in lines) == 1
     crafted = next(line for line in lines if "(ID 1000)" in line)
-    assert "@everyone" not in crafted.replace("@​everyone", "")
+    assert "@everyone" not in crafted.replace("@\u200beveryone", "")
     assert "**x**" not in crafted
 
 
@@ -267,7 +267,7 @@ async def test_actor_is_cleaned(sub) -> None:
     service = _service()
     cog = _cog(service=service)
     inter = _inter(OWNER)
-    inter.author.display_name = "Max‮evil"
+    inter.author.display_name = "Max\u202eevil"
     await _drive(cog, inter, _calls(cog, inter)[sub])
     getattr(service, sub).assert_awaited_once_with(50, actor="Maxevil")
 
@@ -277,6 +277,6 @@ async def test_actor_falls_back_to_id() -> None:
     service = _service()
     cog = _cog(service=service)
     inter = _inter(OWNER)
-    inter.author.display_name = "‮"
+    inter.author.display_name = "\u202e"
     await _drive(cog, inter, _calls(cog, inter)["add"])
     service.add.assert_awaited_once_with(50, actor=str(OWNER))

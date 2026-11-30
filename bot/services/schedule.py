@@ -21,7 +21,7 @@ from bot.db.manual_events import get_manual_page_ids
 from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.services import event_replenish
 from bot.services.management_lineup import notify_management
-from bot.services.schedule_rules import Field, Rule, conflicts, reanchor, resolve
+from bot.services.schedule_rules import Field, Rule, conflicts, resolve
 from bot.sync.worker import changed
 from bot.timezone import local_today
 from bot.ui import texts
@@ -401,38 +401,4 @@ class ScheduleService:
             await service.refresh()
         except Exception:
             logger.exception("Lineup refresh after a schedule change failed")
-
-    # -- re-anchoring -----------------------------------------------------------------
-
-    @staticmethod
-    def _reanchored(rules: list[Rule], new_interval: int, grid_origin: datetime.date) -> list[Rule]:
-        return [
-            dataclasses.replace(r, anchor=reanchor(r.anchor, grid_origin, new_interval))
-            for r in rules
-        ]
-
-    async def check_reanchor(
-        self, guild_id: int, new_interval: int, grid_origin: datetime.date
-    ) -> list[tuple[Rule, Rule]]:
-        """Conflicting pairs the re-anchored rules would have (empty: safe)."""
-        interval = max(1, new_interval)
-        moved = self._reanchored(
-            await db_rules.list_rules(self._db, guild_id), interval, grid_origin
-        )
-        return [
-            (a, b)
-            for i, a in enumerate(moved)
-            for b in conflicts(a, moved[i + 1:], interval)
-        ]
-
-    async def reanchor_rules(
-        self, guild_id: int, new_interval: int, grid_origin: datetime.date
-    ) -> None:
-        """Move every rule's anchor onto the new grid."""
-        interval = max(1, new_interval)
-        async with event_replenish.replenish_guard(), self._db.acquire() as conn:
-            async with conn.transaction():
-                rules = await db_rules.list_rules(conn, guild_id)
-                for rule in self._reanchored(rules, interval, grid_origin):
-                    await db_rules.update_rule(conn, guild_id, rule)
 

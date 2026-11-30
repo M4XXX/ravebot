@@ -311,15 +311,11 @@ async def test_dj_name_exists_lowercases_like_sql_lower(name, expected) -> None:
 
 @pytest.mark.asyncio
 async def test_logo_helpers() -> None:
-    from bot.db.djs import get_logo_image, list_unsynced_logo_user_ids, set_logo_synced
+    from bot.db.djs import get_logo_image, list_unsynced_logo_user_ids
 
     pool = MagicMock()
     pool.fetchval = AsyncMock(return_value=b"img")
     assert await get_logo_image(pool, 1) == b"img"
-    pool.execute = AsyncMock()
-    await set_logo_synced(pool, 1, True)
-    sql, *params = pool.execute.await_args.args
-    assert "logo_synced = $1" in sql and params == [True, 1]
     pool.fetch = AsyncMock(return_value=[{"discord_user_id": 3}, {"discord_user_id": 4}])
     assert await list_unsynced_logo_user_ids(pool) == [3, 4]
     assert "logo_synced = false" in pool.fetch.await_args.args[0]

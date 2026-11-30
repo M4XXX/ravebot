@@ -349,19 +349,6 @@ def _time(value: datetime.datetime | None) -> str:
     return value.astimezone(datetime.UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def _data_card(sync: SyncStatus | None) -> str:
-    busy = sync.maintenance if sync is not None else None
-    busy_html = f'<p class="msg err">{_e(busy)}</p>' if busy else ""
-    return (
-        '<section class="card"><h3>Data and backup</h3>'
-        f"{busy_html}"
-        '<p class="muted">The backup file holds the whole database: events, slots, DJs with '
-        "logos, settings and the admins added here.</p>"
-        '<div class="actions"><a class="btn" href="/backup/export">Download a backup</a>'
-        '<a class="btn red" href="/backup/import">Restore a backup</a></div></section>'
-    )
-
-
 _ISSUE_LABELS = {
     "postgres": "Keep Postgres",
     "notion": "Keep Notion",

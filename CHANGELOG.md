@@ -21,6 +21,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - The setup wizard step "Announcement channel" now also offers Discord announcement channels.
+- Stopping or updating the container now shuts the bot down cleanly within a few seconds (Discord connection, admin page, Notion mirror and database connections closed). Before, the bot ignored the stop signal and was killed after 10 seconds.
+- No more "Unclosed client session" errors in the log when the bot ends, also after a failed login.
+
+### Security
+
+- aiohttp 3.14.5 (was 3.13.5) fixes known vulnerabilities, several of them in the web server of the admin page (request smuggling, unlimited form fields and pipelined requests, decompression). Also updated: multidict, yarl, anyio and certifi.
+
+### Documentation
+
+- How to go back to an older version: undo the database changes with the newer image first (`alembic downgrade`, with a table of revisions per version).
+- RaveBot works on one Discord server: turn **Public Bot** off in the Developer Portal.
 
 ### Changed
 

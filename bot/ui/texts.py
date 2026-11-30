@@ -728,10 +728,6 @@ def sync_notion_rejected(reasons: list[str]) -> str:
     return f"Notion's version cannot be applied: {' '.join(reasons)} The conflict stays open."
 
 
-def sync_resync_all_done(count: int) -> str:
-    return f"{count} records are queued for Notion."
-
-
 def log_upgrade_done_text(events: int, slots: int, djs: int, notes: list[str]) -> str:
     text = (
         "The bot now keeps events, slots and DJs in its own database; Notion is a backup. "
@@ -1224,7 +1220,6 @@ SCHEDULE_NO_CHANGES = "No upcoming event changes."
 SCHEDULE_NOT_READY = "The bot is not ready yet. Please try again in a moment."
 RULE_NOT_FOUND = "That rule does not exist (any more)."
 RULE_EDIT_NEEDS_OPTION = "Give at least one of value, every or start."
-SCHEDULE_NOTHING_SET = "No defaults, no rules."
 _FIELD_NAMES = {"genre": "Genre", "location": "Location"}
 
 
