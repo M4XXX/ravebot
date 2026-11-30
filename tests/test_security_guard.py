@@ -178,6 +178,8 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
         }
         wanted = {
             ("GET", "/poster"),
+            ("GET", "/announcements/general"),
+            ("GET", "/announcements/start"),
             ("POST", "/poster/settings"),
             ("POST", "/djs/check"),
             ("POST", "/djs/preview/poster"),

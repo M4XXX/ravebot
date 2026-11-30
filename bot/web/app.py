@@ -26,6 +26,7 @@ from typing import Any
 from aiohttp import web
 from multidict import MultiDictProxy
 
+from bot.services.announcement_template import GENERAL, START
 from bot.services.dj_admin import parse_discord_id
 from bot.ui import texts
 from bot.web.auth import (
@@ -49,6 +50,8 @@ from bot.web.pages import (
     LOGIN_SCRIPT,
     issue_choice_ok,
     render_announcements,
+    render_announcements_general,
+    render_announcements_start,
     render_apply,
     render_backup_import,
     render_booking_rules,
@@ -796,22 +799,42 @@ def create_app(
         request: web.Request,
         message: ActionResult | None = None,
         status: int = 200,
+        *,
+        view: str = "",
         **values: Any,
     ) -> web.Response:
+        """The Announcements page (``view`` "") or its general or start sub page."""
         data = await service.announcements()
         if data is None:
             return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
-        page = render_announcements(data, request["session"].csrf, message, **values)
+        csrf = request["session"].csrf
+        if view == GENERAL:
+            page = render_announcements_general(data, csrf, message, **values)
+        elif view == START:
+            page = render_announcements_start(data, csrf, message, **values)
+        else:
+            page = render_announcements(data, csrf, message, **values)
         return _html(page, status)
 
     async def ann_after(
-        request: web.Request, result: ActionResult, **values: Any
+        request: web.Request, result: ActionResult, view: str = "", **values: Any
     ) -> web.Response:
         """Post/redirect/get with a fixed ?done= text; any other result shows the page."""
         key = _ANN_DONE_KEYS.get(result.message)
         if result.ok and key is not None:
-            return _redirect(f"/announcements?done={key}")
-        return await announcements_page(request, result, 200 if result.ok else 400, **values)
+            return _redirect(f"/announcements{'/' + view if view else ''}?done={key}")
+        return await announcements_page(
+            request, result, 200 if result.ok else 400, view=view, **values
+        )
+
+    def _sub_page(view: str):
+        async def get_sub(request: web.Request) -> web.Response:
+            text = _ANN_DONE.get(request.query.get("done", ""))
+            return await announcements_page(
+                request, ActionResult(True, text) if text else None, view=view
+            )
+
+        return get_sub
 
     async def get_announcements(request: web.Request) -> web.Response:
         text = _ANN_DONE.get(request.query.get("done", ""))
@@ -831,16 +854,18 @@ def create_app(
 
     async def post_announcement_rule_add(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
+            return await announcements_page(request, refused, 503, view=GENERAL)
         values = _sched_values(await _read_form(request), "days", "time")
         result = await service.add_rule(values)
-        return await ann_after(request, result, rule_values=values)
+        return await ann_after(request, result, GENERAL, rule_values=values)
 
     async def _ann_rule_or_none(request: web.Request) -> Any:
         return await service.get_announcement_rule(int(request.match_info["id"]))
 
     async def _no_ann_rule(request: web.Request) -> web.Response:
-        return await announcements_page(request, ActionResult(False, ANN_RULE_NOT_FOUND), 404)
+        return await announcements_page(
+            request, ActionResult(False, ANN_RULE_NOT_FOUND), 404, view=GENERAL
+        )
 
     async def get_announcement_rule_edit(request: web.Request) -> web.Response:
         rule = await _ann_rule_or_none(request)
@@ -850,14 +875,14 @@ def create_app(
 
     async def post_announcement_rule_edit(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
+            return await announcements_page(request, refused, 503, view=GENERAL)
         rule = await _ann_rule_or_none(request)
         if rule is None:
             return await _no_ann_rule(request)
         values = _sched_values(await _read_form(request), "days", "time")
         result = await service.edit_rule(rule.id, values)
         if result.ok:
-            return await ann_after(request, result)
+            return await ann_after(request, result, GENERAL)
         if result.message == ANN_RULE_NOT_FOUND:
             return await _no_ann_rule(request)
         page = render_edit_announcement_rule(rule, request["session"].csrf, result, values)
@@ -871,14 +896,14 @@ def create_app(
 
     async def post_announcement_rule_remove(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
+            return await announcements_page(request, refused, 503, view=GENERAL)
         rule = await _ann_rule_or_none(request)
         if rule is None:
             return await _no_ann_rule(request)
         result = await service.remove_rule(rule.id)
         if not result.ok and result.message == ANN_RULE_NOT_FOUND:
             return await _no_ann_rule(request)
-        return await ann_after(request, result)
+        return await ann_after(request, result, GENERAL)
 
     async def _template_text(request: web.Request) -> str | None:
         text = _field(await _read_form(request), "text")
@@ -888,25 +913,29 @@ def create_app(
         kind = request.match_info["kind"]
         text = await _template_text(request)
         if text is None:
-            return await announcements_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
+            return await announcements_page(
+                request, ActionResult(False, NO_TEMPLATE_TEXT), 400, view=kind
+            )
         check = await service.check_template(kind, text)
         return await announcements_page(
-            request, drafts={kind: text}, checked=(kind, check)
+            request, view=kind, drafts={kind: text}, checked=(kind, check)
         )
 
     async def post_template_save(request: web.Request) -> web.Response:
-        if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
         kind = request.match_info["kind"]
+        if refused := _maintenance(service):
+            return await announcements_page(request, refused, 503, view=kind)
         text = await _template_text(request)
         if text is None:
-            return await announcements_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
+            return await announcements_page(
+                request, ActionResult(False, NO_TEMPLATE_TEXT), 400, view=kind
+            )
         result = await service.save_template(kind, text)
         if result.ok:
-            return await ann_after(request, result)
+            return await ann_after(request, result, kind)
         check = await service.check_template(kind, text)
         return await announcements_page(
-            request, result, 400, drafts={kind: text}, checked=(kind, check)
+            request, result, 400, view=kind, drafts={kind: text}, checked=(kind, check)
         )
 
     # --- Notion databases ---
@@ -1029,6 +1058,8 @@ def create_app(
     app.router.add_get("/booking-rules", get_booking_rules)
     app.router.add_post("/booking-rules", post_booking_rules)
     app.router.add_get("/announcements", get_announcements)
+    app.router.add_get("/announcements/general", _sub_page(GENERAL))
+    app.router.add_get("/announcements/start", _sub_page(START))
     app.router.add_post("/announcements", post_announcement_settings)
     app.router.add_post("/announcements/settings", post_announcement_settings)
     app.router.add_post("/announcements/rules/add", post_announcement_rule_add)

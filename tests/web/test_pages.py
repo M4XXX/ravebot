@@ -386,6 +386,8 @@ def _all_pages() -> dict[str, str]:
     from bot.web.overview import render_admins, render_data, render_overview, render_sync
     from bot.web.pages import (
         render_announcements,
+        render_announcements_general,
+        render_announcements_start,
         render_booking_rules,
         render_dj_form,
         render_djs,
@@ -419,6 +421,8 @@ def _all_pages() -> dict[str, str]:
         "rule_edit": render_edit_rule(view, options, "t"),
         "event_edit": render_edit_event(_event(), "t"),
         "announcements": render_announcements(_ann_data(), "t"),
+        "ann_general": render_announcements_general(_ann_data(), "t"),
+        "ann_start": render_announcements_start(_ann_data(), "t"),
         "ann_rule_edit": render_edit_announcement_rule(rule, "t"),
         "poster": render_poster(_poster_data(), "t"),
     }
@@ -458,14 +462,16 @@ def test_text_fields_carry_their_checks() -> None:
     assert 'data-check="required"' in pages["dj_add"] and 'data-check="link"' in pages["dj_add"]
     assert 'data-check="int:1-100"' in pages["booking"]
     assert 'data-check="int:0-10080"' in pages["booking"]
-    assert 'data-check="int:0-365"' in pages["announcements"]
-    assert 'data-check="hhmm"' in pages["announcements"]
+    assert 'data-check="int:0-365"' in pages["ann_general"]
+    assert 'data-check="hhmm"' in pages["ann_general"]
     assert 'data-check="digits"' in pages["announcements"]  # channel ID
     assert 'data-check="digits"' in pages["poster"]
     assert 'data-check="int:1-52"' in pages["schedule"]
     assert "data-count" in pages["event_edit"] and 'maxlength="300"' in pages["event_edit"]
-    assert pages["announcements"].count("data-count") == 2
-    assert "data-placeholders=" in pages["announcements"]
+    assert pages["ann_general"].count("data-count") == 1
+    assert pages["ann_start"].count("data-count") == 1
+    assert "data-placeholders=" in pages["ann_general"]
+    assert "data-placeholders=" in pages["ann_start"]
     assert 'data-file="image"' in pages["dj_add"] and 'data-file="asset"' in pages["poster"]
     assert 'data-file="gz"' in pages["backup"]
     assert 'type="password"' in pages["login"] and "data-reveal" in pages["login"]

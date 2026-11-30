@@ -1330,36 +1330,86 @@ def _ann_template_card(
     )
 
 
+def _ann_tile(href: str, title: str, status: str, on: bool) -> str:
+    dot = '<span class="dot"></span>' if on else ""
+    return (
+        f'<a class="tile" href="{href}"><div class="t">{_e(title)} <i>\u2192</i></div>'
+        f'<div class="s">{dot}{_e(status)}</div></a>'
+    )
+
+
 def render_announcements(
     data: AnnouncementPageData,
     csrf: str,
     message: ActionResult | None = None,
     *,
     settings_values: dict[str, str] | None = None,
-    rule_values: dict[str, str] | None = None,
-    drafts: dict[str, str] | None = None,
-    checked: tuple[str, TemplateCheck] | None = None,
 ) -> str:
-    """The Announcements page. ``drafts`` keep typed template text after a check or a
-    refused save; ``checked`` is the check result shown under that type's editor."""
-    drafts = drafts or {}
-    cards = "".join(
-        _ann_template_card(
-            kind,
-            data,
-            csrf,
-            drafts.get(kind),
-            checked[1] if checked is not None and checked[0] == kind else None,
-        )
-        for kind in (GENERAL, START)
+    """The Announcements page: the settings and a tile for each kind of announcement."""
+    stored = data.settings
+    count = len(data.rules)
+    general = (
+        f"On \u00b7 {count} rule{'' if count == 1 else 's'}" if stored.general_enabled else "Off"
     )
+    start = "On" if stored.start_enabled else "Off"
     return _page(
         f"{_sub_head(csrf)}"
         f"{_message(message)}"
         f"{_ann_settings_card(data, csrf, settings_values)}"
-        f"{_ann_rules_card(data, csrf, rule_values)}"
-        f"{cards}"
+        '<div class="tiles">'
+        + _ann_tile(
+            "/announcements/general", _KIND_TITLE[GENERAL], general, stored.general_enabled
+        )
+        + _ann_tile("/announcements/start", _KIND_TITLE[START], start, stored.start_enabled)
+        + "</div>"
     )
+
+
+def _ann_sub_page(
+    kind: str,
+    data: AnnouncementPageData,
+    csrf: str,
+    message: ActionResult | None,
+    drafts: dict[str, str] | None,
+    checked: tuple[str, TemplateCheck] | None,
+    before: str = "",
+) -> str:
+    draft = (drafts or {}).get(kind)
+    check = checked[1] if checked is not None and checked[0] == kind else None
+    return _page(
+        f"{_sub_head(csrf, '/announcements', 'Back to announcements')}"
+        f"{_message(message)}{before}"
+        f"{_ann_template_card(kind, data, csrf, draft, check)}"
+    )
+
+
+def render_announcements_general(
+    data: AnnouncementPageData,
+    csrf: str,
+    message: ActionResult | None = None,
+    *,
+    rule_values: dict[str, str] | None = None,
+    drafts: dict[str, str] | None = None,
+    checked: tuple[str, TemplateCheck] | None = None,
+) -> str:
+    """The general announcement: posting rules and the template editor. ``drafts`` keep typed
+    text after a check or a refused save; ``checked`` is the check result shown under it."""
+    return _ann_sub_page(
+        GENERAL, data, csrf, message, drafts, checked,
+        before=_ann_rules_card(data, csrf, rule_values),
+    )
+
+
+def render_announcements_start(
+    data: AnnouncementPageData,
+    csrf: str,
+    message: ActionResult | None = None,
+    *,
+    drafts: dict[str, str] | None = None,
+    checked: tuple[str, TemplateCheck] | None = None,
+) -> str:
+    """The start announcement: the template editor."""
+    return _ann_sub_page(START, data, csrf, message, drafts, checked)
 
 
 def render_edit_announcement_rule(
@@ -1377,7 +1427,7 @@ def render_edit_announcement_rule(
         + _ann_rule_inputs(shown)
         + '<p class="muted">A change applies to events this rule has not posted for yet.</p>'
         '<div class="actions"><button class="btn" type="submit">Save</button>'
-        '<a class="btn g" href="/announcements">Cancel</a></div></form></section>'
+        '<a class="btn g" href="/announcements/general">Cancel</a></div></form></section>'
     )
 
 
@@ -1390,5 +1440,5 @@ def render_confirm_remove_announcement_rule(rule: AnnouncementRule, csrf: str) -
         f'<div class="actions"><form method="post" '
         f'action="/announcements/rules/{_e(rule.id)}/remove">'
         f'{_csrf_field(csrf)}<button class="btn red" type="submit">Remove</button></form>'
-        '<a class="btn g" href="/announcements">Cancel</a></div></section>'
+        '<a class="btn g" href="/announcements/general">Cancel</a></div></section>'
     )

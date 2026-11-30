@@ -196,6 +196,8 @@ def _textarea(text: str, kind: str) -> str:
 
 ROUTES = [
     ("GET", "/announcements"),
+    ("GET", "/announcements/general"),
+    ("GET", "/announcements/start"),
     ("POST", "/announcements/settings"),
     ("POST", "/announcements/rules/add"),
     ("GET", "/announcements/rules/1/edit"),
@@ -252,10 +254,9 @@ async def test_dashboard_has_link_next_to_booking_rules(store) -> None:
 # --- the page ----------------------------------------------------------------------
 
 
-async def test_page_shows_channel_switches_rules_and_both_editors(store) -> None:
+async def test_page_shows_channel_switches(store) -> None:
     store.config[ann_settings.ANNOUNCE_CHANNEL_KEY] = str(CHANNEL_ID)
     store.config[ann_settings.ANNOUNCE_START_KEY] = "true"
-    await store.add_rule(None, GUILD_ID, 3, datetime.time(18, 0))
     sessions, headers, _ = await _session()
     async with make_client(AnnService(), sessions) as client:
         resp = await client.get("/announcements", headers=headers)
@@ -265,26 +266,41 @@ async def test_page_shows_channel_switches_rules_and_both_editors(store) -> None
     general_box = text.split('name="general"')[1].split(">")[0]
     start_box = text.split('name="start"')[1].split(">")[0]
     assert "checked" not in general_box and "checked" in start_box
-    assert "3 days before at 18:00" in text
-    assert 'href="/announcements/rules/1/edit"' in text
-    assert 'href="/announcements/rules/1/remove"' in text
-    for kind in (GENERAL, START):
+
+
+async def test_sub_pages_show_rules_and_both_editors(store) -> None:
+    await store.add_rule(None, GUILD_ID, 3, datetime.time(18, 0))
+    sessions, headers, _ = await _session()
+    texts_by_kind = {}
+    async with make_client(AnnService(), sessions) as client:
+        for kind in (GENERAL, START):
+            resp = await client.get(f"/announcements/{kind}", headers=headers)
+            assert resp.status == 200
+            texts_by_kind[kind] = await resp.text()
+    general = texts_by_kind[GENERAL]
+    assert "3 days before at 18:00" in general
+    assert 'href="/announcements/rules/1/edit"' in general
+    assert 'href="/announcements/rules/1/remove"' in general
+    for kind, text in texts_by_kind.items():
         assert f'formaction="/announcements/templates/{kind}/check"' in text
         assert f'action="/announcements/templates/{kind}/save"' in text
         assert _textarea(text, kind) == "\n" + DEFAULT_TEMPLATES[kind].replace(
             "&", "&amp;"
         ).replace("<", "&lt;").replace(">", "&gt;")
-    for name in ("{title}", "{date}", "{lineup}", "{now_playing}", "{next_up}", "{status}"):
-        assert name in text
-    assert "Check and preview" in text and "Reset to default" in text
-    assert "empty" in text.lower() and "default" in text
+        for name in ("{title}", "{date}", "{lineup}"):
+            assert name in text
+        assert "Check and preview" in text and "Reset to default" in text
+        assert "empty" in text.lower() and "default" in text
 
 
 async def test_page_contains_no_script_tag_and_keeps_the_security_headers(store) -> None:
     store.events = [_event()]
     sessions, headers, csrf = await _session()
     async with make_client(AnnService(), sessions) as client:
-        pages = [await client.get("/announcements", headers=headers)]
+        pages = [
+            await client.get(path, headers=headers)
+            for path in ("/announcements", "/announcements/general", "/announcements/start")
+        ]
         pages.append(await client.post(
             "/announcements/templates/general/check", headers=headers,
             data=_form(csrf, text="**{title}** {lineup}"),
@@ -414,7 +430,7 @@ async def test_save_valid_template_stores_it_and_empty_resets_to_default(store) 
             data=_form(csrf, text="Live: {now_playing}"),
         )
         assert resp.status == 303
-        assert resp.headers["Location"] == "/announcements?done=start-saved"
+        assert resp.headers["Location"] == "/announcements/start?done=start-saved"
         assert store.config[ann_settings.ANNOUNCE_START_TEMPLATE_KEY] == "Live: {now_playing}"
         page = await (await client.get(resp.headers["Location"], headers=headers)).text()
         assert "The start template is saved." in page
@@ -425,7 +441,7 @@ async def test_save_valid_template_stores_it_and_empty_resets_to_default(store) 
             data=_form(csrf, text=""),
         )
         assert resp.status == 303
-        assert resp.headers["Location"] == "/announcements?done=start-reset"
+        assert resp.headers["Location"] == "/announcements/start?done=start-reset"
         assert ann_settings.ANNOUNCE_START_TEMPLATE_KEY not in store.config
         page = await (await client.get(resp.headers["Location"], headers=headers)).text()
     assert "The start template is back to the default." in page
@@ -480,7 +496,7 @@ async def test_xss_in_template_and_event_is_escaped_everywhere(store) -> None:
     sessions, headers, csrf = await _session()
     bodies = []
     async with make_client(AnnService(), sessions) as client:
-        bodies.append(await (await client.get("/announcements", headers=headers)).text())
+        bodies.append(await (await client.get("/announcements/general", headers=headers)).text())
         bodies.append(await (await client.post(
             "/announcements/templates/general/check", headers=headers,
             data=_form(csrf, text=f"{XSS_SCRIPT}\n{XSS_IMG}\n{{title}}"),
@@ -494,7 +510,7 @@ async def test_xss_in_template_and_event_is_escaped_everywhere(store) -> None:
             data=_form(csrf, text=f"{XSS_SCRIPT}\n{XSS_IMG}"),
         )
         assert resp.status == 303
-        bodies.append(await (await client.get("/announcements", headers=headers)).text())
+        bodies.append(await (await client.get("/announcements/general", headers=headers)).text())
     for body in bodies:
         assert "<script" not in body.lower().replace(SHARED_TAG, "")
         assert "<img" not in body.lower()
@@ -694,7 +710,7 @@ async def test_rule_add(store) -> None:
             data=_form(csrf, days="0", time="9:30"),
         )
         assert resp.status == 303
-        assert resp.headers["Location"] == "/announcements?done=rule-added"
+        assert resp.headers["Location"] == "/announcements/general?done=rule-added"
         page = await (await client.get(resp.headers["Location"], headers=headers)).text()
     rule = store.rules[1]
     assert rule.days_before == 0 and rule.post_time == datetime.time(9, 30)
@@ -740,7 +756,7 @@ async def test_rule_edit(store) -> None:
             data=_form(csrf, days="1", time="12:15"),
         )
     assert resp.status == 303
-    assert resp.headers["Location"] == "/announcements?done=rule-updated"
+    assert resp.headers["Location"] == "/announcements/general?done=rule-updated"
     assert store.rules[1].days_before == 1 and store.rules[1].post_time == datetime.time(12, 15)
 
 
@@ -771,7 +787,7 @@ async def test_rule_remove_confirm_then_remove(store) -> None:
             data=_form(csrf),
         )
     assert resp.status == 303
-    assert resp.headers["Location"] == "/announcements?done=rule-removed"
+    assert resp.headers["Location"] == "/announcements/general?done=rule-removed"
     assert store.rules == {}
 
 
@@ -830,3 +846,125 @@ async def test_settings_save_and_show_the_publish_switch(store) -> None:
             data=_form(csrf, channel=str(CHANNEL_ID)),
         )
     assert store.config["announcement_publish"] == "false"
+
+
+# --- sub pages -----------------------------------------------------------------------
+
+
+async def test_index_shows_settings_and_two_tiles_only(store) -> None:
+    store.config[ann_settings.ANNOUNCE_CHANNEL_KEY] = str(CHANNEL_ID)
+    store.config[ann_settings.ANNOUNCE_START_KEY] = "true"
+    await store.add_rule(None, GUILD_ID, 3, datetime.time(18, 0))
+    await store.add_rule(None, GUILD_ID, 1, datetime.time(18, 0))
+    sessions, headers, _ = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        text = await (await client.get("/announcements", headers=headers)).text()
+    assert 'action="/announcements/settings"' in text
+    assert 'class="tile" href="/announcements/general"' in text
+    assert 'class="tile" href="/announcements/start"' in text
+    assert "General announcement <i>" in text and "Start announcement <i>" in text
+    assert "Off" in text.split('href="/announcements/general"')[1].split("</a>")[0]
+    assert "On" in text.split('href="/announcements/start"')[1].split("</a>")[0]
+    assert "<textarea" not in text and "Add a rule" not in text
+
+
+async def test_general_tile_status_shows_rule_count_when_on(store) -> None:
+    store.config[ann_settings.ANNOUNCE_CHANNEL_KEY] = str(CHANNEL_ID)
+    store.config[ann_settings.ANNOUNCE_GENERAL_KEY] = "true"
+    await store.add_rule(None, GUILD_ID, 3, datetime.time(18, 0))
+    await store.add_rule(None, GUILD_ID, 1, datetime.time(18, 0))
+    sessions, headers, _ = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        text = await (await client.get("/announcements", headers=headers)).text()
+    tile = text.split('href="/announcements/general"')[1].split("</a>")[0]
+    assert "On \u00b7 2 rules" in tile
+
+
+async def test_general_sub_page_has_rules_template_and_back_link(store) -> None:
+    await store.add_rule(None, GUILD_ID, 3, datetime.time(18, 0))
+    sessions, headers, _ = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        resp = await client.get("/announcements/general", headers=headers)
+        text = await resp.text()
+    assert resp.status == 200
+    assert 'class="back" href="/announcements">\u2190 Back to announcements<' in text
+    assert 'action="/logout"' in text
+    assert 'href="/announcements/rules/1/edit"' in text and "Add a rule" in text
+    assert 'action="/announcements/templates/general/save"' in text
+    assert 'action="/announcements/templates/start/save"' not in text
+    assert 'action="/announcements/settings"' not in text
+
+
+async def test_start_sub_page_has_only_the_start_template(store) -> None:
+    sessions, headers, _ = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        resp = await client.get("/announcements/start", headers=headers)
+        text = await resp.text()
+    assert resp.status == 200
+    assert 'class="back" href="/announcements">\u2190 Back to announcements<' in text
+    assert 'action="/announcements/templates/start/save"' in text
+    assert 'action="/announcements/templates/general/save"' not in text
+    assert "Add a rule" not in text
+    assert _textarea(text, START).strip() != ""
+
+
+@pytest.mark.parametrize("path", ["/announcements/general", "/announcements/start"])
+async def test_sub_pages_not_ready_without_a_server(store, path) -> None:
+    bot = MagicMock()
+    bot.guilds = []
+    sessions, headers, _ = await _session()
+    async with make_client(AnnService(bot), sessions) as client:
+        resp = await client.get(path, headers=headers)
+    assert resp.status == 503
+
+
+async def test_results_show_on_the_sub_page_they_belong_to(store) -> None:
+    sessions, headers, csrf = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        added = await client.post(
+            "/announcements/rules/add", headers=headers, allow_redirects=False,
+            data=_form(csrf, days="2", time="10:00"),
+        )
+        assert added.headers["Location"] == "/announcements/general?done=rule-added"
+        page = await (await client.get(added.headers["Location"], headers=headers)).text()
+        assert "The announcement rule was added." in page and "Add a rule" in page
+        saved = await client.post(
+            "/announcements/templates/general/save", headers=headers, allow_redirects=False,
+            data=_form(csrf, text="Hi {title}"),
+        )
+        assert saved.headers["Location"] == "/announcements/general?done=general-saved"
+        saved = await client.post(
+            "/announcements/templates/start/save", headers=headers, allow_redirects=False,
+            data=_form(csrf, text="Go {title}"),
+        )
+        assert saved.headers["Location"] == "/announcements/start?done=start-saved"
+        page = await (await client.get(saved.headers["Location"], headers=headers)).text()
+        assert "template" in page.lower() and "Go {title}" in page
+        check = await client.post(
+            "/announcements/templates/start/check", headers=headers,
+            data=_form(csrf, text="Go {title}"),
+        )
+        body = await check.text()
+        assert 'class="back" href="/announcements"' in body
+        assert "Preview filled with" in body and 'action="/announcements/rules/add"' not in body
+        bad = await client.post(
+            "/announcements/rules/add", headers=headers,
+            data=_form(csrf, days="x", time="10:00"),
+        )
+        body = await bad.text()
+        assert bad.status == 400 and 'action="/announcements/rules/add"' in body
+        assert 'value="x"' in body
+
+
+async def test_rule_cancel_links_and_not_found_use_the_general_page(store) -> None:
+    await store.add_rule(None, GUILD_ID, 3, datetime.time(18, 0))
+    sessions, headers, _ = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        for tail in ("edit", "remove"):
+            page = await (
+                await client.get(f"/announcements/rules/1/{tail}", headers=headers)
+            ).text()
+            assert 'class="btn g" href="/announcements/general">Cancel' in page
+        missing = await client.get("/announcements/rules/9/edit", headers=headers)
+        body = await missing.text()
+    assert missing.status == 404 and 'action="/announcements/rules/add"' in body
