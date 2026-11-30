@@ -616,6 +616,17 @@ class AdminPageService:
             message += " " + " ".join(check.warnings)
         return ActionResult(True, message)
 
+    async def overview(self) -> Any:
+        """The values behind the landing page tiles and permission list."""
+        from bot.web.overview import gather_facts
+
+        try:
+            dj_count: int | None = len(await self.djs.list_djs())
+        except Exception:
+            logger.warning("Could not count the DJs for the landing page", exc_info=True)
+            dj_count = None
+        return await gather_facts(self._ctx, self._bot, dj_count)
+
     def server_info(self) -> ServerInfo | None:
         if not self._bot.guilds:
             return None

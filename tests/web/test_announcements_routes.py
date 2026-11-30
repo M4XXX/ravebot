@@ -243,7 +243,7 @@ async def test_dashboard_has_link_next_to_booking_rules(store) -> None:
     sessions, headers, _ = await _session()
     async with make_client(AnnService(), sessions) as client:
         dash = await (await client.get("/", headers=headers)).text()
-    assert 'href="/announcements"' in dash and ">Announcements</a>" in dash
+    assert 'href="/announcements"' in dash and ">Announcements <i>" in dash
     assert dash.index('href="/booking-rules"') < dash.index('href="/announcements"')
 
 

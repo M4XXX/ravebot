@@ -34,6 +34,7 @@ from bot.web.auth import (
     SessionManager,
     check_password,
 )
+from bot.web.overview import OverviewFacts, build_alerts, build_tiles, render_overview
 from bot.web.pages import (
     issue_choice_ok,
     render_announcements,
@@ -49,7 +50,6 @@ from bot.web.pages import (
     render_confirm_remove_rule,
     render_confirm_resync,
     render_confirm_retry_import,
-    render_dashboard,
     render_djs,
     render_edit_announcement_rule,
     render_edit_dj,
@@ -131,17 +131,11 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": (
-        "default-src 'none'; img-src https://cdn.discordapp.com; style-src 'unsafe-inline'; "
+        "default-src 'none'; script-src 'self'; connect-src 'self'; "
+        "img-src 'self' blob: https://cdn.discordapp.com; style-src 'unsafe-inline'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
 }
-
-# The Poster page runs its editor script (its own file) and shows previews as blob images.
-POSTER_PAGE_PATH = "/poster"
-POSTER_CSP = SECURITY_HEADERS["Content-Security-Policy"].replace(
-    "img-src https://cdn.discordapp.com;",
-    "script-src 'self'; connect-src 'self'; img-src 'self' blob: https://cdn.discordapp.com;",
-)
 
 _PUBLIC = {("GET", "/login"), ("HEAD", "/login"), ("POST", "/login")}
 _SAFE_METHODS = {"GET", "HEAD"}
@@ -203,9 +197,6 @@ async def security_middleware(request: web.Request, handler: Handler) -> web.Str
         logger.exception("Admin page request failed: %s %s", request.method, request.path)
         resp = _html(render_notice("Something went wrong. Try again."), 500)
     resp.headers.update(SECURITY_HEADERS)
-    if request.path == POSTER_PAGE_PATH or request.path.startswith(POSTER_PAGE_PATH + "/"):
-        # Every Poster route may render the page with its editor (refusals, Cancel).
-        resp.headers["Content-Security-Policy"] = POSTER_CSP
     return resp
 
 
@@ -240,6 +231,18 @@ async def _sync_status(service: Any) -> Any:
     except Exception:
         logger.warning("Could not read the sync status for the admin page", exc_info=True)
         return None
+
+
+async def _overview_facts(service: Any) -> OverviewFacts:
+    """The landing page values, or empty ones (test fakes, failed read)."""
+    getter: Any = getattr(service, "overview", None)
+    if not callable(getter):
+        return OverviewFacts()
+    try:
+        return await getter()
+    except Exception:
+        logger.warning("Could not read the landing page values", exc_info=True)
+        return OverviewFacts()
 
 
 def _backup_filename() -> str:
@@ -329,9 +332,14 @@ def create_app(
         problem = _notion_problem(service)
         sync = await _sync_status(service)
         paused = getattr(service, "maintenance", None)
-        page = render_dashboard(
-            service.server_info(), rows, request["session"].csrf, message, problem, sync,
-            notion_paused=bool(paused()) if callable(paused) else False,
+        facts = await _overview_facts(service)
+        page = render_overview(
+            service.server_info(),
+            facts.permissions,
+            build_tiles(len(rows), facts, sync),
+            build_alerts(sync, problem, bool(paused()) if callable(paused) else False),
+            request["session"].csrf,
+            message,
         )
         return _html(page, status)
 

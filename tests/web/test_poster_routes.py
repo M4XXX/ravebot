@@ -29,7 +29,7 @@ from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.posters import PosterService
 from bot.ui import texts
 from bot.web import poster_service as web_poster_service
-from bot.web.app import POSTER_CSP
+from bot.web.app import SECURITY_HEADERS
 from bot.web.auth import SessionManager
 from bot.web.poster_service import (
     CHANNEL_FORMAT,
@@ -539,7 +539,7 @@ async def test_template_writes_refused_during_maintenance(store) -> None:
     assert resp.status == 503 and store.template is None
 
 
-async def test_csp_allows_the_editor_script_on_the_poster_page_only(store) -> None:
+async def test_csp_allows_the_editor_script_on_every_page(store) -> None:
     sessions, headers, _ = _session()
     async with make_client(PosterFake(), sessions) as client:
         poster = (await client.get("/poster", headers=headers)).headers
@@ -551,7 +551,6 @@ async def test_csp_allows_the_editor_script_on_the_poster_page_only(store) -> No
     assert "default-src 'none'" in csp and "form-action 'self'" in csp
     assert home["Content-Security-Policy"] == HEADERS["Content-Security-Policy"]
     assert other["Content-Security-Policy"] == HEADERS["Content-Security-Policy"]
-    assert "script-src" not in home["Content-Security-Policy"]
 
 
 async def test_preview_refused_during_maintenance(store) -> None:
@@ -852,7 +851,7 @@ async def test_asset_add_and_remove_redirect_with_a_fixed_text(store) -> None:
 
 
 async def test_every_poster_page_gets_the_poster_csp(store, monkeypatch) -> None:
-    """Each route that renders the Poster page (with the editor) sends POSTER_CSP."""
+    """Each route that renders the Poster page (with the editor) sends the page policy."""
     edited = _edited_template()
     service = PosterFake()
     sessions, headers, csrf = _session()
@@ -890,7 +889,8 @@ async def test_every_poster_page_gets_the_poster_csp(store, monkeypatch) -> None
                 )
             body = await resp.text()
             assert "poster-editor.js" in body, (path, fields, mode, resp.status)
-            assert resp.headers["Content-Security-Policy"] == POSTER_CSP, (path, fields, mode)
+            csp = SECURITY_HEADERS["Content-Security-Policy"]
+            assert resp.headers["Content-Security-Policy"] == csp, (path, fields, mode)
 
 
 async def test_cancel_on_the_confirmation_keeps_the_edits(store) -> None:

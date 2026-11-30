@@ -25,7 +25,8 @@ HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": (
-        "default-src 'none'; img-src https://cdn.discordapp.com; style-src 'unsafe-inline'; "
+        "default-src 'none'; script-src 'self'; connect-src 'self'; "
+        "img-src 'self' blob: https://cdn.discordapp.com; style-src 'unsafe-inline'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
 }
@@ -328,7 +329,7 @@ async def test_add_calls_service_once_with_raw_field() -> None:
         )
         assert resp.status == 200
         body = await resp.text()
-        assert "Added Nova." in body and "Admins with bot commands (2)" in body
+        assert "Added Nova." in body
         assert service.mutating_calls() == [("add_admin", " 333 ")]
         service.add_result = ActionResult(False, XSS_IMG)
         resp = await client.post("/admins/add", data={"id": "1", "csrf": csrf}, headers=headers)
@@ -360,7 +361,6 @@ async def test_remove_calls_service_once() -> None:
         assert resp.status == 200
         body = await resp.text()
         assert "Removed Luna." in body
-        assert "Admins with bot commands (1)" in body
     assert service.mutating_calls() == [("remove_admin", str(ADDED))]
 
 
@@ -375,8 +375,6 @@ async def test_crafted_remove_of_owner_refused() -> None:
         assert resp.status == 400
         body = await resp.text()
         assert "Owners can only be changed with ADMIN_USER_IDS." in body
-        assert str(OWNER) in body and "Boss" in body
-        assert "Admins with bot commands (2)" in body
 
 
 async def test_confirm_page_for_added_admin() -> None:
@@ -413,7 +411,6 @@ async def test_confirm_page_refuses_owner_and_unknown(query, message) -> None:
         body = await resp.text()
         assert message in body
         assert 'action="/admins/remove"' not in body
-        assert "Admins with bot commands" in body
     assert service.mutating_calls() == []
 
 
@@ -422,7 +419,7 @@ async def test_confirm_and_dashboard_escape_names() -> None:
         sessions = SessionManager(secret=b"k" * 32)
         headers, _ = _auth(sessions)
         async with make_client(FakeService(added_name=name), sessions) as client:
-            for path in (f"/admins/remove?id={ADDED}", "/"):
+            for path in (f"/admins/remove?id={ADDED}",):
                 body = await (await client.get(path, headers=headers)).text()
                 assert name not in body
                 assert html.escape(name, quote=True) in body
@@ -753,14 +750,12 @@ async def test_notion_card_hidden_when_disabled() -> None:
     headers, _ = _auth(sessions)
     async with make_client(SyncFakeService(enabled=False), sessions) as client:
         text = await (await client.get("/", headers=headers)).text()
-        assert "Data and backup" in text and 'href="/backup/export"' in text
-        assert "Notion sync" not in text and "/sync/rebuild" not in text
+        assert 'href="/data"' in text and 'href="/sync"' not in text
+        assert "Notion sync" not in text
     async with make_client(SyncFakeService(enabled=True), sessions) as client:
         text = await (await client.get("/", headers=headers)).text()
-        assert "Data and backup" in text and "Notion sync" in text
-        assert 'href="/sync/rebuild"' in text and 'href="/sync/resync"' in text
-        assert "Keep Postgres" in text and "Keep Notion" in text
-        assert "Resync Postgres to Notion" in text
+        assert 'href="/data"' in text and "Notion sync" in text and 'href="/sync"' in text
+        assert 'class="tile"' in text and 'class="msg err"' in text  # open conflict warning
 
 
 async def test_issue_keep_notion_calls_resolve() -> None:
@@ -845,10 +840,11 @@ async def test_retry_button_only_with_sync_problem() -> None:
     service = SyncFakeService()
     async with make_client(service, sessions) as client:
         text = await (await client.get("/", headers=headers)).text()
-        assert "/sync/retry-import" not in text
+        assert "Two events named" not in text
         service.problem = "Two events named <b>X</b>"
+        service.can_retry = True
         text = await (await client.get("/", headers=headers)).text()
-        assert 'href="/sync/retry-import"' in text
+        assert 'class="msg err" href="/sync"' in text and "Two events named" in text
         assert "<b>X</b>" not in text and "&lt;b&gt;X&lt;/b&gt;" in text
 
 
@@ -862,7 +858,7 @@ async def test_retry_reachable_while_notion_not_connected() -> None:
         assert resp.status == 303
         service.can_retry = True
         text = await (await client.get("/", headers=headers)).text()
-        assert 'href="/sync/retry-import"' in text
+        assert 'class="msg err" href="/sync"' in text
         resp = await client.get("/sync/retry-import", headers=headers, allow_redirects=False)
         assert resp.status == 200
         assert "The Notion databases are missing" in await resp.text()

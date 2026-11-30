@@ -24,7 +24,6 @@ from bot.web.service import (
     ActionResult,
     AdminRow,
     AnnouncementPageData,
-    ServerInfo,
     SyncStatus,
 )
 
@@ -107,6 +106,28 @@ background:#00000040;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace}
 font-size:12.5px}
 .ph dt{font-family:ui-monospace,Menlo,Consolas,monospace;color:#cfc6ff}
 .ph dd{margin:0;opacity:.8}
+a.msg{display:block;color:inherit;text-decoration:none}
+a.msg:hover,a.msg:focus-visible{background:#c2415a40;outline:none}
+.msg .go{float:right;margin-left:12px;opacity:.8}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:12px}
+.tile{display:block;background:#ffffff0d;border:1px solid #ffffff22;border-radius:10px;
+padding:14px 16px;color:inherit;text-decoration:none;
+transition:background .15s,border-color .15s,transform .15s}
+.tile:hover,.tile:focus-visible{background:#9d8cff1f;border-color:#9d8cff99;
+transform:translateY(-1px);outline:none}
+.tile .t{font-size:14px;color:#b9c0ff;text-transform:uppercase;letter-spacing:1px;
+font-weight:600;display:flex;justify-content:space-between}
+.tile .t i{font-style:normal;opacity:.6}
+.tile .s{margin-top:6px;font-size:12.5px;opacity:.75}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#4cd9a0;
+margin-right:6px;vertical-align:middle}
+.dot.off{background:#ffffff55}.dot.warn{background:#ffb86b}
+.perm{display:grid;grid-template-columns:22px 1fr 22px 1fr;gap:4px 8px;margin-top:12px;
+padding-top:10px;border-top:1px solid #ffffff14;font-size:13px}
+.perm span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.perm .y{color:#4cd9a0;font-weight:700}.perm .n{color:#ff8da1;font-weight:700}
+.perm small{opacity:.65}
+@media (max-width:560px){.perm{grid-template-columns:22px 1fr}}
 """
 
 
@@ -181,26 +202,6 @@ def render_login(error: str | None = None) -> str:
         '<input class="in" type="password" name="password" aria-label="Admin password" '
         'autocomplete="current-password" required autofocus>'
         '<button class="btn" type="submit">Launch</button></form></div>'
-    )
-
-
-def _notion_card(problem: str | None, paused: bool = False) -> str:
-    if not problem:
-        return ""
-    effect = (
-        "The one-time import from Notion has not run, so booking and edits are paused. "
-        "If the integration only lost access, share the Notion page with it again and "
-        "retry the import (Notion sync below) or restart the bot."
-        if paused
-        else "Booking and the lineup keep working; changes reach Notion again once the "
-        "databases are back. If the integration only lost access, share the Notion page "
-        "with it again and restart the bot."
-    )
-    return (
-        '<section class="card"><h3>Notion databases not found</h3>'
-        f'<p class="msg err">{_e(problem)}</p>'
-        f"<p>{effect} If the databases were deleted on purpose, create a new set.</p>"
-        '<a class="btn red" href="/notion/recreate">Create new databases</a></section>'
     )
 
 
@@ -325,62 +326,6 @@ def _sync_card(sync: SyncStatus | None) -> str:
         f"{issue_html}"
         '<div class="actions"><a class="btn g" href="/sync/resync">Resync all to Notion</a>'
         '<a class="btn red" href="/sync/rebuild">Rebuild from Notion</a></div></section>'
-    )
-
-
-def render_dashboard(
-    server: ServerInfo | None,
-    rows: list[AdminRow],
-    csrf: str,
-    message: ActionResult | None = None,
-    notion_problem: str | None = None,
-    sync: SyncStatus | None = None,
-    notion_paused: bool = False,
-) -> str:
-    if server is None:
-        server_html = '<p class="muted">The bot is not on a server yet.</p>'
-    else:
-        server_html = (
-            f'<div class="srv">{_image(server.icon_url, "planet")}'
-            f'<div class="who"><b>{_e(server.name)}</b><small>Server ID {_e(server.guild_id)} '
-            "&middot; the server the bot works on</small></div></div>"
-        )
-    admin_rows = "".join(_admin_row(row, i) for i, row in enumerate(rows))
-    if not rows:
-        admin_rows = '<p class="muted">No admins yet.</p>'
-    return _page(
-        f'<div class="top"><div class="brand">{_BRAND}</div>'
-        f'<form method="post" action="/logout">{_csrf_field(csrf)}'
-        '<button class="btn g" type="submit">Log out</button></form></div>'
-        f"{_message(message)}"
-        f"{_notion_card(notion_problem, notion_paused)}"
-        f'<section class="card"><h3>Server</h3>{server_html}</section>'
-        '<section class="card"><h3>Add an admin</h3>'
-        f'<form method="post" action="/admins/add">{_csrf_field(csrf)}'
-        '<input class="in" type="text" name="id" inputmode="numeric" maxlength="25" '
-        'placeholder="Discord user ID" aria-label="Discord user ID" autocomplete="off" required>'
-        '<button class="btn" type="submit">Add</button></form>'
-        '<p class="muted">After adding, the person can use the admin commands right away. '
-        "Name and picture are shown when the person is on the server.</p></section>"
-        f'<section class="card"><h3>Admins with bot commands ({len(rows)})</h3>'
-        f"{admin_rows}</section>"
-        '<section class="card"><h3>DJs</h3>'
-        '<p class="muted">Add, edit or delete DJs, including guests without a Discord account.</p>'
-        '<a class="btn" href="/djs">Manage DJs</a></section>'
-        '<section class="card"><h3>Schedule</h3>'
-        '<p class="muted">Genre and location defaults, rules and the next events.</p>'
-        '<a class="btn" href="/schedule">Schedule</a></section>'
-        '<section class="card"><h3>Booking rules</h3>'
-        '<p class="muted">Slot limit per DJ and event, and the cancellation cutoff.</p>'
-        '<a class="btn" href="/booking-rules">Booking rules</a></section>'
-        '<section class="card"><h3>Announcements</h3>'
-        '<p class="muted">Event announcements: channel, switches, rules and templates.</p>'
-        '<a class="btn" href="/announcements">Announcements</a></section>'
-        '<section class="card"><h3>Poster</h3>'
-        '<p class="muted">Event posters: switches, image channel and layout.</p>'
-        '<a class="btn" href="/poster">Poster</a></section>'
-        f"{_data_card(sync)}"
-        f"{_sync_card(sync)}"
     )
 
 
