@@ -166,3 +166,13 @@ def test_finished_statuses_are_shared():
 
     assert STATUS_CANCELED == "Canceled"
     assert FINISHED_STATUSES == frozenset({"Done", "Canceled"})
+
+
+def test_a_link_with_spaces_is_not_sent_to_notion() -> None:
+    from bot.notion.models import is_http_url, url_prop
+
+    assert is_http_url("https://twitch.tv/luna")
+    assert not is_http_url("https://my stream")
+    assert not is_http_url("my stream")
+    assert url_prop("https://my stream") == {"url": None}
+    assert url_prop("  https://twitch.tv/luna ") == {"url": "https://twitch.tv/luna"}

@@ -11,6 +11,7 @@ from bot.cogs.loop_support import prepare_loop, run_cycle
 from bot.context import BotContext
 from bot.db import announcements as db_ann
 from bot.services import announcement_settings as settings
+from bot.services import poster_settings
 from bot.services.announcement_template import DEFAULT_TEMPLATES, GENERAL, START
 from bot.ui import texts
 from bot.ui.gates import refuse_in_maintenance
@@ -20,6 +21,7 @@ from bot.ui.setup_wizard import missing_permissions
 logger = logging.getLogger(__name__)
 
 STATES = ["on", "off"]
+KINDS = [GENERAL, START]
 MAX_DAYS = 365
 
 
@@ -209,6 +211,23 @@ class AnnouncementsCog(commands.Cog):
         await inter.followup.send(
             texts.announce_publish_changed(on, is_news), ephemeral=True
         )
+
+    @announcements_base.sub_command(
+        name="poster", description="Attach the event poster to an announcement or not"
+    )
+    async def ann_poster(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        kind: str = commands.Param(description="Which announcement", choices=KINDS),
+        state: str = commands.Param(description="On or off", choices=STATES),
+    ) -> None:
+        if not await self._ready(inter):
+            return
+        assert inter.guild_id is not None and self.ctx.db is not None
+        await inter.response.defer(ephemeral=True)
+        on = state == "on"
+        await poster_settings.set_kind(self.ctx.db, inter.guild_id, kind, on)
+        await inter.followup.send(texts.announce_poster_changed(kind, on), ephemeral=True)
 
     @announcements_base.sub_command_group(name="rule", description="When to post")
     async def rule_group(self, inter: disnake.ApplicationCommandInteraction) -> None:

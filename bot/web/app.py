@@ -20,11 +20,13 @@ import datetime
 import logging
 import math
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 from multidict import MultiDictProxy
 
+from bot.services.announcement_template import GENERAL, START
 from bot.services.dj_admin import parse_discord_id
 from bot.ui import texts
 from bot.web.auth import (
@@ -34,9 +36,22 @@ from bot.web.auth import (
     SessionManager,
     check_password,
 )
+from bot.web.overview import (
+    OverviewFacts,
+    build_alerts,
+    build_tiles,
+    render_admins,
+    render_data,
+    render_overview,
+    render_sync,
+)
 from bot.web.pages import (
+    FORMS_SCRIPT,
+    LOGIN_SCRIPT,
     issue_choice_ok,
     render_announcements,
+    render_announcements_general,
+    render_announcements_start,
     render_apply,
     render_backup_import,
     render_booking_rules,
@@ -49,10 +64,9 @@ from bot.web.pages import (
     render_confirm_remove_rule,
     render_confirm_resync,
     render_confirm_retry_import,
-    render_dashboard,
+    render_dj_form,
     render_djs,
     render_edit_announcement_rule,
-    render_edit_dj,
     render_edit_event,
     render_edit_rule,
     render_login,
@@ -82,7 +96,9 @@ MAX_BACKUP = 512 * 1024 * 1024  # a backup file for /backup/import
 BACKUP_PATH = "/backup/import"
 APPLY_PATH = "/schedule/apply"
 MAX_APPLY = 64 * 1024  # 104 changes (52 events x 2 fields) as shown and pick fields
-UPLOAD_PATHS = frozenset({"/djs/add", "/djs/edit", BACKUP_PATH})
+UPLOAD_PATHS = frozenset(
+    {"/djs/add", "/djs/edit", "/djs/preview/poster", "/poster/assets/add", BACKUP_PATH}
+)
 # A template of up to 6000 characters, url-encoded: a BMP character of 3 UTF-8 bytes becomes
 # 9 bytes (%XX%XX%XX), so 6000 characters need at most 54000 bytes of the 64 KiB
 MAX_TEMPLATE = 64 * 1024
@@ -90,7 +106,7 @@ TEMPLATE_PATHS = frozenset(
     f"/announcements/templates/{kind}/{action}"
     for kind in ANN_KINDS
     for action in ("check", "save")
-)
+) | {"/poster/preview", "/poster/template/save", "/poster/template/reset"}
 _DONE_TEXT = {
     "defaults-saved": "The defaults are saved.",
     "rule-added": "The rule was added.",
@@ -131,12 +147,19 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": (
-        "default-src 'none'; img-src https://cdn.discordapp.com; style-src 'unsafe-inline'; "
+        "default-src 'none'; script-src 'self'; connect-src 'self'; "
+        "img-src 'self' blob: https://cdn.discordapp.com; style-src 'unsafe-inline'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
 }
 
-_PUBLIC = {("GET", "/login"), ("HEAD", "/login"), ("POST", "/login")}
+# The login page's password toggle is public (the page has no session yet); it holds no
+# data and only switches the field type. The shared field script stays behind the login.
+_PUBLIC = {
+    ("GET", "/login"), ("HEAD", "/login"), ("POST", "/login"),
+    ("GET", LOGIN_SCRIPT), ("HEAD", LOGIN_SCRIPT),
+}
+_STATIC = Path(__file__).resolve().parent / "static"
 _SAFE_METHODS = {"GET", "HEAD"}
 _ERROR_TEXT = {
     400: "The request could not be read.",
@@ -150,6 +173,16 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 def _html(body: str, status: int = 200) -> web.Response:
     return web.Response(text=body, status=status, content_type="text/html", charset="utf-8")
+
+
+def _script_handler(path: str) -> Handler:
+    """Serve one file of bot/web/static, read once when the app is built."""
+    text = (_STATIC / path.rsplit("/", 1)[-1]).read_text(encoding="utf-8")
+
+    async def get_script(request: web.Request) -> web.Response:
+        return web.Response(text=text, content_type="text/javascript", charset="utf-8")
+
+    return get_script
 
 
 def _redirect(location: str) -> web.Response:
@@ -230,6 +263,19 @@ async def _sync_status(service: Any) -> Any:
     except Exception:
         logger.warning("Could not read the sync status for the admin page", exc_info=True)
         return None
+
+
+async def _overview_facts(service: Any) -> OverviewFacts:
+    """The landing page values, or empty ones (test fakes, failed read)."""
+    getter = getattr(service, "overview", None)
+    if not callable(getter):
+        return OverviewFacts()
+    try:
+        facts: OverviewFacts = await getter()  # pyright: ignore[reportGeneralTypeIssues]
+        return facts
+    except Exception:
+        logger.warning("Could not read the landing page values", exc_info=True)
+        return OverviewFacts()
 
 
 def _backup_filename() -> str:
@@ -319,9 +365,14 @@ def create_app(
         problem = _notion_problem(service)
         sync = await _sync_status(service)
         paused = getattr(service, "maintenance", None)
-        page = render_dashboard(
-            service.server_info(), rows, request["session"].csrf, message, problem, sync,
-            notion_paused=bool(paused()) if callable(paused) else False,
+        facts = await _overview_facts(service)
+        page = render_overview(
+            service.server_info(),
+            facts.permissions,
+            build_tiles(len(rows), facts, sync),
+            build_alerts(sync, problem, bool(paused()) if callable(paused) else False),
+            request["session"].csrf,
+            message,
         )
         return _html(page, status)
 
@@ -371,13 +422,42 @@ def create_app(
     async def get_index(request: web.Request) -> web.Response:
         return await dashboard(request)
 
+    async def admins_page(
+        request: web.Request, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        rows = await service.list_admins()
+        return _html(render_admins(rows, request["session"].csrf, message), status)
+
+    async def get_admins(request: web.Request) -> web.Response:
+        return await admins_page(request)
+
+    async def data_page(
+        request: web.Request, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        sync = await _sync_status(service)
+        return _html(render_data(sync, request["session"].csrf, message), status)
+
+    async def get_data(request: web.Request) -> web.Response:
+        return await data_page(request)
+
+    async def sync_page(
+        request: web.Request, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        sync = await _sync_status(service)
+        unreadable = sync is None and callable(getattr(service, "sync_status", None))
+        page = render_sync(sync, request["session"].csrf, message, unreadable)
+        return _html(page, status)
+
+    async def get_sync(request: web.Request) -> web.Response:
+        return await sync_page(request)
+
     async def get_remove(request: web.Request) -> web.Response:
         raw = request.query.get("id", "")
         row = await service.admin_row(raw)
         if row is None:
-            return await dashboard(request, ActionResult(False, NOT_ADDED_MESSAGE), 400)
+            return await admins_page(request, ActionResult(False, NOT_ADDED_MESSAGE), 400)
         if row.is_owner:
-            return await dashboard(request, ActionResult(False, OWNER_MESSAGE), 400)
+            return await admins_page(request, ActionResult(False, OWNER_MESSAGE), 400)
         return _html(render_confirm_remove(row, request["session"].csrf))
 
     async def post_action(
@@ -385,9 +465,9 @@ def create_app(
     ) -> web.Response:
         raw = _field(await _read_form(request), "id")
         if raw is None:
-            return await dashboard(request, ActionResult(False, FORMAT_MESSAGE), 400)
+            return await admins_page(request, ActionResult(False, FORMAT_MESSAGE), 400)
         result = await action(raw)
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await admins_page(request, result, 200 if result.ok else 400)
 
     async def post_add(request: web.Request) -> web.Response:
         return await post_action(request, service.add_admin)
@@ -401,25 +481,36 @@ def create_app(
         request: web.Request,
         message: ActionResult | None = None,
         status: int = 200,
-        values: dict[str, str] | None = None,
+        query: str = "",
     ) -> web.Response:
         rows = await service.djs.list_djs()
-        return _html(render_djs(rows, request["session"].csrf, message, values), status)
+        return _html(render_djs(rows, request["session"].csrf, message, query), status)
 
     async def get_djs(request: web.Request) -> web.Response:
-        return await djs_page(request)
+        done = ActionResult(True, "Added the DJ.") if request.query.get("done") == "added" else None
+        return await djs_page(request, done, query=request.query.get("q", "")[:80])
+
+    async def dj_add_page(
+        request: web.Request,
+        message: ActionResult | None = None,
+        status: int = 200,
+        values: dict[str, str] | None = None,
+    ) -> web.Response:
+        page = render_dj_form(request["session"].csrf, message=message, values=values)
+        return _html(page, status)
+
+    async def get_dj_add(request: web.Request) -> web.Response:
+        return await dj_add_page(request)
 
     async def post_dj_add(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await djs_page(request, refused, 503)
+            return await dj_add_page(request, refused, 503)
         form = await _read_form(request)
         values = _dj_values(form)
         raw_discord = values["discord_id"].strip()
         discord_id = parse_discord_id(raw_discord) if raw_discord else None
         if raw_discord and discord_id is None:
-            return await djs_page(
-                request, ActionResult(False, FORMAT_MESSAGE), 400, values
-            )
+            return await dj_add_page(request, ActionResult(False, FORMAT_MESSAGE), 400, values)
         result = await service.djs.add_dj(
             admin_name=ADMIN_NAME,
             name=values["name"],
@@ -429,9 +520,12 @@ def create_app(
             discord_id=discord_id,
             logo=_logo_bytes(form),
         )
-        keep = None if result.ok else values
-        return await djs_page(request, ActionResult(result.ok, result.message),
-                              200 if result.ok else 400, keep)
+        if not result.ok:
+            return await dj_add_page(request, ActionResult(False, result.message), 400, values)
+        if result.warnings:
+            # Warnings are free text, so they are shown now instead of in a redirect URL.
+            return await djs_page(request, ActionResult(True, result.message, result.warnings))
+        return _redirect("/djs?done=added")
 
     async def _dj_or_none(raw: str | None) -> dict | None:
         try:
@@ -444,7 +538,7 @@ def create_app(
         row = await _dj_or_none(request.query.get("id"))
         if row is None:
             return await djs_page(request, ActionResult(False, NO_DJ_MESSAGE), 404)
-        return _html(render_edit_dj(row, request["session"].csrf))
+        return _html(render_dj_form(request["session"].csrf, row=row))
 
     async def post_dj_edit(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
@@ -461,11 +555,12 @@ def create_app(
             logo=_logo_bytes(form),
         )
         if not result.ok:
-            page = render_edit_dj(
-                row, request["session"].csrf, ActionResult(False, result.message), values
+            page = render_dj_form(
+                request["session"].csrf, row=row,
+                message=ActionResult(False, result.message), values=values,
             )
             return _html(page, 400)
-        return await djs_page(request, ActionResult(True, result.message))
+        return await djs_page(request, ActionResult(True, result.message, result.warnings))
 
     async def get_dj_delete(request: web.Request) -> web.Response:
         row = await _dj_or_none(request.query.get("id"))
@@ -704,22 +799,42 @@ def create_app(
         request: web.Request,
         message: ActionResult | None = None,
         status: int = 200,
+        *,
+        view: str = "",
         **values: Any,
     ) -> web.Response:
+        """The Announcements page (``view`` "") or its general or start sub page."""
         data = await service.announcements()
         if data is None:
             return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
-        page = render_announcements(data, request["session"].csrf, message, **values)
+        csrf = request["session"].csrf
+        if view == GENERAL:
+            page = render_announcements_general(data, csrf, message, **values)
+        elif view == START:
+            page = render_announcements_start(data, csrf, message, **values)
+        else:
+            page = render_announcements(data, csrf, message, **values)
         return _html(page, status)
 
     async def ann_after(
-        request: web.Request, result: ActionResult, **values: Any
+        request: web.Request, result: ActionResult, view: str = "", **values: Any
     ) -> web.Response:
         """Post/redirect/get with a fixed ?done= text; any other result shows the page."""
         key = _ANN_DONE_KEYS.get(result.message)
         if result.ok and key is not None:
-            return _redirect(f"/announcements?done={key}")
-        return await announcements_page(request, result, 200 if result.ok else 400, **values)
+            return _redirect(f"/announcements{'/' + view if view else ''}?done={key}")
+        return await announcements_page(
+            request, result, 200 if result.ok else 400, view=view, **values
+        )
+
+    def _sub_page(view: str):
+        async def get_sub(request: web.Request) -> web.Response:
+            text = _ANN_DONE.get(request.query.get("done", ""))
+            return await announcements_page(
+                request, ActionResult(True, text) if text else None, view=view
+            )
+
+        return get_sub
 
     async def get_announcements(request: web.Request) -> web.Response:
         text = _ANN_DONE.get(request.query.get("done", ""))
@@ -739,16 +854,18 @@ def create_app(
 
     async def post_announcement_rule_add(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
+            return await announcements_page(request, refused, 503, view=GENERAL)
         values = _sched_values(await _read_form(request), "days", "time")
         result = await service.add_rule(values)
-        return await ann_after(request, result, rule_values=values)
+        return await ann_after(request, result, GENERAL, rule_values=values)
 
     async def _ann_rule_or_none(request: web.Request) -> Any:
         return await service.get_announcement_rule(int(request.match_info["id"]))
 
     async def _no_ann_rule(request: web.Request) -> web.Response:
-        return await announcements_page(request, ActionResult(False, ANN_RULE_NOT_FOUND), 404)
+        return await announcements_page(
+            request, ActionResult(False, ANN_RULE_NOT_FOUND), 404, view=GENERAL
+        )
 
     async def get_announcement_rule_edit(request: web.Request) -> web.Response:
         rule = await _ann_rule_or_none(request)
@@ -758,14 +875,14 @@ def create_app(
 
     async def post_announcement_rule_edit(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
+            return await announcements_page(request, refused, 503, view=GENERAL)
         rule = await _ann_rule_or_none(request)
         if rule is None:
             return await _no_ann_rule(request)
         values = _sched_values(await _read_form(request), "days", "time")
         result = await service.edit_rule(rule.id, values)
         if result.ok:
-            return await ann_after(request, result)
+            return await ann_after(request, result, GENERAL)
         if result.message == ANN_RULE_NOT_FOUND:
             return await _no_ann_rule(request)
         page = render_edit_announcement_rule(rule, request["session"].csrf, result, values)
@@ -779,14 +896,14 @@ def create_app(
 
     async def post_announcement_rule_remove(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
+            return await announcements_page(request, refused, 503, view=GENERAL)
         rule = await _ann_rule_or_none(request)
         if rule is None:
             return await _no_ann_rule(request)
         result = await service.remove_rule(rule.id)
         if not result.ok and result.message == ANN_RULE_NOT_FOUND:
             return await _no_ann_rule(request)
-        return await ann_after(request, result)
+        return await ann_after(request, result, GENERAL)
 
     async def _template_text(request: web.Request) -> str | None:
         text = _field(await _read_form(request), "text")
@@ -796,25 +913,29 @@ def create_app(
         kind = request.match_info["kind"]
         text = await _template_text(request)
         if text is None:
-            return await announcements_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
+            return await announcements_page(
+                request, ActionResult(False, NO_TEMPLATE_TEXT), 400, view=kind
+            )
         check = await service.check_template(kind, text)
         return await announcements_page(
-            request, drafts={kind: text}, checked=(kind, check)
+            request, view=kind, drafts={kind: text}, checked=(kind, check)
         )
 
     async def post_template_save(request: web.Request) -> web.Response:
-        if refused := _maintenance(service):
-            return await announcements_page(request, refused, 503)
         kind = request.match_info["kind"]
+        if refused := _maintenance(service):
+            return await announcements_page(request, refused, 503, view=kind)
         text = await _template_text(request)
         if text is None:
-            return await announcements_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
+            return await announcements_page(
+                request, ActionResult(False, NO_TEMPLATE_TEXT), 400, view=kind
+            )
         result = await service.save_template(kind, text)
         if result.ok:
-            return await ann_after(request, result)
+            return await ann_after(request, result, kind)
         check = await service.check_template(kind, text)
         return await announcements_page(
-            request, result, 400, drafts={kind: text}, checked=(kind, check)
+            request, result, 400, view=kind, drafts={kind: text}, checked=(kind, check)
         )
 
     # --- Notion databases ---
@@ -822,7 +943,7 @@ def create_app(
     async def get_notion_recreate(request: web.Request) -> web.Response:
         problem = _notion_problem(service)
         if not problem:
-            return _redirect("/")
+            return _redirect("/sync")
         pending = getattr(service, "notion_import_pending", None)
         import_pending = bool(await pending()) if callable(pending) else False
         return _html(
@@ -831,7 +952,7 @@ def create_app(
 
     async def post_notion_recreate(request: web.Request) -> web.Response:
         result = await service.recreate_notion()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     # --- data and backup ---
 
@@ -840,7 +961,7 @@ def create_app(
             data = await service.export_backup()
         except Exception:
             logger.exception("The backup export for the admin page failed")
-            return await dashboard(request, ActionResult(False, EXPORT_FAILED), 500)
+            return await data_page(request, ActionResult(False, EXPORT_FAILED), 500)
         return web.Response(
             body=data,
             content_type="application/gzip",
@@ -855,10 +976,10 @@ def create_app(
     async def post_backup_import(request: web.Request) -> web.Response:
         data = await _upload_bytes(await _read_form(request), "backup")
         if data is None:
-            return await dashboard(request, ActionResult(False, NO_BACKUP_FILE), 400)
+            return await data_page(request, ActionResult(False, NO_BACKUP_FILE), 400)
         result = await service.import_backup(data)
         del data
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await data_page(request, result, 200 if result.ok else 400)
 
     # --- Notion sync (hidden without Notion, decision 10) ---
 
@@ -868,61 +989,67 @@ def create_app(
 
     async def get_sync_rebuild(request: web.Request) -> web.Response:
         if not await _sync_enabled():
-            return _redirect("/")
+            return _redirect("/sync")
         return _html(render_confirm_rebuild(request["session"].csrf))
 
     async def post_sync_rebuild(request: web.Request) -> web.Response:
         result = await service.rebuild_from_notion()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_resync(request: web.Request) -> web.Response:
         if not await _sync_enabled():
-            return _redirect("/")
+            return _redirect("/sync")
         return _html(render_confirm_resync(request["session"].csrf))
 
     async def post_sync_resync(request: web.Request) -> web.Response:
         result = await service.resync_all()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_retry(request: web.Request) -> web.Response:
         sync = await _sync_status(service)
         if sync is None or not sync.problem or not (sync.enabled or sync.can_retry):
-            return _redirect("/")
+            return _redirect("/sync")
         return _html(render_confirm_retry_import(sync.problem, request["session"].csrf))
 
     async def post_sync_retry(request: web.Request) -> web.Response:
         result = await service.retry_import()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_issue(request: web.Request) -> web.Response:
         if not await _sync_enabled():
-            return _redirect("/")
+            return _redirect("/sync")
         issue = await service.open_issue(request.match_info["id"])
         if issue is None:
-            return await dashboard(request, ActionResult(False, NO_ISSUE_MESSAGE), 404)
+            return await sync_page(request, ActionResult(False, NO_ISSUE_MESSAGE), 404)
         choice = request.query.get("choice", "")
         if not issue_choice_ok(issue, choice):
-            return await dashboard(request, ActionResult(False, WRONG_CHOICE_MESSAGE), 400)
+            return await sync_page(request, ActionResult(False, WRONG_CHOICE_MESSAGE), 400)
         return _html(render_confirm_issue(issue, choice, request["session"].csrf))
 
     async def post_sync_issue(request: web.Request) -> web.Response:
         choice = _field(await _read_form(request), "choice") or ""
         result = await service.resolve_issue(request.match_info["id"], choice)
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     app = web.Application(
         middlewares=[security_middleware, session_middleware], client_max_size=MAX_BACKUP
     )
     app.router.add_get("/login", get_login)
+    for path in (FORMS_SCRIPT, LOGIN_SCRIPT):
+        app.router.add_get(path, _script_handler(path))
     app.router.add_post("/login", post_login)
     app.router.add_post("/logout", post_logout)
     app.router.add_get("/", get_index)
+    app.router.add_get("/admins", get_admins)
+    app.router.add_get("/data", get_data)
+    app.router.add_get("/sync", get_sync)
     app.router.add_get("/admins/remove", get_remove)
     app.router.add_post("/admins/remove", post_remove)
     app.router.add_post("/admins/add", post_add)
     app.router.add_get("/notion/recreate", get_notion_recreate)
     app.router.add_post("/notion/recreate", post_notion_recreate)
     app.router.add_get("/djs", get_djs)
+    app.router.add_get("/djs/add", get_dj_add)
     app.router.add_post("/djs/add", post_dj_add)
     app.router.add_get("/djs/edit", get_dj_edit)
     app.router.add_post("/djs/edit", post_dj_edit)
@@ -931,6 +1058,8 @@ def create_app(
     app.router.add_get("/booking-rules", get_booking_rules)
     app.router.add_post("/booking-rules", post_booking_rules)
     app.router.add_get("/announcements", get_announcements)
+    app.router.add_get("/announcements/general", _sub_page(GENERAL))
+    app.router.add_get("/announcements/start", _sub_page(START))
     app.router.add_post("/announcements", post_announcement_settings)
     app.router.add_post("/announcements/settings", post_announcement_settings)
     app.router.add_post("/announcements/rules/add", post_announcement_rule_add)
@@ -942,6 +1071,12 @@ def create_app(
     ann_template = "/announcements/templates/{kind:" + "|".join(ANN_KINDS) + "}"
     app.router.add_post(f"{ann_template}/check", post_template_check)
     app.router.add_post(f"{ann_template}/save", post_template_save)
+    from bot.web import poster_routes  # after this module: the routes use its helpers
+
+    poster_routes.register(app, service)
+    from bot.web import dj_add
+
+    dj_add.register(app, service)
     app.router.add_get("/schedule", get_schedule)
     app.router.add_post("/schedule/defaults", post_schedule_defaults)
     app.router.add_post("/schedule/rules/add", post_rule_add)

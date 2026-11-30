@@ -74,6 +74,7 @@ def _commands(cog):
         "general": lambda i: cog.ann_general.callback(cog, i, "on"),
         "start": lambda i: cog.ann_start.callback(cog, i, "on"),
         "publish": lambda i: cog.ann_publish.callback(cog, i, "on"),
+        "poster": lambda i: cog.ann_poster.callback(cog, i, "general", "on"),
         "rule_add": lambda i: cog.rule_add.callback(cog, i, 3, "18:00"),
         "rule_edit": lambda i: cog.rule_edit.callback(cog, i, 1, 2, None),
         "rule_remove": lambda i: cog.rule_remove.callback(cog, i, 1),
@@ -88,7 +89,9 @@ async def test_non_admin_refused_for_every_sub_command() -> None:
     names = {c.qualified_name for c in cog.get_slash_commands()}
     assert names == {"announcements"}
     group = cog.get_slash_commands()[0]
-    assert set(group.children) == {"show", "channel", "general", "start", "publish", "rule"}
+    assert set(group.children) == {
+        "show", "channel", "general", "start", "publish", "poster", "rule"
+    }
     assert set(group.children["rule"].children) == {"add", "edit", "remove"}
 
 
@@ -340,3 +343,34 @@ async def test_show_lists_the_publish_switch() -> None:
     ):
         await cog.ann_show.callback(cog, inter)
     assert "Publish to following servers: on" in _text(inter)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [GENERAL, START])
+@pytest.mark.parametrize("state,on", [("on", True), ("off", False)])
+async def test_poster_switch_per_announcement(kind: str, state: str, on: bool) -> None:
+    from bot.ui import texts
+
+    ctx = _ctx()
+    cog, inter = _cog(ctx), _inter()
+    with patch(
+        "bot.cogs.announcements_cog.poster_settings.set_kind", new=AsyncMock()
+    ) as set_kind:
+        await cog.ann_poster.callback(cog, inter, kind, state)
+    set_kind.assert_awaited_once_with(ctx.db, 111, kind, on)
+    assert _text(inter) == texts.announce_poster_changed(kind, on)
+
+
+@pytest.mark.asyncio
+async def test_poster_switch_refused_in_maintenance() -> None:
+    from bot.ui import texts
+
+    ctx = _ctx()
+    ctx.maintenance = "busy"
+    cog, inter = _cog(ctx), _inter()
+    with patch(
+        "bot.cogs.announcements_cog.poster_settings.set_kind", new=AsyncMock()
+    ) as set_kind:
+        await cog.ann_poster.callback(cog, inter, GENERAL, "on")
+    set_kind.assert_not_awaited()
+    assert _text(inter) == texts.MAINTENANCE

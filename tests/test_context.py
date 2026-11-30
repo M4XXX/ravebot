@@ -178,3 +178,27 @@ class TestMenuAfterFlow:
         lock = ctx.get_user_lock(42)
         await lock.acquire()
         lock.release()
+
+
+def test_poster_intent_is_off_by_default() -> None:
+    from unittest.mock import MagicMock
+
+    from bot.context import BotContext
+
+    assert BotContext(config=MagicMock()).poster_intent is False
+
+
+def test_every_maintenance_start_is_counted() -> None:
+    from unittest.mock import MagicMock
+
+    from bot.context import BotContext
+
+    ctx = BotContext(config=MagicMock())
+    assert ctx.maintenance is None and ctx.maintenance_starts == 0
+    ctx.maintenance = "import"
+    assert ctx.maintenance == "import" and ctx.maintenance_starts == 1
+    ctx.maintenance = None
+    assert ctx.maintenance is None and ctx.maintenance_starts == 1
+    ctx.maintenance = "restore"
+    ctx.maintenance = "restore again"  # set while paused: counted as well
+    assert ctx.maintenance_starts == 3

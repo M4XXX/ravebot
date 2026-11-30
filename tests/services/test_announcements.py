@@ -2,16 +2,20 @@
 import asyncio
 import dataclasses
 import datetime
+import io
 import itertools
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import disnake
 import pytest
 
 from bot.db.announcements import AnnouncementPost, AnnouncementRule
+from bot.poster.rules import PosterState, is_approved
 from bot.services.announcement_settings import AnnouncementSettings
 from bot.services.announcement_template import DEFAULT_TEMPLATES, GENERAL, MAX_LENGTH
-from bot.services.announcements import AnnouncementService
+from bot.services.announcements import AnnouncementService, digest
+from bot.services.poster_settings import PosterSettings
 from bot.timezone import get_timezone
 from bot.ui import texts
 from tests.fake_events import fake_events
@@ -46,6 +50,8 @@ class FakeMessage:
         self.kwargs = kwargs
         self.content = kwargs.get("content")
         self.published = False
+        file = kwargs.get("file")
+        self.picture = None if file is None else file.filename
 
     async def publish(self) -> None:
         if self.channel.publish_gate is not None:
@@ -64,7 +70,16 @@ class FakeMessage:
             raise _not_found()
         if self.channel.edit_error is not None:
             raise self.channel.edit_error
-        self.content = kwargs.get("content")
+        if "file" in kwargs and self.channel.file_error is not None:
+            self.channel.failed_file_calls += 1
+            raise self.channel.file_error
+        if "content" in kwargs:  # like Discord: an edit without content keeps the text
+            self.content = kwargs["content"]
+        if "attachments" in kwargs:
+            assert kwargs["attachments"] == []
+            self.picture = None
+        if "file" in kwargs:
+            self.picture = kwargs["file"].filename
         self.channel.edit_calls.append((self.id, kwargs))
 
 
@@ -90,6 +105,8 @@ class FakeChannel:
         self.type = disnake.ChannelType.news
         self.publish_error: Exception | None = None
         self.publish_gate: asyncio.Event | None = None
+        self.file_error: Exception | None = None  # raised only by calls with a file
+        self.failed_file_calls = 0
 
     async def send(self, **kwargs) -> FakeMessage:
         await asyncio.sleep(0)
@@ -97,6 +114,9 @@ class FakeChannel:
             await self.gate.wait()
         if self.send_error is not None:
             raise self.send_error
+        if "file" in kwargs and self.file_error is not None:
+            self.failed_file_calls += 1
+            raise self.file_error
         msg = FakeMessage(self, kwargs)
         self.messages[msg.id] = msg
         self.sent.append(msg)
@@ -115,6 +135,7 @@ class FakeStore:
         self._next = itertools.count(1)
         self.claims = 0
         self.mark_error: Exception | None = None
+        self.poster_calls: list[tuple[int, int | None]] = []
 
     def add_rule(self, days: int = 3, at: datetime.time = datetime.time(18, 0),
                  created: datetime.datetime = CREATED) -> AnnouncementRule:
@@ -130,14 +151,15 @@ class FakeStore:
             assert guild_id == GUILD
             return list(self.rules)
 
-        async def claim_post(db, event_id, kind, rule_id, channel_id):
+        async def claim_post(db, event_id, kind, rule_id, channel_id, with_poster=False):
             await asyncio.sleep(0)
             self.claims += 1
             for p in self.posts.values():
                 if (p.event_id, p.kind, p.rule_id) == (event_id, kind, rule_id):
                     return None
             post = AnnouncementPost(
-                next(self._next), event_id, kind, rule_id, channel_id, None, "claimed", ""
+                next(self._next), event_id, kind, rule_id, channel_id, None, "claimed", "",
+                with_poster=with_poster,
             )
             self.posts[post.id] = post
             return post
@@ -162,21 +184,78 @@ class FakeStore:
         async def set_state(db, post_id, state):
             self._update(post_id, state=state)
 
+        async def set_poster(db, post_id, poster_id):
+            self.poster_calls.append((post_id, poster_id))
+            self._update(post_id, poster_id=poster_id)
+
         async def release_claim(db, post_id):
             if post_id in self.posts and self.posts[post_id].state == "claimed":
                 del self.posts[post_id]
 
         base = "bot.services.announcements.ann_db"
         for fn in (list_rules, claim_post, get_post, list_posts, mark_posted, set_digest,
-                   set_state, release_claim):
+                   set_state, set_poster, release_claim):
             monkeypatch.setattr(f"{base}.{fn.__name__}", fn)
 
     def by_state(self, state: str) -> list[AnnouncementPost]:
         return [p for p in self.posts.values() if p.state == state]
 
 
+class FakePosters:
+    """PosterService stand-in: versions with votes, freshness and review state."""
+
+    def __init__(self) -> None:
+        self.versions: dict[int, dict] = {}
+        self.admins = {1, 2}
+        self.calls = 0
+        self.error: Exception | None = None
+        self.file_error: Exception | None = None
+        self.no_file = False  # file_for finds no image (purged)
+        self._next = itertools.count(1)
+
+    def add(self, event_id: str = "ev-1", votes: dict | None = None, fresh: bool = True,
+            background: int = 70) -> int:
+        poster_id = next(self._next)
+        for v in self.versions.values():
+            if v["event"] == event_id:
+                v["fresh"] = False  # a new version means the event changed
+        self.versions[poster_id] = {"event": event_id, "votes": dict(votes or {}),
+                                    "fresh": fresh, "closed": False, "background": background}
+        return poster_id
+
+    def vote(self, poster_id: int, admin_id: int, vote: str | None) -> None:
+        votes = self.versions[poster_id]["votes"]
+        if vote is None:
+            votes.pop(admin_id, None)
+        else:
+            votes[admin_id] = vote
+
+    async def state_for(self, event, poster_id=None):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        mine = [pid for pid, v in self.versions.items() if v["event"] == event.page_id]
+        if poster_id is None:
+            if not mine:
+                return None
+            poster_id = max(mine)
+        v = self.versions.get(poster_id)
+        if v is None or v["event"] != event.page_id:
+            return None
+        approved = is_approved(v["votes"], self.admins.__contains__)
+        return PosterState(poster_id, approved, v["fresh"], v["closed"])
+
+    async def file_for(self, poster_id: int):
+        if self.file_error is not None:
+            raise self.file_error
+        if self.no_file:
+            return None
+        return disnake.File(io.BytesIO(b"jpeg"), filename=f"poster-{poster_id}.jpg")
+
+
 class Env:
     def __init__(self, monkeypatch) -> None:
+        self._monkeypatch = monkeypatch
         self.store = FakeStore()
         self.store.patch(monkeypatch)
         self.active = True
@@ -226,6 +305,38 @@ class Env:
 
     def configure(self, **changes) -> None:
         self.settings = dataclasses.replace(self.settings, **changes)
+
+    def use_posters(self, **switches) -> FakePosters:
+        """Give the service a poster service; switches change PosterSettings."""
+        self.posters = FakePosters()
+        self.poster_settings = PosterSettings(
+            enabled=True, channel_id=700, general=True, start=True, intent=True
+        )
+        self.set_posters(**switches)
+        self.used: list[int] = []
+
+        async def load(db, guild_id, intent):
+            assert guild_id == GUILD
+            return self.poster_settings
+
+        async def get_poster(db, poster_id):
+            return MagicMock(id=poster_id,
+                             background_id=self.posters.versions[poster_id]["background"])
+
+        async def mark_background_used(db, attachment_id):
+            self.used.append(attachment_id)
+
+        mp = self._monkeypatch
+        mp.setattr("bot.services.announcements.poster_settings.load", load)
+        mp.setattr("bot.services.announcements.db_posters.get_poster", get_poster)
+        mp.setattr(
+            "bot.services.announcements.db_posters.mark_background_used", mark_background_used
+        )
+        self.service = AnnouncementService(self.bot, MagicMock(), self.log, posters=self.posters)
+        return self.posters
+
+    def set_posters(self, **switches) -> None:
+        self.poster_settings = dataclasses.replace(self.poster_settings, **switches)
 
 
 @pytest.fixture
@@ -756,3 +867,665 @@ async def test_publish_gives_up_after_the_timeout_and_reports(env: Env, monkeypa
     await _publish_done(env)
     assert not env.channel.sent[0].published
     env.log.log_attention.assert_awaited_once()
+
+
+# --- posters ----------------------------------------------------------------
+
+LATER = DUE + datetime.timedelta(minutes=1)
+LATER2 = DUE + datetime.timedelta(minutes=2)
+LATER3 = DUE + datetime.timedelta(minutes=3)
+
+
+def _post(env: Env, rule_id: int | None = None) -> AnnouncementPost:
+    posts = [p for p in env.store.posts.values() if rule_id in (None, p.rule_id)]
+    assert len(posts) == 1
+    return posts[0]
+
+
+def _pictures(env: Env) -> list[str | None]:
+    return [m.picture for m in env.channel.sent]
+
+
+@pytest.mark.asyncio
+async def test_approved_poster_is_attached_and_stored_before_the_send(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"}, background=71)
+    env.store.add_rule(3)
+    env.events(_event())
+    seen: list[list[int | None]] = []
+    send = env.channel.send
+
+    async def recording_send(**kwargs):
+        seen.append([p.poster_id for p in env.store.posts.values()])
+        return await send(**kwargs)
+
+    env.channel.send = recording_send
+    await env.service.tick(DUE)
+    assert seen == [[pid]]  # the version is on the claimed post before it goes out
+    assert _pictures(env) == [f"poster-{pid}.jpg"]
+    post = _post(env)
+    assert (post.state, post.poster_id, post.with_poster) == ("posted", pid, True)
+    assert post.digest == digest(env.channel.sent[0].content) + f"|poster:{pid}"
+    assert env.used == [71]
+    await env.service.tick(LATER)
+    assert env.channel.edit_calls == []
+
+
+@pytest.mark.asyncio
+async def test_pending_poster_posts_the_text_alone_with_the_plain_digest(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert post.poster_id is None
+    assert post.digest == digest(env.channel.sent[0].content)
+    assert env.store.poster_calls == []
+    assert env.used == []
+
+
+@pytest.mark.asyncio
+async def test_poster_approved_later_is_added(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    posters.vote(pid, 1, "accept")
+    await env.service.tick(LATER)
+    (msg_id, kwargs), = env.channel.edit_calls
+    assert kwargs["attachments"] == []
+    assert kwargs["file"].filename == f"poster-{pid}.jpg"
+    assert _pictures(env) == [f"poster-{pid}.jpg"]
+    assert _post(env).poster_id == pid
+    assert env.used == [70]
+    await env.service.tick(LATER2)
+    assert len(env.channel.edit_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_new_version_pending_keeps_the_old_picture_new_posts_get_none_then_replaced(
+    env: Env,
+) -> None:
+    posters = env.use_posters()
+    old = posters.add(votes={1: "accept"})
+    r1 = env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    new = posters.add()  # event changed: pending version
+    r2 = env.store.add_rule(2)
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))
+    assert env.channel.edit_calls == []
+    assert _pictures(env) == [f"poster-{old}.jpg", None]
+    assert _post(env, r1.id).poster_id == old
+    assert _post(env, r2.id).poster_id is None
+    posters.vote(new, 2, "accept")
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 6, tzinfo=ZONE))
+    assert _pictures(env) == [f"poster-{new}.jpg", f"poster-{new}.jpg"]
+    assert _post(env, r1.id).poster_id == new
+    assert _post(env, r2.id).poster_id == new
+    assert all(k["attachments"] == [] and "file" in k for _, k in env.channel.edit_calls)
+
+
+@pytest.mark.asyncio
+async def test_block_removes_and_approval_again_attaches(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    posters.vote(pid, 2, "block")
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs["attachments"] == [] and "file" not in kwargs
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert post.poster_id is None
+    assert post.digest == digest(env.channel.sent[0].content)
+    posters.vote(pid, 2, None)  # block withdrawn
+    await env.service.tick(LATER2)
+    assert _pictures(env) == [f"poster-{pid}.jpg"]
+    assert _post(env).poster_id == pid
+
+
+@pytest.mark.asyncio
+async def test_removing_the_blocking_admin_attaches_again(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept", 2: "block"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    assert _pictures(env) == [None]
+    posters.admins = {1}
+    await env.service.tick(LATER)
+    assert _pictures(env) == [f"poster-{pid}.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_removes_the_picture(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    env.events(_event(status="Canceled"))
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs["content"] == texts.ANNOUNCE_CANCELED
+    assert kwargs["attachments"] == [] and "file" not in kwargs
+    post = _post(env)
+    assert (post.state, post.poster_id) == ("canceled", None)
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_a_picture_sends_no_attachments(env: Env) -> None:
+    env.use_posters()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    env.events(_event(status="Canceled"))
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert "attachments" not in kwargs and "file" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_kind_switch_off_never_attaches(env: Env) -> None:
+    posters = env.use_posters(general=False)
+    pid = posters.add()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    posters.vote(pid, 1, "accept")
+    await env.service.tick(LATER)
+    assert _pictures(env) == [None]
+    assert _post(env).with_poster is False
+    assert env.channel.edit_calls == []
+    # the start switch is separate
+    env.configure(start_enabled=True, start_template=DEFAULT_TEMPLATES["start"])
+    await env.service.tick(START)
+    assert _pictures(env) == [None, f"poster-{pid}.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_switch_change_does_not_affect_earlier_posts(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add()
+    r1 = env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)  # claimed with the switch on
+    env.set_posters(general=False)
+    r2 = env.store.add_rule(2)
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))  # switch off
+    posters.vote(pid, 1, "accept")
+    env.set_posters(general=True)  # on again: the post made while off stays without
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 6, tzinfo=ZONE))
+    assert _post(env, r1.id).poster_id == pid
+    assert _post(env, r2.id).poster_id is None
+    env.set_posters(general=False)  # off: the earlier post keeps following its poster
+    posters.vote(pid, 2, "block")
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 7, tzinfo=ZONE))
+    assert _post(env, r1.id).poster_id is None
+    assert _pictures(env) == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_feature_disabled_keeps_pictures_and_new_posts_get_none(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    r1 = env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    env.set_posters(enabled=False)
+    r2 = env.store.add_rule(2)
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))
+    assert _pictures(env) == [f"poster-{pid}.jpg", None]
+    assert _post(env, r1.id).poster_id == pid
+    assert _post(env, r2.id).poster_id is None
+    assert env.channel.edit_calls == []
+    # a text change while off keeps the picture
+    env.events(_event(names=("Alpha",)))
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 6, tzinfo=ZONE))
+    assert all("attachments" not in k and "file" not in k for _, k in env.channel.edit_calls)
+    assert _pictures(env)[0] == f"poster-{pid}.jpg"
+
+
+@pytest.mark.asyncio
+async def test_text_only_edit_keeps_the_attachment(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    posters.versions[pid]["fresh"] = False  # lineup changed, no new version yet
+    env.events(_event(names=("Alpha",)))
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert "attachments" not in kwargs and "file" not in kwargs
+    assert "Alpha" in kwargs["content"]
+    post = _post(env)
+    assert post.poster_id == pid
+    assert post.digest == digest(kwargs["content"]) + f"|poster:{pid}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("which", ["state", "file"])
+async def test_poster_errors_never_stop_an_announcement(
+    env: Env, which: str, caplog
+) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    if which == "state":
+        posters.error = RuntimeError("db down")
+    else:
+        posters.file_error = RuntimeError("db down")
+    env.store.add_rule(3)
+    env.store.add_rule(2)
+    env.events(_event())
+    with caplog.at_level(logging.WARNING, logger="bot.services.announcements"):
+        await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))
+        env.events(_event(names=("Alpha",)))
+        await env.service.tick(datetime.datetime(2026, 12, 3, 18, 6, tzinfo=ZONE))
+    assert _pictures(env) == [None, None]
+    assert len(env.store.by_state("posted")) == 2
+    assert all(p.poster_id is None for p in env.store.posts.values())
+    assert len(env.channel.edit_calls) == 2  # text edits still go out
+    assert all("file" not in k for _, k in env.channel.edit_calls)
+    problems = [r for r in caplog.records if "poster" in r.getMessage().lower()]
+    assert len(problems) == 1
+    posters.error = posters.file_error = None
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 7, tzinfo=ZONE))
+    assert _pictures(env) == [f"poster-{pid}.jpg", f"poster-{pid}.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_failed_send_with_a_poster_leaves_no_claim(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    env.channel.send_error = RuntimeError("boom")
+    await env.service.tick(DUE)
+    assert env.store.posts == {}
+    assert env.used == []
+
+
+@pytest.mark.asyncio
+async def test_closed_review_is_never_attached(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    posters.versions[pid]["closed"] = True
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    assert _pictures(env) == [None]
+    assert _post(env).poster_id is None
+
+
+@pytest.mark.asyncio
+async def test_state_is_asked_once_per_event_and_version_per_tick(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.store.add_rule(2)
+    env.events(_event())
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))
+    assert [p.poster_id for p in env.store.posts.values()] == [pid, pid]
+    calls = posters.calls
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 6, tzinfo=ZONE))
+    assert posters.calls - calls == 2  # the latest and the shown version, once each
+
+
+@pytest.mark.asyncio
+async def test_publish_still_runs_with_a_poster(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.configure(publish=True)
+    await _post_due(env)
+    await _publish_done(env)
+    assert [m.published for m in env.channel.sent] == [True]
+    assert _pictures(env)[0] is not None
+
+
+@pytest.mark.asyncio
+async def test_without_a_poster_service_claims_without_poster(env: Env) -> None:
+    await _post_due(env)
+    post = _post(env)
+    assert (post.with_poster, post.poster_id) == (False, None)
+    assert post.digest == digest(env.channel.sent[0].content)
+
+
+def _too_large() -> disnake.HTTPException:
+    return disnake.HTTPException(MagicMock(status=413, reason="too large"), "Request entity")
+
+
+def _poster_logs(caplog) -> list:
+    return [r for r in caplog.records if "poster" in r.getMessage().lower()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_forbidden, _too_large])
+async def test_send_whose_file_fails_goes_out_as_text(env: Env, error, caplog) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.channel.file_error = error()
+    env.store.add_rule(3)
+    env.events(_event())
+    with caplog.at_level(logging.WARNING, logger="bot.services.announcements"):
+        await env.service.tick(DUE)
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert (post.state, post.poster_id) == ("posted", None)
+    assert post.digest == digest(env.channel.sent[0].content)
+    assert env.used == []
+    assert len(_poster_logs(caplog)) == 1
+    env.log.log_attention.assert_not_awaited()  # not a channel problem
+    # not tried again on every tick
+    await env.service.tick(LATER)
+    assert env.channel.failed_file_calls == 1
+    assert env.channel.edit_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_forbidden, _too_large])
+async def test_edit_whose_file_fails_edits_the_text_keeping_the_picture(
+    env: Env, error, caplog
+) -> None:
+    posters = env.use_posters()
+    old = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    new = posters.add(votes={1: "accept"})
+    env.channel.file_error = error()
+    env.events(_event(names=("Alpha",)))
+    with caplog.at_level(logging.WARNING, logger="bot.services.announcements"):
+        await env.service.tick(LATER)
+        await env.service.tick(LATER2)
+    (_, kwargs), = env.channel.edit_calls
+    assert "Alpha" in kwargs["content"]
+    assert "file" not in kwargs and "attachments" not in kwargs
+    assert _pictures(env) == [f"poster-{old}.jpg"]
+    post = _post(env)
+    assert post.poster_id == old
+    assert post.digest == digest(kwargs["content"]) + f"|poster:{old}"
+    assert env.channel.failed_file_calls == 1  # not retried every tick
+    assert len(_poster_logs(caplog)) == 1
+    env.log.log_attention.assert_not_awaited()
+    # retried later: the permission is back
+    env.channel.file_error = None
+    await env.service.tick(DUE + datetime.timedelta(hours=2))
+    assert _pictures(env) == [f"poster-{new}.jpg"]
+    assert _post(env).poster_id == new
+
+
+@pytest.mark.asyncio
+async def test_real_channel_problem_with_a_poster_is_still_reported(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.channel.send_error = _forbidden()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    assert env.store.posts == {}
+    env.log.log_attention.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_poster_settings_post_on_time_without_a_picture(
+    env: Env, monkeypatch
+) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    r1 = env.store.add_rule(3)
+    env.events(_event())
+
+    async def broken(db, guild_id, intent):
+        raise ConnectionError("db down")
+
+    good = "bot.services.announcements.poster_settings.load"
+    import bot.services.announcements as module
+    loader = module.poster_settings.load
+    monkeypatch.setattr(good, broken)
+    await env.service.tick(DUE)
+    post = _post(env)
+    assert (post.state, post.with_poster, post.poster_id) == ("posted", False, None)
+    assert _pictures(env) == [None]
+    monkeypatch.setattr(good, loader)
+    r2 = env.store.add_rule(2)
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))
+    assert _post(env, r1.id).poster_id is None  # claimed without the poster
+    later = _post(env, r2.id)
+    assert later.with_poster is True and later.poster_id is not None
+
+
+def _server_error() -> disnake.HTTPException:
+    return disnake.HTTPException(MagicMock(status=500, reason="oops"), "Internal")
+
+
+async def _shown_then_newer(env: Env) -> tuple[FakePosters, int, int]:
+    """A post showing version A, then a newer approved version B."""
+    posters = env.use_posters()
+    old = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    new = posters.add(votes={1: "accept"})
+    return posters, old, new
+
+
+def _assert_removed(env: Env) -> None:
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert post.poster_id is None
+    assert post.digest == digest(env.channel.sent[0].content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_forbidden, _too_large])
+async def test_refused_newer_version_removes_a_blocked_shown_picture(env: Env, error) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    posters.vote(old, 2, "block")
+    env.channel.file_error = error()
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs["attachments"] == [] and "file" not in kwargs
+    _assert_removed(env)
+
+
+@pytest.mark.asyncio
+async def test_remembered_refusal_removes_a_picture_blocked_later(env: Env) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    env.channel.file_error = _too_large()
+    await env.service.tick(LATER)  # refused: the approved old picture stays
+    assert _pictures(env) == [f"poster-{old}.jpg"]
+    posters.vote(old, 2, "block")
+    await env.service.tick(LATER2)  # the refusal is remembered, the old one is blocked
+    assert env.channel.failed_file_calls == 1
+    assert env.channel.edit_calls[-1][1]["attachments"] == []
+    _assert_removed(env)
+
+
+@pytest.mark.asyncio
+async def test_missing_image_of_newer_version_removes_a_blocked_shown_picture(env: Env) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    posters.vote(old, 2, "block")
+    posters.no_file = True
+    await env.service.tick(LATER)
+    _assert_removed(env)
+
+
+@pytest.mark.asyncio
+async def test_server_error_on_a_send_with_file_is_no_text_fallback(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.channel.file_error = _server_error()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    assert env.channel.sent == []  # may have gone out: no second copy
+    assert env.store.posts == {}
+    env.channel.file_error = None
+    await env.service.tick(LATER)  # retried with the picture
+    assert _pictures(env) == ["poster-1.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_server_error_on_an_edit_with_file_is_no_text_fallback(env: Env) -> None:
+    _posters, old, new = await _shown_then_newer(env)
+    env.channel.file_error = _server_error()
+    await env.service.tick(LATER)
+    assert env.channel.edit_calls == []
+    assert _post(env).poster_id == old
+    env.channel.file_error = None
+    await env.service.tick(LATER2)  # no refusal remembered: tried again at once
+    assert _post(env).poster_id == new
+
+
+@pytest.mark.asyncio
+async def test_refusal_memory_is_cleared_after_success_and_when_the_post_ends(env: Env) -> None:
+    _posters, old, new = await _shown_then_newer(env)
+    env.channel.file_error = _too_large()
+    await env.service.tick(LATER)
+    assert env.service._attach_failed
+    env.channel.file_error = None
+    await env.service.tick(DUE + datetime.timedelta(hours=2))
+    assert _post(env).poster_id == new
+    assert env.service._attach_failed == {}
+    newest = _posters.add(votes={1: "accept"})
+    env.channel.file_error = _too_large()
+    await env.service.tick(DUE + datetime.timedelta(hours=3))
+    assert (_post(env).id, newest) in env.service._attach_failed
+    env.events(_event(status="Canceled"))
+    await env.service.tick(DUE + datetime.timedelta(hours=4))
+    await env.service.tick(DUE + datetime.timedelta(hours=5))
+    assert env.service._attach_failed == {}
+    assert old != new
+
+
+# --- final review fixes -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_block_while_posters_are_off_removes_the_shown_picture(env: Env) -> None:
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    env.set_posters(enabled=False)
+    posters.vote(pid, 2, "block")
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs["attachments"] == [] and "file" not in kwargs
+    _assert_removed(env)
+    # withdrawn while off: never added again while off
+    posters.vote(pid, 2, None)
+    await env.service.tick(LATER2)
+    assert _pictures(env) == [None] and len(env.channel.edit_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_posters_off_never_replace_the_shown_picture(env: Env) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    env.set_posters(enabled=False)
+    await env.service.tick(LATER)
+    assert env.channel.edit_calls == []
+    assert _post(env).poster_id == old
+
+
+async def _general_post_of_a_running_event(env: Env) -> tuple[FakePosters, int]:
+    """A general post with an approved picture, made final by the event start."""
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    await env.service.tick(START + datetime.timedelta(minutes=1))
+    assert _post(env).state == "ended" and _post(env).poster_id == pid
+    assert env.channel.edit_calls == []
+    return posters, pid
+
+
+def _assert_stripped(env: Env) -> None:
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs == {"attachments": []}  # the picture only, the text stays
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert (post.state, post.poster_id) == ("ended", None)
+    assert post.digest == digest(env.channel.sent[0].content)
+
+
+@pytest.mark.asyncio
+async def test_a_block_during_the_event_strips_the_final_general_post(env: Env) -> None:
+    posters, pid = await _general_post_of_a_running_event(env)
+    posters.vote(pid, 2, "block")
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    _assert_stripped(env)
+    posters.vote(pid, 2, None)  # approved again: a final post gets no picture back
+    await env.service.tick(START + datetime.timedelta(minutes=3))
+    assert len(env.channel.edit_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_canceling_a_running_event_strips_the_final_general_post(env: Env) -> None:
+    await _general_post_of_a_running_event(env)
+    env.events(_event(status="Canceled"))
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    _assert_stripped(env)
+
+
+@pytest.mark.asyncio
+async def test_an_approved_picture_stays_on_the_final_general_post(env: Env) -> None:
+    posters, pid = await _general_post_of_a_running_event(env)
+    posters.add(votes={1: "accept"})  # newer version: final posts are not replaced
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    assert env.channel.edit_calls == []
+    assert _post(env).poster_id == pid
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_running_event_strips_the_final_general_post(env: Env) -> None:
+    await _general_post_of_a_running_event(env)
+    env.events()  # deleted
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    _assert_stripped(env)
+
+
+@pytest.mark.asyncio
+async def test_a_version_superseded_before_the_send_is_not_attached(env: Env) -> None:
+    """New background: v2 (same digest) is stored while the tick holds v1 as newest."""
+    posters = env.use_posters()
+    v1 = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    asked = posters.state_for
+
+    async def state_for(event, poster_id=None):
+        state = await asked(event, poster_id)
+        if poster_id is None and len(posters.versions) == 1:
+            posters.add()  # v2 appears right after the tick asked for the newest
+            posters.versions[v1]["fresh"] = True  # same content: v1 is not outdated
+        return state
+
+    posters.state_for = state_for
+    await env.service.tick(DUE)
+    assert _pictures(env) == [None]
+    assert _post(env).poster_id is None
+
+
+@pytest.mark.asyncio
+async def test_remembered_refusals_are_dropped_after_a_backup_import(env: Env) -> None:
+    from types import SimpleNamespace
+
+    _posters, _old, new = await _shown_then_newer(env)
+    env.service.ctx = SimpleNamespace(maintenance_starts=0)
+    env.channel.file_error = _too_large()
+    await env.service.tick(LATER)
+    assert env.service._attach_failed
+    env.channel.file_error = None
+    env.service.ctx.maintenance_starts = 1  # post ids may now name other posts
+    await env.service.tick(LATER2)
+    assert _post(env).poster_id == new

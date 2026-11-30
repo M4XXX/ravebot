@@ -1589,3 +1589,229 @@ def announce_show(
         f"Start template: {kind(start_custom)}",
     ]
     return "\n".join(lines)
+
+
+# --- event posters ---------------------------------------------------------------------------
+
+POSTER_MISSING_MANAGEMENT_CHANNEL = (
+    "No DJ management channel is set: run /setup and choose one."
+)
+POSTER_MISSING_CHANNEL = "No poster image channel is set: choose one with /poster channel."
+POSTER_MISSING_INTENT = (
+    "The Message Content Intent is off: enable it in the Discord Developer Portal "
+    "and restart the bot."
+)
+
+
+def poster_missing_permission(permission: str, channel_name: str) -> str:
+    return f"I am missing the permission {permission} in #{channel_name}."
+
+
+# /poster commands
+POSTER_ENABLED = "Event posters are now on."
+POSTER_DISABLED = "Event posters are now off. Pictures already posted stay."
+POSTER_INACTIVE_UNTIL = "They stay inactive until this is fixed:"
+POSTER_ALL_MET = "All requirements are met."
+POSTER_CHANNEL_CLEARED = (
+    "Poster image channel cleared. No posters are made until a channel is set."
+)
+
+
+def _poster_missing_lines(missing: Sequence[str]) -> list[str]:
+    return [f"- {item}" for item in missing]
+
+
+def poster_enabled(missing: Sequence[str]) -> str:
+    if not missing:
+        return POSTER_ENABLED
+    return "\n".join([POSTER_ENABLED, POSTER_INACTIVE_UNTIL, *_poster_missing_lines(missing)])
+
+
+def poster_channel_set(mention: str, enabled: bool, missing: Sequence[str]) -> str:
+    lines = [f"Poster image channel set to {mention}."]
+    if not enabled:
+        lines.append("Event posters are off: switch them on with /poster enable.")
+    if missing:
+        lines += [POSTER_INACTIVE_UNTIL, *_poster_missing_lines(missing)]
+    return "\n".join(lines)
+
+
+def poster_show(enabled: bool, channel: str, missing: Sequence[str]) -> str:
+    lines = [
+        f"Event posters: {'on' if enabled else 'off'}",
+        f"Poster image channel: {channel}",
+    ]
+    if missing:
+        lines += ["Missing:", *_poster_missing_lines(missing)]
+    else:
+        lines.append(POSTER_ALL_MET)
+    return "\n".join(lines)
+
+
+def poster_summary_lines(enabled: bool, channel: object) -> list[str]:
+    """The poster switch and image channel, as in the wizard summary and /config show."""
+    return [
+        f"Event posters: {'on' if enabled else 'off'}",
+        f"Poster image channel: {f'<#{channel}>' if channel else 'not set'}",
+    ]
+
+
+SETUP_POSTER_QUESTION = (
+    "Optional: should I make a poster for every fully booked event? Choose the channel "
+    "where you post the background images (PNG or JPEG), then switch posters on. "
+    "The DJ management channel is where the posters are reviewed. Next is always possible; "
+    "posters start working once everything below is met."
+)
+
+
+def setup_poster_step(
+    number: int, total: int, enabled: bool, channel: str | None, missing: Sequence[str]
+) -> str:
+    lines = [
+        f"**Step {number} of {total}: Event posters**",
+        SETUP_POSTER_QUESTION,
+        "",
+        f"Posters: {'on' if enabled else 'off'}",
+        f"Poster image channel: {channel or 'not set'}",
+    ]
+    if missing:
+        lines += ["Still missing:", *_poster_missing_lines(missing)]
+    else:
+        lines.append(POSTER_ALL_MET)
+    return "\n".join(lines)
+
+
+def announce_poster_changed(kind: str, on: bool) -> str:
+    if on:
+        return f"The approved poster is attached to new {kind} announcements."
+    return f"No poster is attached to new {kind} announcements."
+
+
+LOG_POSTER_IMAGE_TITLE = "Poster image skipped"
+LOG_POSTER_IMAGE_TODO = (
+    "Post another PNG or JPEG of at most 20 MB, 36 megapixels and 12000 px per side "
+    "in the poster image channel."
+)
+LOG_POSTER_CHANNEL_TITLE = "Poster images not readable"
+LOG_POSTER_CHANNEL_TODO = (
+    "Check that the poster image channel exists and that I have View Channel and "
+    "Read Message History there."
+)
+
+
+def log_poster_image_text(guild_id: int, channel_id: int, message_id: int) -> str:
+    link = f"https://discord.com/channels/{guild_id}/{channel_id}/{message_id}"
+    return f"An image in [this message]({link}) cannot be used as a poster background."
+
+
+def log_poster_channel_text(channel_id: int) -> str:
+    return f"I cannot read the poster image channel <#{channel_id}>."
+
+
+# Poster review in the DJ management channel.
+POSTER_REVIEW_QUESTION = "May this poster be used for public announcements?"
+POSTER_REVIEW_RULE = (
+    "Admins vote with the buttons. It is approved with at least one accept and no block."
+)
+POSTER_REVIEW_OUTDATED = "Outdated: a newer version of this poster exists."
+POSTER_REVIEW_ENDED = "Closed: the event is over or canceled."
+POSTER_STATUS_APPROVED = "Status: approved"
+POSTER_STATUS_BLOCKED = "Status: blocked"
+POSTER_STATUS_WAITING = "Status: waiting for an accept"
+POSTER_NOBODY = "nobody"
+POSTER_ADMINS_ONLY = "Only bot admins can review posters."
+POSTER_REVIEW_UNKNOWN = "I do not know this poster review."
+POSTER_REVIEW_CLOSED = "This review is closed."
+POSTER_REVIEW_OFF = "Posters are switched off or not ready. See /poster show."
+POSTER_VOTE_ACCEPTED = "Saved: you accept this poster."
+POSTER_VOTE_BLOCKED = "Saved: you block this poster. It is not used in announcements."
+POSTER_VOTE_ACCEPTED_OUTDATED = (
+    "Saved: you accept this poster. The event changed after it was made, so it is not "
+    "used; a new version follows once the lineup is fully booked."
+)
+POSTER_ACTION_FAILED = "That did not work. Please try again."
+POSTER_NEW_BG_NOT_LATEST = "Only the newest version of this poster can get a new background."
+POSTER_NEW_BG_TOO_LATE = "The event date has passed, so no new poster is made."
+POSTER_NEW_BG_NOT_FULL = "The lineup is not fully booked, so no new poster is made."
+POSTER_NO_OTHER_BACKGROUND = (
+    "There is no other background image. Post one in the poster image channel."
+)
+POSTER_NEW_BG_DONE = "A new version with another background is posted for review."
+POSTER_NEW_BG_FAILED = "The new poster could not be made. Nothing was changed."
+
+
+def _poster_mentions(user_ids: Sequence[int]) -> str:
+    return ", ".join(f"<@{uid}>" for uid in user_ids) or POSTER_NOBODY
+
+
+def poster_review_text(
+    event: EventInfo,
+    version: int,
+    accepted: Sequence[int],
+    blocked: Sequence[int],
+    closed: str | None = None,
+) -> str:
+    """The review message; `closed` is the reason line of a closed review."""
+    name = escape_text(event_name(event))
+    lines = [f"**Poster for {name}, {event.date.strftime('%d.%m.%Y')}** (version {version})"]
+    if closed:
+        lines.append(closed)
+    else:
+        lines += [POSTER_REVIEW_QUESTION, POSTER_REVIEW_RULE]
+    if blocked:
+        lines.append(POSTER_STATUS_BLOCKED)
+    elif accepted:
+        lines.append(POSTER_STATUS_APPROVED)
+    else:
+        lines.append(POSTER_STATUS_WAITING)
+    lines.append(f"Accepted by: {_poster_mentions(accepted)}")
+    lines.append(f"Blocked by: {_poster_mentions(blocked)}")
+    return "\n".join(lines)
+
+
+LOG_POSTER_NO_BACKGROUND_TITLE = "No poster background"
+LOG_POSTER_NO_BACKGROUND_TODO = "Post a PNG or JPEG image in the poster image channel."
+LOG_POSTER_RENDER_TITLE = "Poster not created"
+LOG_POSTER_RENDER_TODO = "Check the poster layout, the uploaded fonts and the DJ logos."
+LOG_POSTER_UNBLOCKABLE_TITLE = "Public poster cannot be blocked"
+LOG_POSTER_UNBLOCKABLE_TODO = (
+    "Give me View Channel and Send Messages in that channel, or delete the review "
+    "message so that I post it again in the DJ management channel."
+)
+LOG_POSTER_TEMPLATE_TITLE = "Poster layout unreadable"
+LOG_POSTER_TEMPLATE_TEXT = "The stored poster layout cannot be read, so the default layout is used."
+LOG_POSTER_TEMPLATE_TODO = "Save the layout again on the admin page."
+LOG_POSTER_INACTIVE_TITLE = "Posters not working"
+LOG_POSTER_INACTIVE_TODO = "Fix the points above. /poster show lists what is still missing."
+
+
+def log_poster_inactive_text(missing: list[str]) -> str:
+    lines = "\n".join(f"- {m}" for m in missing)
+    return f"Posters are switched on but cannot work yet:\n{lines}"
+
+
+def log_poster_no_background_text(event: EventInfo) -> str:
+    return (
+        f"No poster could be made for {escape_text(event.event_id)}: "
+        "no usable background image is left."
+    )
+
+
+def log_poster_unblockable_text(event: EventInfo, channel_id: int) -> str:
+    return (
+        f"An announcement shows a poster of {escape_text(event.event_id)}, but I "
+        f"cannot restore the Accept and Block buttons of its review in <#{channel_id}>."
+    )
+
+
+def log_poster_render_text(event: EventInfo) -> str:
+    return f"The poster for {escape_text(event.event_id)} could not be rendered."
+
+
+def poster_review_channel_problem(channel_id: int, reason: str) -> str:
+    if reason == "missing":
+        return f"A poster review could not be posted: channel {channel_id} was not found."
+    return (
+        "A poster review could not be posted: the bot may not send messages or attach "
+        f"files in channel <#{channel_id}>."
+    )

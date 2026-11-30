@@ -6,7 +6,9 @@ Startup sequence:
   3. Create BotContext with config
   4. Run Alembic migrations (subprocess: alembic upgrade head) — exits on failure
   5. Open asyncpg pool — exits if PostgreSQL unreachable
-  6. Create disnake Bot with correct intents and the AdminLogService
+  6. Ask Discord whether the application has the Message Content Intent (event posters
+     need it; it is requested only then), create the disnake Bot with its intents and the
+     AdminLogService
   7. Notion (only when both NOTION_* are set): NotionApi -> ensure_schema -> ensure_views
      -> NotionClient. The schema and view config keys live under guild_id 0 (global),
      so this runs before Discord connects. Exits with a clear message if the parent
@@ -35,6 +37,7 @@ import logging
 import sys
 
 import disnake
+import httpx
 from disnake.ext import commands
 from dotenv import load_dotenv
 
@@ -83,6 +86,25 @@ NOTION_SETUP_FAILED = (
 )
 
 
+APPLICATION_URL = "https://discord.com/api/v10/applications/@me"
+# Application flags GATEWAY_MESSAGE_CONTENT and GATEWAY_MESSAGE_CONTENT_LIMITED
+MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
+INTENT_CHECK_TIMEOUT_SECONDS = 5.0
+USER_AGENT = f"DiscordBot (https://github.com/DisnakeDev/disnake, {disnake.__version__})"
+
+
+class _Bot(commands.Bot):
+    """Prefix commands (only the built-in help exists) work in private messages only.
+
+    With the Message Content Intent the bot reads server messages too; this keeps
+    "!help" there unanswered, as without the intent.
+    """
+
+    async def process_commands(self, message: disnake.Message) -> None:
+        if message.guild is None:
+            await super().process_commands(message)
+
+
 def _setup_logging(level: str) -> None:
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
@@ -90,14 +112,42 @@ def _setup_logging(level: str) -> None:
     )
 
 
-def create_bot() -> commands.Bot:
+async def message_content_enabled(
+    token: str, client: httpx.AsyncClient | None = None
+) -> bool:
+    """True if the application has the Message Content Intent; False on any error.
+
+    Asked before login, so the bot never requests an intent Discord would refuse.
+    """
+    headers = {"Authorization": f"Bot {token}", "User-Agent": USER_AGENT}
+    try:
+        async with asyncio.timeout(INTENT_CHECK_TIMEOUT_SECONDS):
+            if client is None:
+                async with httpx.AsyncClient() as own:
+                    response = await own.get(APPLICATION_URL, headers=headers)
+            else:
+                response = await client.get(APPLICATION_URL, headers=headers)
+        response.raise_for_status()
+        return bool(response.json()["flags"] & MESSAGE_CONTENT_FLAGS)
+    except Exception as exc:
+        # The type only: an error message may contain the request headers (the token)
+        logger.warning(
+            "Could not read the application flags (%s); event posters stay off",
+            type(exc).__name__,
+        )
+        return False
+
+
+def create_bot(message_content: bool = False) -> commands.Bot:
     """Create the disnake Bot with required intents.
 
     members=True is required for on_member_update (DJ role detection — FR1).
+    message_content=True only if the application has that intent (event posters).
     """
     intents = disnake.Intents.default()
     intents.members = True  # Required for on_member_update (FR1 — DJ role detection)
-    return commands.Bot(command_prefix="!", intents=intents)
+    intents.message_content = message_content
+    return _Bot(command_prefix="!", intents=intents)
 
 
 def _add_cog(bot: commands.Bot, cog: commands.Cog) -> None:
@@ -167,7 +217,8 @@ async def main() -> None:
     ctx.admins = AdminRegistry(config.admin_user_ids, db)
     await ctx.admins.load()
 
-    bot = create_bot()
+    ctx.poster_intent = await message_content_enabled(config.discord_bot_token)
+    bot = create_bot(message_content=ctx.poster_intent)
 
     # Story 1.3: init AdminLogService and load cogs
     from bot.cogs.admin import AdminCog
@@ -177,6 +228,7 @@ async def main() -> None:
     from bot.cogs.events import EventsCog
     from bot.cogs.onboarding import OnboardingCog
     from bot.cogs.outreach_cog import OutreachCog
+    from bot.cogs.poster_cog import PosterCog
     from bot.cogs.schedule_cog import ScheduleCog
     from bot.cogs.setup import SetupCog
     from bot.log import AdminLogService
@@ -311,13 +363,33 @@ async def main() -> None:
     bot.add_listener(
         ctx.management_lineup_service.on_raw_bulk_message_delete, "on_raw_bulk_message_delete"
     )
+    # Event posters and their review in the DJ management channel
+    from bot.services.poster_backgrounds import BackgroundService
+    from bot.services.posters import PosterService
+    from bot.ui.poster_review import PosterReviewView
+
+    poster_view = PosterReviewView(ctx)
+    bot.add_view(poster_view)  # persistent: the review buttons work after restarts
+    ctx.poster_service = PosterService(
+        ctx, bot, BackgroundService(bot, ctx.db, ctx.log_service), view=poster_view
+    )
+    # Added as listeners: on_ready below stays in place
+    for event_name in (
+        "on_ready",
+        "on_raw_message_delete",
+        "on_raw_bulk_message_delete",
+        "on_guild_channel_delete",
+    ):
+        bot.add_listener(getattr(ctx.poster_service, event_name), event_name)
     from bot.services.schedule import ScheduleService
 
     ctx.schedule_service = ScheduleService(ctx)
 
     from bot.services.announcements import AnnouncementService
 
-    ctx.announcement_service = AnnouncementService(bot, ctx.db, ctx.log_service)
+    ctx.announcement_service = AnnouncementService(
+        bot, ctx.db, ctx.log_service, posters=ctx.poster_service, ctx=ctx
+    )
 
     # Story 5.1: init OutreachService after log_service is ready
     from bot.services.outreach import OutreachService
@@ -358,6 +430,7 @@ async def main() -> None:
     _add_cog(bot, SetupCog(ctx))
     _add_cog(bot, ScheduleCog(ctx))
     _add_cog(bot, AnnouncementsCog(ctx))
+    _add_cog(bot, PosterCog(ctx))
 
     from bot.services.admin_management import AdminManagementService
     _add_cog(bot, AdminsCog(ctx, AdminManagementService(ctx, bot)))

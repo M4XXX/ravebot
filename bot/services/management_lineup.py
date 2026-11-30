@@ -439,10 +439,24 @@ class ManagementLineupService:
 
 
 def notify_management(ctx: Any) -> None:
-    """Ask the management lineup service for a debounced refresh; never raises."""
+    """Ask the management lineup and poster services for a debounced refresh.
+
+    Never raises.
+    """
     try:
         service = getattr(ctx, "management_lineup_service", None)
         if service is not None:
             service.notify_changed()
     except Exception:
         logger.exception("notify_management failed")
+    notify_posters(ctx)
+
+
+def notify_posters(ctx: Any) -> None:
+    """Ask the poster service for a debounced reconcile; never raises."""
+    try:
+        service = getattr(ctx, "poster_service", None)
+        if service is not None:
+            service.notify_changed()
+    except Exception:
+        logger.exception("notify_posters failed")

@@ -56,7 +56,10 @@ def is_trashed(obj: dict[str, Any]) -> bool:
 def is_http_url(value: str | None) -> bool:
     if not value:
         return False
-    parts = urllib.parse.urlsplit(value.strip())
+    text = value.strip()
+    if any(ch.isspace() for ch in text):
+        return False
+    parts = urllib.parse.urlsplit(text)
     return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 

@@ -23,6 +23,7 @@ from bot.db.djs import (
     dj_name_exists,
     get_all_dj_rows,
     get_dj_row,
+    get_logo_image,
     insert_dj,
     next_guest_id,
     update_dj_fields,
@@ -54,6 +55,11 @@ _LOGO_TEXT = {
 _LOGO_DEFAULT = "The logo could not be read. Use a PNG or JPEG under 5 MB."
 
 
+def logo_error_text(exc: LogoError) -> str:
+    """The text shown to an admin for an unusable DJ logo."""
+    return _LOGO_TEXT.get(exc.reason, _LOGO_DEFAULT)
+
+
 def _duplicate_text(exc: asyncpg.UniqueViolationError, name: str) -> str:
     if getattr(exc, "constraint_name", None) == "ux_djs_dj_name_norm":
         return f'There is already a DJ called "{name}".'
@@ -64,6 +70,11 @@ def _duplicate_text(exc: asyncpg.UniqueViolationError, name: str) -> str:
 class DjResult:
     ok: bool
     message: str
+    warnings: tuple[str, ...] = ()
+
+    def reply_text(self) -> str:
+        """The message with the warnings appended, for a chat reply."""
+        return "\n".join([self.message, *(f"Warning: {w}" for w in self.warnings)])
 
 
 def is_guest(dj_id: int) -> bool:
@@ -97,6 +108,12 @@ class DjAdminService:
             return None
         return await get_dj_row(self._ctx.db, dj_id)
 
+    async def get_dj_logo(self, dj_id: int) -> bytes | None:
+        """The stored (already processed) logo of a DJ, or None."""
+        if self._ctx.db is None:
+            return None
+        return await get_logo_image(self._ctx.db, dj_id)
+
     async def find_by_name(self, name: str) -> dict | None:
         wanted = clean_text(name).lower()
         for row in await self.list_djs():
@@ -125,7 +142,7 @@ class DjAdminService:
         try:
             return await process_logo_async(data), None
         except LogoError as exc:
-            return None, _LOGO_TEXT.get(exc.reason, _LOGO_DEFAULT)
+            return None, logo_error_text(exc)
 
     # --- add ---
 
@@ -146,12 +163,15 @@ class DjAdminService:
         clean_name, err = check_name(name)
         if err:
             return DjResult(False, err)
-        clean_link, err = check_link(link, "stream link")
-        if err:
-            return DjResult(False, err)
-        clean_alt, err = check_optional_link(alt_link)
-        if err:
-            return DjResult(False, err)
+        link_check = check_link(link, "stream link")
+        if link_check.error:
+            return DjResult(False, link_check.error)
+        clean_link = link_check.value
+        alt_check = check_optional_link(alt_link)
+        if alt_check.error:
+            return DjResult(False, alt_check.error)
+        clean_alt = alt_check.value
+        warnings = (*link_check.warnings, *alt_check.warnings)
         clean_vrchat, err = check_vrchat(vrchat)
         if err:
             return DjResult(False, err)
@@ -182,7 +202,7 @@ class DjAdminService:
         await sync_dj(self._ctx, dj_id)
         await self._log(admin_name, "added", clean_name)
         what = "guest DJ" if is_guest(dj_id) else "DJ"
-        return DjResult(True, f"Added the {what} {clean_name}.")
+        return DjResult(True, f"Added the {what} {clean_name}.", warnings)
 
     # --- edit ---
 
@@ -205,21 +225,24 @@ class DjAdminService:
         if row is None:
             return DjResult(False, UNKNOWN_DJ)
         updates: dict[str, object] = {}
+        warnings: tuple[str, ...] = ()
         if "name" in fields:
             clean_name, err = check_name(fields["name"] or "")
             if err:
                 return DjResult(False, err)
             updates["dj_name"] = clean_name
         if "link" in fields:
-            clean_link, err = check_link(fields["link"] or "", "stream link")
-            if err:
-                return DjResult(False, err)
-            updates["stream_url_primary"] = clean_link
+            link_check = check_link(fields["link"] or "", "stream link")
+            if link_check.error:
+                return DjResult(False, link_check.error)
+            warnings += link_check.warnings
+            updates["stream_url_primary"] = link_check.value
         if "alt_link" in fields:
-            clean_alt, err = check_optional_link(fields["alt_link"])
-            if err:
-                return DjResult(False, err)
-            updates["stream_url_backup"] = clean_alt
+            alt_check = check_optional_link(fields["alt_link"])
+            if alt_check.error:
+                return DjResult(False, alt_check.error)
+            warnings += alt_check.warnings
+            updates["stream_url_backup"] = alt_check.value
         if "vrchat" in fields:
             clean_vrchat, err = check_vrchat(fields["vrchat"])
             if err:
@@ -249,7 +272,7 @@ class DjAdminService:
         name = fresh["dj_name"] if fresh is not None else row["dj_name"]
         await sync_dj(self._ctx, dj_id)
         await self._log(admin_name, "edited", name)
-        return DjResult(True, f"Saved {name}.")
+        return DjResult(True, f"Saved {name}.", warnings)
 
     # --- delete ---
 

@@ -20,3 +20,14 @@ license. See COMMERCIAL-LICENSE.md.
 Source: https://github.com/M4XXX/ravebot
 
 Third-party dependencies keep their own licenses.
+
+Fonts in bot/poster/fonts/ are licensed under the SIL Open Font License,
+Version 1.1. Each font file has its licence text next to it (<id>.OFL.txt).
+They were taken unchanged from https://github.com/google/fonts (folder ofl/):
+- michroma.ttf: Michroma, Copyright 2011 The Michroma Project Authors
+- orbitron.ttf: Orbitron, Copyright 2018 The Orbitron Project Authors
+- audiowide.ttf: Audiowide, Copyright (c) 2012 Brian J. Bonislawsky DBA Astigmatic (AOETI)
+- russo_one.ttf: Russo One, Copyright (c) 2011-2012 Jovanny Lemonad
+- noto_sans.ttf, noto_sans_symbols2.ttf: Noto Sans and Noto Sans Symbols 2,
+  Copyright 2022 The Noto Project Authors
+- noto_sans_jp.ttf: Noto Sans JP, Copyright 2014-2021 Adobe

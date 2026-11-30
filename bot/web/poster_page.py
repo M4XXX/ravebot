@@ -1,0 +1,342 @@
+"""HTML of the Poster page of the admin page.
+
+The editor runs from its own file (/static/poster-editor.js); the page carries its data
+as JSON blocks and has no inline code.
+"""
+import json
+from dataclasses import asdict
+from typing import Any
+
+from bot.poster.template import from_json
+from bot.results import ActionResult
+from bot.web.pages import (
+    _BRAND,
+    _checkbox,
+    _csrf_field,
+    _e,
+    _labeled,
+    _message,
+    _page,
+    _sub_head,
+    labeled_input,
+)
+from bot.web.poster_service import PosterPageData
+
+ASSET_IMAGE_PATH = "/poster/assets/image"  # the stored club logo or QR code
+
+
+def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | None) -> str:
+    stored = data.settings
+    if values is None:
+        channel = str(stored.channel_id) if stored.channel_id else ""
+        enabled, general, start = stored.enabled, stored.general, stored.start
+    else:
+        channel = values.get("channel", "")
+        enabled, general, start = "enabled" in values, "general" in values, "start" in values
+    if stored.channel_id is None:
+        current = "No image channel is set."
+    elif data.channel_name:
+        current = f"Current image channel: #{data.channel_name} ({stored.channel_id})"
+    else:
+        current = f"Current image channel: {stored.channel_id} (not found on the server)"
+    if data.missing:
+        items = "".join(f"<li>{_e(line)}</li>" for line in data.missing)
+        status = (
+            '<p class="msg err">Posters stay inactive until this is fixed:</p>'
+            f"<ul>{items}</ul>"
+        )
+    else:
+        status = '<p class="msg ok">All requirements are met.</p>'
+    return (
+        '<section class="card"><h3>Event posters</h3>'
+        f'<p class="kv">{_e(current)}</p>{status}'
+        f'<form method="post" action="/poster/settings">{_csrf_field(csrf)}'
+        + _checkbox("enabled", "Event posters on", enabled)
+        + labeled_input(
+            "channel", "Image channel ID", channel,
+            helper="Only digits. The channel where the background images are posted. "
+            "Empty clears the channel.",
+            maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
+        )
+        + _checkbox("general", "Attach the poster to general announcements", general)
+        + _checkbox("start", "Attach the poster to start announcements", start)
+        + '<div class="actions"><button class="btn" type="submit">Save settings</button></div>'
+        "</form></section>"
+    )
+
+
+_ASSET_CARDS = (
+    # kind, card title, accepted files, hint, data-file kind for the browser check
+    (
+        "club_logo", "Club logo", "image/png,image/jpeg",
+        "PNG or JPEG, max. 5 MB. A new logo replaces the old one.", "image",
+    ),
+    (
+        "qr", "QR code", "image/png,image/jpeg",
+        "PNG or JPEG, max. 5 MB. A new QR code replaces the old one.", "image",
+    ),
+    (
+        "font", "Fonts", ".ttf,.otf,font/ttf,font/otf",
+        "TTF or OTF, max. 5 MB, at most 10 fonts.", "font",
+    ),
+)
+_ASSETS_CSS = (
+    "<style>.agrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));"
+    "gap:12px;margin-top:12px}.agrid .card{margin:0;display:flex;flex-direction:column}"
+    ".agrid form.up{margin-top:auto}.agrid .fld{width:100%;margin-right:0}"
+    ".agrid ul{list-style:none;margin:0 0 12px;padding:0}"
+    ".agrid li{display:flex;align-items:center;justify-content:space-between;gap:12px;"
+    "margin:6px 0;overflow-wrap:anywhere}.agrid li form{flex:none}"
+    ".athumb{display:block;min-width:0;max-width:160px;max-height:120px;object-fit:contain;"
+    "border-radius:6px;"
+    "background:repeating-conic-gradient(#ffffff1a 0 25%,#0000 0 50%) 0 0/16px 16px}</style>"
+)
+
+
+def _asset_label(kind: str, title: str, asset_id: int, name: str) -> str:
+    """An uploaded logo or QR code shows as the image itself, a font by its file name."""
+    if kind == "font":
+        return f"<span>{_e(name)}</span>"
+    return (
+        f'<img class="athumb" src="{ASSET_IMAGE_PATH}?id={asset_id}" '
+        f'alt="{_e(title)}: {_e(name)}" title="{_e(name)}">'
+    )
+
+
+def _asset_card(data: PosterPageData, csrf: str, kind: str, title: str, accept: str,
+                hint: str, check: str) -> str:
+    rows = "".join(
+        f"<li>{_asset_label(kind, title, a.id, a.name)}"
+        f'<form method="post" action="/poster/assets/remove">{_csrf_field(csrf)}'
+        f'<input type="hidden" name="id" value="{a.id}">'
+        f'<button class="btn red" type="submit" aria-label="Remove {_e(a.name)}">Remove'
+        "</button></form></li>"
+        for a in data.assets
+        if a.kind == kind
+    )
+    listing = f"<ul>{rows}</ul>" if rows else '<p class="muted">Nothing uploaded yet.</p>'
+    field_id = f"f-file-{kind}"
+    licence = (
+        '<p class="muted">By uploading a font you confirm that you have the licence to use '
+        "it for posters. You are responsible for the licence of every font you upload.</p>"
+        if kind == "font"
+        else ""
+    )
+    return (
+        f'<section class="card"><h3>{_e(title)}</h3>{listing}'
+        '<form class="up" method="post" action="/poster/assets/add" '
+        'enctype="multipart/form-data">'
+        f'{_csrf_field(csrf)}<input type="hidden" name="kind" value="{kind}">'
+        + _labeled(
+            "File",
+            field_id,
+            f'<input class="in" type="file" id="{field_id}" name="file" '
+            f'aria-describedby="{field_id}-h" accept="{accept}" data-file="{check}">',
+            hint,
+        )
+        + licence
+        + '<div class="actions"><button class="btn" type="submit">Upload</button></div>'
+        "</form></section>"
+    )
+
+
+def _assets_card(data: PosterPageData, csrf: str) -> str:
+    """Club logo, QR code and fonts: one card each, side by side (stacked on phones)."""
+    cards = "".join(_asset_card(data, csrf, *spec) for spec in _ASSET_CARDS)
+    return f'{_ASSETS_CSS}<div class="agrid">{cards}</div>'
+
+
+_FONT_NAMES = {
+    "michroma": "Michroma",
+    "orbitron": "Orbitron",
+    "audiowide": "Audiowide",
+    "russo_one": "Russo One",
+}
+EDITOR_SCRIPT = "/static/poster-editor.js"
+# The editor is wider than the other pages: list, 9:16 canvas, settings side by side.
+_EDITOR_CSS = """<style>
+.space{max-width:1120px}
+.ed{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.ed-col{flex:1 1 220px;min-width:0}
+.ed-col h4{margin:12px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:1px;
+color:#b9c0ff}
+.ed-col h4:first-child{margin-top:0}
+.ed-list{list-style:none;margin:0;padding:0}
+.ed-list li{display:flex;align-items:center;gap:6px;margin:4px 0;padding:4px 8px;
+border:1px solid #ffffff22;border-radius:6px}
+.ed-list li.sel{border-color:#ffd600}
+.ed-list .pick{flex:1;text-align:left;background:none;border:0;color:inherit;font:inherit;
+cursor:pointer;padding:2px 0}
+.ed-list .x{background:none;border:0;color:#ff9fb1;font:inherit;cursor:pointer}
+.ed-mid{flex:0 1 360px;min-width:0}
+.ed-canvas{position:relative;flex:none;width:360px;max-width:100%;aspect-ratio:9/16;
+background:#1a1d40;border-radius:4px;overflow:hidden;touch-action:none;user-select:none}
+.ed-canvas img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.ed-box{position:absolute;border:1.5px dashed #ffd600;color:#fff;font-size:10px;
+font-weight:700;overflow:hidden;cursor:move;outline:none}
+.ed-box:focus-visible{box-shadow:0 0 0 2px #2ad4ff}
+.ed-box.off{opacity:.35;border-color:#888}
+.ed-box.sel{border-style:solid;border-width:2.5px;overflow:visible;z-index:2}
+.ed-box .grip{display:none;position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;
+background:#ffd600;cursor:nwse-resize}
+.ed-box.sel .grip{display:block}
+.ed-box span{position:absolute;left:0;top:0;max-width:100%;overflow:hidden;
+white-space:nowrap;text-overflow:ellipsis;padding:0 3px;background:#000000a0;
+pointer-events:none}
+.ed-f{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:5px 0}
+.ed-f>span,.ed-f>label{font-size:12px;color:#b9c0ff}
+.ed-f .in{width:130px;margin:0}
+.ed-f input[type=number].in{width:80px}
+.ed-f textarea.in{width:100%;min-height:44px}
+.ed-f.wide{flex-direction:column;align-items:stretch}
+.ed-count{display:flex;gap:4px;align-items:center}
+.ed-count .in{width:64px;margin:0}
+#pe-status{min-height:1.4em;margin:6px 0 0;font-size:12.5px}
+.ed-tb{display:flex;justify-content:flex-end;margin-bottom:8px}
+.ed-fsbar{display:none;justify-content:space-between;align-items:center;gap:8px;
+flex-wrap:wrap;margin-bottom:8px}
+.ed-fsbar>span:last-child{display:flex;gap:6px}
+.ed-wrap.fs{display:flex;flex-direction:column;box-sizing:border-box;width:100%;height:100%;
+padding:12px;background:#05060f;overflow:hidden}
+.ed-wrap.fs-over{position:fixed;inset:0;z-index:1000;width:auto;height:auto}
+.ed-wrap.fs .ed-tb{display:none}
+.ed-wrap.fs .ed-fsbar{display:flex}
+.ed-wrap.fs .ed{flex:1 1 auto;min-height:0;flex-wrap:nowrap;align-items:stretch}
+.ed-wrap.fs .ed-col{flex:0 0 240px;min-height:0;overflow-y:auto;padding-right:4px}
+.ed-wrap.fs .ed-mid{flex:1 1 auto;display:flex;flex-direction:column;align-items:center}
+.ed-wrap.fs .ed-canvas{width:auto;max-width:none;
+height:max(200px,min(calc(100vh - 104px),calc((100vw - 580px) * 16 / 9)))}
+body.pe-lock{overflow:hidden}
+/* a filter on the card would pin the fixed overlay to the card, not the window */
+body.pe-lock .card{backdrop-filter:none}
+</style>"""
+
+
+def _json_block(element_id: str, value: Any) -> str:
+    """Data for the editor; ``<`` is escaped so no text can end the block."""
+    raw = json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+    return f'<script type="application/json" id="{element_id}">{raw}</script>'
+
+
+def _fonts(data: PosterPageData) -> list[dict[str, str]]:
+    names = {f"upload:{a.id}": a.name for a in data.assets if a.kind == "font"}
+    return [
+        {"id": font_id, "name": _FONT_NAMES.get(font_id) or names.get(font_id, font_id)}
+        for font_id in data.font_ids
+    ]
+
+
+def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> str:
+    # Kept edits (refused save, Cancel) are unsaved: the editor asks before leaving.
+    edited = ' data-edited="1"' if template_json is not None else ""
+    events = "".join(
+        f'<option value="{_e(ev.page_id)}">{_e(ev.date.isoformat())} {_e(ev.event_id)}</option>'
+        for ev in data.events
+    )
+    return (
+        f'{_EDITOR_CSS}<section class="card"><h3>Template</h3>'
+        + _json_block(
+            "poster-template", asdict(from_json(template_json or data.template_json))
+        )
+        + _json_block("poster-fonts", _fonts(data))
+        + '<p class="muted">Drag a box to move it, drag its corner to resize it. Arrow keys '
+        "move the selected box by 1 px, with Shift by 10 px. Saving applies to all events.</p>"
+        '<div class="ed-wrap" id="pe-wrap">'
+        '<div class="ed-tb"><button class="btn g sm" type="button" id="pe-fs">'
+        "\u26f6 Full screen</button></div>"
+        '<div class="ed-fsbar" id="pe-fs-bar">'
+        '<span class="muted">Poster template \u00b7 full screen</span><span>'
+        '<button class="btn sm" type="submit" form="pe-save">Save</button>'
+        '<button class="btn g sm" type="button" id="pe-fs-exit">\u2715 Exit full screen'
+        "</button></span></div>"
+        f'<div class="ed" id="pe-editor"{edited}>'
+        '<div class="ed-col"><h4>Elements</h4><ul class="ed-list" id="pe-elements"></ul>'
+        '<button class="btn g" type="button" id="pe-add">+ Add own text</button>'
+        "<h4>Whole poster</h4>"
+        '<label class="ed-f"><span>Darken background (%)</span>'
+        '<input class="in" type="number" id="pe-darken" min="0" max="90" step="1"></label>'
+        '<label class="ed-f"><span>Text outline</span>'
+        '<input type="checkbox" id="pe-outline"></label>'
+        '<label class="ed-f"><span>Font for all elements</span>'
+        '<select class="in" id="pe-font-all"></select></label>'
+        '<button class="btn g" type="button" id="pe-font-all-apply">Apply to all</button></div>'
+        '<div class="ed-mid"><div class="ed-canvas" id="pe-canvas">'
+        '<img id="pe-bg" alt="" hidden></div><p id="pe-status" role="status"></p></div>'
+        '<div class="ed-col"><h4 id="pe-selected">Selected: nothing</h4>'
+        '<div id="pe-props"></div>'
+        "<h4>Preview</h4>"
+        '<div class="ed-f"><label for="pe-count">Test with N DJs</label><span class="ed-count">'
+        '<button class="btn g" type="button" id="pe-minus" aria-label="One DJ less">-</button>'
+        '<input class="in" type="number" id="pe-count" min="1" max="100" value="6" '
+        'aria-label="Number of test DJs">'
+        '<button class="btn g" type="button" id="pe-plus" aria-label="One DJ more">+</button>'
+        "</span></div>"
+        '<label class="ed-f"><span>Event</span><select class="in" id="pe-event">'
+        f'<option value="">Sample DJs</option>{events}</select></label>'
+        '<div class="actions">'
+        f'<form method="post" action="/poster/template/save" id="pe-save">{_csrf_field(csrf)}'
+        '<input type="hidden" name="template" value="">'
+        '<button class="btn" type="submit">Save</button></form>'
+        f'<form method="post" action="/poster/template/reset" id="pe-reset">{_csrf_field(csrf)}'
+        '<input type="hidden" name="template" value="">'
+        '<button class="btn red" type="submit">Reset</button></form>'
+        "</div></div></div></div></section>"
+        f'<script src="{EDITOR_SCRIPT}" defer></script>'
+    )
+
+
+def render_poster(
+    data: PosterPageData,
+    csrf: str,
+    message: ActionResult | None = None,
+    *,
+    settings_values: dict[str, str] | None = None,
+    template_json: str | None = None,
+) -> str:
+    """The Poster page. ``settings_values`` keep the typed settings and ``template_json``
+    (a valid template) the edited layout after a refused save."""
+    return _page(
+        f"{_sub_head(csrf)}"
+        f"{_message(message)}"
+        f"{_settings_card(data, csrf, settings_values)}"
+        f"{_editor_card(data, csrf, template_json)}"
+        f"{_assets_card(data, csrf)}"
+    )
+
+
+def render_template_confirm(
+    csrf: str,
+    action: str,
+    affected: int,
+    template_json: str | None,
+    *,
+    back_json: str | None = None,
+) -> str:
+    """Ask before a template is stored: ``action`` is "save" or "reset".
+
+    Cancel posts ``back_json`` (the editor's layout) back, so the edits stay.
+    """
+    noun = "event" if affected == 1 else "events"
+    verb = "Save this template" if action == "save" else "Reset the template to the default"
+    hidden = (
+        f'<input type="hidden" name="template" value="{_e(template_json)}">'
+        if template_json is not None
+        else ""
+    )
+    back = (
+        f'<input type="hidden" name="template" value="{_e(back_json)}">'
+        if back_json is not None
+        else ""
+    )
+    return _page(
+        f'<div class="top"><div class="brand">{_BRAND}</div></div>'
+        f'<section class="card"><h3>{_e(verb)}?</h3>'
+        f"<p>{affected} upcoming {noun} will get a new poster for review.</p>"
+        '<div class="actions">'
+        f'<form method="post" action="/poster/template/{_e(action)}">{_csrf_field(csrf)}'
+        f'<input type="hidden" name="confirm" value="1">{hidden}'
+        '<button class="btn" type="submit">Confirm</button></form>'
+        f'<form class="cancel" method="post" action="/poster/template/save">{_csrf_field(csrf)}'
+        f'<input type="hidden" name="back" value="1">{back}'
+        '<button class="btn g" type="submit">Cancel</button></form></div></section>'
+    )

@@ -1,0 +1,954 @@
+// Poster template editor of the admin page ("Poster"). Plain JavaScript, no libraries.
+// Reads the template from the JSON block #poster-template, lets the admin move and resize
+// one box per element on the 9:16 canvas, and writes the edited template into the hidden
+// `template` field of the save form. The server checks every value again.
+// Texts are set with textContent only.
+(function () {
+  "use strict";
+
+  // Mirrors bot/poster/template.py.
+  var CANVAS_W = 1080;
+  var CANVAS_H = 1920;
+  var MIN_BOX = 20;
+  var MIN_SIZE = 8;
+  var MAX_SIZE = 300;
+  var MAX_DARKEN = 90;
+  var MAX_FROST_BLUR = 40;
+  var MIN_FROST_TONE = -100;
+  var MAX_FROST_TONE = 100;
+  var DETAIL_POSITIONS = [[false, "below the name"], [true, "above the name"]];
+  var MAX_TWO_COLUMN_ABOVE = 100;
+  var MAX_TEXT_BOXES = 10;
+  var MAX_TEXT_LENGTH = 200;
+  var MAX_PREVIEW_COUNT = 100;
+  var TEXT_TYPE = "text";
+  var TEXT_KINDS = ["title", "date", "subtitle", "footer", TEXT_TYPE];
+  var LABELS = {
+    title: "Title",
+    date: "Date",
+    subtitle: "Subtitle",
+    lineup: "DJ lineup",
+    club_logo: "Club logo",
+    qr: "QR code",
+    footer: "Footer text",
+    text: "Own text"
+  };
+  var DATE_FORMATS = [
+    ["weekday_dmy", "Saturday 14.11.2026"],
+    ["dmy", "14.11.2026"],
+    ["iso", "2026-11-14"]
+  ];
+  var TIME_FORMATS = [["24h", "21:00"], ["12h", "9:00 PM"]];
+  var LOGO_SIDES = [["right", "right"], ["left", "left"]];
+  var SNAP_DISTANCE = 8; // screen pixels, converted to canvas pixels per drag
+  var PREVIEW_DELAY = 500; // ms after the last change
+  var PLACEHOLDERS =
+    "{title} {date} {start_time} {location} {genre} {notes} {timezone} {dj_count}";
+
+  var templateBlock = document.getElementById("poster-template");
+  var canvas = document.getElementById("pe-canvas");
+  if (!templateBlock || !canvas) {
+    return;
+  }
+  var template = JSON.parse(templateBlock.textContent);
+  var fonts = JSON.parse(document.getElementById("poster-fonts").textContent);
+
+  var list = document.getElementById("pe-elements");
+  var addButton = document.getElementById("pe-add");
+  var darken = document.getElementById("pe-darken");
+  var outline = document.getElementById("pe-outline");
+  var fontAll = document.getElementById("pe-font-all");
+  var fontAllApply = document.getElementById("pe-font-all-apply");
+  var background = document.getElementById("pe-bg");
+  var status = document.getElementById("pe-status");
+  var heading = document.getElementById("pe-selected");
+  var props = document.getElementById("pe-props");
+  var count = document.getElementById("pe-count");
+  var minus = document.getElementById("pe-minus");
+  var plus = document.getElementById("pe-plus");
+  var eventPicker = document.getElementById("pe-event");
+  var saveForm = document.getElementById("pe-save");
+  var resetForm = document.getElementById("pe-reset");
+  var wrap = document.getElementById("pe-wrap");
+  var fsButton = document.getElementById("pe-fs");
+  var fsExit = document.getElementById("pe-fs-exit");
+  var csrf = saveForm.querySelector('input[name="csrf"]').value;
+
+  var boxes = {}; // element id -> box node
+  var positionFields = {}; // x, y, w, h -> input of the selected element
+  var selectedId = null;
+  // A page re-rendered with kept edits (refused save, Cancel) holds unsaved changes.
+  var dirty = document.getElementById("pe-editor").dataset.edited === "1";
+  var leaving = false;
+  var previewPending = false; // a preview request is in flight
+  var previewQueued = false; // the template changed while it was in flight
+  var previewTimer = null;
+  var previewUrl = null;
+  var drag = null;
+
+  // ---- helpers ----
+
+  function node(tag, attributes, text) {
+    var result = document.createElement(tag);
+    Object.keys(attributes || {}).forEach(function (name) {
+      result.setAttribute(name, attributes[name]);
+    });
+    if (text !== undefined) {
+      result.textContent = text;
+    }
+    return result;
+  }
+
+  function clamp(value, low, high) {
+    return Math.min(Math.max(value, low), high);
+  }
+
+  function find(id) {
+    for (var i = 0; i < template.elements.length; i++) {
+      if (template.elements[i].id === id) {
+        return template.elements[i];
+      }
+    }
+    return null;
+  }
+
+  function textBoxCount() {
+    return template.elements.filter(function (e) {
+      return e.type === TEXT_TYPE;
+    }).length;
+  }
+
+  function label(element) {
+    if (element.type !== TEXT_TYPE) {
+      return LABELS[element.type] || element.type;
+    }
+    var shown = element.text.trim();
+    if (!shown) {
+      return LABELS.text;
+    }
+    return shown.length > 24 ? shown.slice(0, 23) + "…" : shown;
+  }
+
+  function changed() {
+    dirty = true;
+    schedulePreview();
+  }
+
+  // Keeps the box inside the canvas and at least MIN_BOX in size, in whole pixels.
+  function fit(element) {
+    element.w = clamp(Math.round(element.w), MIN_BOX, CANVAS_W);
+    element.h = clamp(Math.round(element.h), MIN_BOX, CANVAS_H);
+    element.x = clamp(Math.round(element.x), 0, CANVAS_W - element.w);
+    element.y = clamp(Math.round(element.y), 0, CANVAS_H - element.h);
+  }
+
+  // ---- canvas ----
+
+  function place(element) {
+    var box = boxes[element.id];
+    box.style.left = (element.x / CANVAS_W) * 100 + "%";
+    box.style.top = (element.y / CANVAS_H) * 100 + "%";
+    box.style.width = (element.w / CANVAS_W) * 100 + "%";
+    box.style.height = (element.h / CANVAS_H) * 100 + "%";
+    box.classList.toggle("off", !element.enabled);
+    box.classList.toggle("sel", element.id === selectedId);
+    box.firstChild.textContent = label(element);
+  }
+
+  function drawCanvas() {
+    Object.keys(boxes).forEach(function (id) {
+      boxes[id].remove();
+    });
+    boxes = {};
+    template.elements.forEach(function (element) {
+      var box = node("div", {
+        "class": "ed-box",
+        tabindex: "0",
+        role: "button",
+        "aria-label": label(element)
+      });
+      box.dataset.id = element.id;
+      box.appendChild(node("span", {}, ""));
+      box.appendChild(node("div", { "class": "grip", "aria-hidden": "true" }));
+      box.addEventListener("pointerdown", startDrag);
+      box.addEventListener("keydown", nudge);
+      box.addEventListener("focus", function () {
+        if (selectedId !== element.id) {
+          select(element.id);
+        }
+      });
+      canvas.appendChild(box);
+      boxes[element.id] = box;
+      place(element);
+    });
+  }
+
+  // Screen pixels per canvas pixel; changes when the canvas is resized (full screen,
+  // window size).
+  function displayScale() {
+    return canvas.getBoundingClientRect().width / CANVAS_W;
+  }
+
+  function startDrag(event) {
+    if (event.button !== 0) {
+      return;
+    }
+    var box = event.currentTarget;
+    var element = find(box.dataset.id);
+    select(element.id);
+    box.focus();
+    event.preventDefault();
+    box.setPointerCapture(event.pointerId);
+    var scale = displayScale();
+    drag = {
+      element: element,
+      resize: event.target.classList.contains("grip"),
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      x: element.x,
+      y: element.y,
+      w: element.w,
+      h: element.h,
+      scale: scale,
+      snapDistance: SNAP_DISTANCE / scale, // canvas pixels
+      lines: snapLines(element),
+      used: {}, // lines that snapped in this drag ("x:540"), never snapped again
+      held: { x: null, y: null } // the snap (and its guide) each axis keeps while near
+    };
+    box.addEventListener("pointermove", moveDrag);
+    box.addEventListener("pointerup", endDrag);
+    box.addEventListener("pointercancel", endDrag);
+  }
+
+  function moveDrag(event) {
+    if (!drag) {
+      return;
+    }
+    var e = drag.element;
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
+    var dx = (event.clientX - drag.startX) / drag.scale;
+    var dy = (event.clientY - drag.startY) / drag.scale;
+    if (drag.resize) {
+      e.w = clamp(Math.round(drag.w + dx), MIN_BOX, CANVAS_W - e.x);
+      e.h = clamp(Math.round(drag.h + dy), MIN_BOX, CANVAS_H - e.y);
+      // Only the moved edges (right, bottom) snap.
+      e.w = clamp(Math.round(e.w + snap("x", [e.x + e.w], e.w, MIN_BOX, CANVAS_W - e.x)),
+        MIN_BOX, CANVAS_W - e.x);
+      e.h = clamp(Math.round(e.h + snap("y", [e.y + e.h], e.h, MIN_BOX, CANVAS_H - e.y)),
+        MIN_BOX, CANVAS_H - e.y);
+    } else {
+      e.x = clamp(Math.round(drag.x + dx), 0, CANVAS_W - e.w);
+      e.y = clamp(Math.round(drag.y + dy), 0, CANVAS_H - e.h);
+      e.x = clamp(Math.round(e.x + snap("x", [e.x, e.x + e.w / 2, e.x + e.w], e.x, 0,
+        CANVAS_W - e.w)), 0, CANVAS_W - e.w);
+      e.y = clamp(Math.round(e.y + snap("y", [e.y, e.y + e.h / 2, e.y + e.h], e.y, 0,
+        CANVAS_H - e.h)), 0, CANVAS_H - e.h);
+    }
+    if (e.x !== drag.x || e.y !== drag.y || e.w !== drag.w || e.h !== drag.h) {
+      changed();
+    }
+    place(e);
+    showPosition(e);
+  }
+
+  function endDrag(event) {
+    var box = event.currentTarget;
+    box.removeEventListener("pointermove", moveDrag);
+    box.removeEventListener("pointerup", endDrag);
+    box.removeEventListener("pointercancel", endDrag);
+    if (box.hasPointerCapture(event.pointerId)) {
+      box.releasePointerCapture(event.pointerId);
+    }
+    if (drag) {
+      release("x");
+      release("y");
+    }
+    drag = null;
+  }
+
+  // The canvas changed size: a running drag continues from where the box and the pointer
+  // are now, with the new scale (and snap distance).
+  function rescale() {
+    if (!drag) {
+      return;
+    }
+    var scale = displayScale();
+    if (!scale) {
+      return;
+    }
+    var e = drag.element;
+    drag.startX = drag.lastX;
+    drag.startY = drag.lastY;
+    drag.x = e.x;
+    drag.y = e.y;
+    drag.w = e.w;
+    drag.h = e.h;
+    drag.scale = scale;
+    drag.snapDistance = SNAP_DISTANCE / scale;
+  }
+
+  // ---- snapping (pointer drags only; keys and number fields never snap) ----
+
+  // Candidate lines in canvas pixels: the canvas centre lines and the edges and centre
+  // lines of every other shown box.
+  function snapLines(moving) {
+    var lines = { x: [CANVAS_W / 2], y: [CANVAS_H / 2] };
+    template.elements.forEach(function (other) {
+      if (other.id === moving.id || !other.enabled) {
+        return;
+      }
+      lines.x.push(other.x, other.x + other.w / 2, other.x + other.w);
+      lines.y.push(other.y, other.y + other.h / 2, other.y + other.h);
+    });
+    return lines;
+  }
+
+  // Returns how far to shift the box on one axis so that one of its own lines
+  // (`positions`, before snapping) sits on a candidate line; 0 for no snap.
+  // `value` is the coordinate the shift applies to (x/y for a move, w/h for a resize)
+  // and `low`..`high` its allowed range: a line the box cannot reach there is skipped.
+  // Each line snaps once per drag: it holds (with its guide) while the pointer stays
+  // within SNAP_DISTANCE screen pixels and is used up once the box leaves it.
+  function snap(axis, positions, value, low, high) {
+    var held = drag.held[axis];
+    if (held) {
+      var shift = held.line - positions[held.index];
+      if (Math.abs(shift) <= drag.snapDistance) {
+        return shift;
+      }
+      release(axis);
+    }
+    var best = null;
+    positions.forEach(function (position, index) {
+      drag.lines[axis].forEach(function (line) {
+        var distance = Math.abs(line - position);
+        var target = Math.round(value + line - position);
+        if (distance <= drag.snapDistance && !drag.used[axis + ":" + line] &&
+            target >= low && target <= high &&
+            (best === null || distance < best.distance)) {
+          best = { line: line, index: index, distance: distance };
+        }
+      });
+    });
+    if (best === null) {
+      return 0;
+    }
+    drag.used[axis + ":" + best.line] = true;
+    best.guide = showGuide(axis, best.line);
+    drag.held[axis] = best;
+    return best.line - positions[best.index];
+  }
+
+  // Ends the snap on one axis and removes its guide.
+  function release(axis) {
+    var held = drag.held[axis];
+    if (held) {
+      held.guide.remove();
+      drag.held[axis] = null;
+    }
+  }
+
+  function showGuide(axis, line) {
+    var guide = node("div", { "class": "ed-guide", "aria-hidden": "true" });
+    var style = guide.style;
+    style.position = "absolute";
+    style.pointerEvents = "none";
+    style.zIndex = "3";
+    style.background = "#ff2ad4";
+    if (axis === "x") {
+      style.top = "0";
+      style.bottom = "0";
+      style.width = "1px";
+      style.left = (line / CANVAS_W) * 100 + "%";
+    } else {
+      style.left = "0";
+      style.right = "0";
+      style.height = "1px";
+      style.top = (line / CANVAS_H) * 100 + "%";
+    }
+    canvas.appendChild(guide);
+    return guide;
+  }
+
+  function nudge(event) {
+    var steps = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1]
+    };
+    var step = steps[event.key];
+    if (!step) {
+      return;
+    }
+    event.preventDefault();
+    var element = find(event.currentTarget.dataset.id);
+    var by = event.shiftKey ? 10 : 1;
+    element.x += step[0] * by;
+    element.y += step[1] * by;
+    fit(element);
+    changed();
+    place(element);
+    showPosition(element);
+  }
+
+  // ---- element list ----
+
+  function drawList() {
+    list.replaceChildren();
+    template.elements.forEach(function (element) {
+      var item = node("li", element.id === selectedId ? { "class": "sel" } : {});
+      var toggle = node("input", { type: "checkbox", "aria-label": "Show " + label(element) });
+      toggle.checked = element.enabled;
+      toggle.addEventListener("change", function () {
+        element.enabled = toggle.checked;
+        changed();
+        place(element);
+      });
+      var pick = node("button", { type: "button", "class": "pick" }, label(element));
+      pick.addEventListener("click", function () {
+        select(element.id);
+        boxes[element.id].focus(); // arrow keys move the box right away
+      });
+      item.appendChild(toggle);
+      item.appendChild(pick);
+      if (element.type === TEXT_TYPE) {
+        var remove = node(
+          "button",
+          { type: "button", "class": "x", "aria-label": "Remove " + label(element) },
+          "×"
+        );
+        remove.addEventListener("click", function () {
+          removeTextBox(element.id);
+        });
+        item.appendChild(remove);
+      }
+      list.appendChild(item);
+    });
+    addButton.disabled = textBoxCount() >= MAX_TEXT_BOXES;
+  }
+
+  function newTextId() {
+    for (var n = 1; ; n++) {
+      if (!find("text" + n)) {
+        return "text" + n;
+      }
+    }
+  }
+
+  function addTextBox() {
+    if (textBoxCount() >= MAX_TEXT_BOXES) {
+      return;
+    }
+    var element = {
+      id: newTextId(),
+      type: TEXT_TYPE,
+      x: 32,
+      y: 900,
+      w: 1016,
+      h: 80,
+      enabled: true,
+      text: "Own text",
+      font: fonts.length ? fonts[0].id : "michroma",
+      color: "#FFFFFF",
+      size: 43,
+      frost: false,
+      frost_blur: 16,
+      frost_tone: 30
+    };
+    template.elements.push(element);
+    changed();
+    drawCanvas();
+    select(element.id);
+  }
+
+  function removeTextBox(id) {
+    template.elements = template.elements.filter(function (e) {
+      return e.id !== id;
+    });
+    if (selectedId === id) {
+      selectedId = null;
+    }
+    changed();
+    drawCanvas();
+    refresh();
+  }
+
+  // ---- settings of the selected element ----
+
+  function field(labelText, input, wide) {
+    var row = node("label", { "class": wide ? "ed-f wide" : "ed-f" });
+    row.appendChild(node("span", {}, labelText));
+    row.appendChild(input);
+    props.appendChild(row);
+    return input;
+  }
+
+  function numberInput(value, low, high, apply) {
+    var input = node("input", {
+      "class": "in",
+      type: "number",
+      min: String(low),
+      max: String(high),
+      step: "1"
+    });
+    input.value = String(value);
+    input.addEventListener("input", function () {
+      var parsed = parseInt(input.value, 10);
+      if (!isNaN(parsed)) {
+        apply(clamp(parsed, low, high));
+        changed();
+      }
+    });
+    input.addEventListener("change", function () {
+      var parsed = parseInt(input.value, 10);
+      if (isNaN(parsed)) {
+        parsed = value;
+      }
+      value = apply(clamp(parsed, low, high));
+      input.value = String(value);
+    });
+    return input;
+  }
+
+  function selectInput(options, value, apply) {
+    var input = node("select", { "class": "in" });
+    var known = options.some(function (option) {
+      return option[0] === value;
+    });
+    var asBool = typeof value === "boolean";
+    if (!known) {
+      options = options.concat([[value, "Removed font (default is used)"]]);
+    }
+    options.forEach(function (option) {
+      input.appendChild(node("option", { value: String(option[0]) }, option[1]));
+    });
+    input.value = String(value);
+    input.addEventListener("change", function () {
+      apply(asBool ? input.value === "true" : input.value);
+      changed();
+    });
+    return input;
+  }
+
+  function checkbox(value, apply) {
+    var input = node("input", { type: "checkbox" });
+    input.checked = value;
+    input.addEventListener("change", function () {
+      apply(input.checked);
+      changed();
+    });
+    return input;
+  }
+
+  function fontOptions() {
+    return fonts.map(function (font) {
+      return [font.id, font.name];
+    });
+  }
+
+  function frostFields(element) {
+    field("Frosted glass behind the box", checkbox(element.frost, function (v) {
+      element.frost = v;
+      drawProps();
+    }));
+    if (!element.frost) {
+      return;
+    }
+    field("Blur strength", numberInput(element.frost_blur, 0, MAX_FROST_BLUR, function (v) {
+      element.frost_blur = v;
+      return v;
+    }));
+    var tone = node("input", {
+      "class": "in",
+      type: "range",
+      min: String(MIN_FROST_TONE),
+      max: String(MAX_FROST_TONE),
+      step: "1",
+      "aria-label": "Tone, from darker to brighter"
+    });
+    tone.value = String(element.frost_tone);
+    tone.addEventListener("input", function () {
+      element.frost_tone = clamp(parseInt(tone.value, 10) || 0, MIN_FROST_TONE, MAX_FROST_TONE);
+      changed();
+    });
+    field("Tone", tone);
+    var scale = node("p", { "class": "muted" });
+    scale.appendChild(node("span", {}, "Darker"));
+    scale.appendChild(node("span", {}, " … "));
+    scale.appendChild(node("span", {}, "Brighter"));
+    props.appendChild(scale);
+  }
+
+  function colorInput(element) {
+    var input = node("input", { type: "color", "class": "in" });
+    input.value = element.color.toLowerCase();
+    input.addEventListener("input", function () {
+      element.color = input.value.toUpperCase();
+      changed();
+    });
+    return input;
+  }
+
+  function positionField(element, key, labelText) {
+    var horizontal = key === "x" || key === "w";
+    var limit = horizontal ? CANVAS_W : CANVAS_H;
+    var input = numberInput(element[key], key === "w" || key === "h" ? MIN_BOX : 0, limit,
+      function (v) {
+        element[key] = v;
+        fit(element);
+        place(element);
+        return element[key];
+      });
+    positionFields[key] = field(labelText, input);
+  }
+
+  function showPosition(element) {
+    ["x", "y", "w", "h"].forEach(function (key) {
+      if (positionFields[key]) {
+        positionFields[key].value = String(element[key]);
+      }
+    });
+  }
+
+  function textFields(element) {
+    // No maxlength: browsers count UTF-16 units, the server counts characters.
+    var text = node("textarea", { "class": "in" });
+    text.value = element.text;
+    text.addEventListener("input", function () {
+      var characters = Array.from(text.value);
+      if (characters.length > MAX_TEXT_LENGTH) {
+        text.value = characters.slice(0, MAX_TEXT_LENGTH).join("");
+      }
+      element.text = text.value;
+      changed();
+      place(element);
+      if (element.type === TEXT_TYPE) {
+        drawList();
+      }
+    });
+    field("Text", text, true);
+    props.appendChild(node("p", { "class": "muted" }, "Placeholders: " + PLACEHOLDERS));
+    field("Font", selectInput(fontOptions(), element.font, function (v) {
+      element.font = v;
+    }));
+    field("Colour", colorInput(element));
+    field("Size (px)", numberInput(element.size, MIN_SIZE, MAX_SIZE, function (v) {
+      element.size = v;
+      return v;
+    }));
+    if (element.type === "date") {
+      field("Date format", selectInput(DATE_FORMATS, template.date_format, function (v) {
+        template.date_format = v;
+      }));
+    }
+  }
+
+  function lineupFields(element) {
+    var style = template.lineup;
+    field("Name font", selectInput(fontOptions(), style.name_font, function (v) {
+      style.name_font = v;
+    }));
+    field("Detail font", selectInput(fontOptions(), style.detail_font, function (v) {
+      style.detail_font = v;
+    }));
+    field("Colour", colorInput(element));
+    field("Largest name (px)", numberInput(style.max_name_size, MIN_SIZE, MAX_SIZE,
+      function (v) {
+        style.max_name_size = v;
+        return v;
+      }));
+    field("Time format", selectInput(TIME_FORMATS, template.time_format, function (v) {
+      template.time_format = v;
+    }));
+    field("Show genre", checkbox(style.show_genre, function (v) {
+      style.show_genre = v;
+    }));
+    field("Show DJ logos", checkbox(style.show_logos, function (v) {
+      style.show_logos = v;
+    }));
+    field("Logo side", selectInput(LOGO_SIDES, style.logo_side, function (v) {
+      style.logo_side = v;
+    }));
+    field("Time and genre", selectInput(DETAIL_POSITIONS, style.detail_above, function (v) {
+      style.detail_above = v;
+    }));
+    field("Two columns above (DJs)", numberInput(style.two_column_above, 1,
+      MAX_TWO_COLUMN_ABOVE, function (v) {
+        style.two_column_above = v;
+        return v;
+      }));
+  }
+
+  function drawProps() {
+    props.replaceChildren();
+    positionFields = {};
+    var element = selectedId === null ? null : find(selectedId);
+    heading.textContent = element ? "Selected: " + label(element) : "Selected: nothing";
+    if (!element) {
+      props.appendChild(node("p", { "class": "muted" }, "Click a box or an element to edit it."));
+      return;
+    }
+    if (element.type === "lineup") {
+      lineupFields(element);
+    } else if (TEXT_KINDS.indexOf(element.type) >= 0) {
+      textFields(element);
+    }
+    positionField(element, "x", "X");
+    positionField(element, "y", "Y");
+    positionField(element, "w", "Width");
+    positionField(element, "h", "Height");
+    frostFields(element);
+  }
+
+  function refresh() {
+    drawList();
+    drawProps();
+    template.elements.forEach(place);
+  }
+
+  function select(id) {
+    selectedId = id;
+    refresh();
+  }
+
+  // ---- whole poster ----
+
+  darken.value = String(template.darken);
+  darken.max = String(MAX_DARKEN);
+  darken.addEventListener("input", function () {
+    var parsed = parseInt(darken.value, 10);
+    if (!isNaN(parsed)) {
+      template.darken = clamp(parsed, 0, MAX_DARKEN);
+      changed();
+    }
+  });
+  darken.addEventListener("change", function () {
+    darken.value = String(template.darken);
+  });
+  outline.checked = template.outline;
+  outline.addEventListener("change", function () {
+    template.outline = outline.checked;
+    changed();
+  });
+
+  fontOptions().forEach(function (option) {
+    fontAll.appendChild(node("option", { value: option[0] }, option[1]));
+  });
+  fontAllApply.disabled = !fonts.length;
+  fontAllApply.addEventListener("click", function () {
+    if (!fontAll.value) {
+      return;
+    }
+    template.elements.forEach(function (element) {
+      if ("font" in element) {
+        element.font = fontAll.value;
+      }
+    });
+    template.lineup.name_font = fontAll.value;
+    template.lineup.detail_font = fontAll.value;
+    changed();
+    drawProps();
+  });
+
+  // ---- preview ----
+
+  function testCount() {
+    var parsed = parseInt(count.value, 10);
+    return clamp(isNaN(parsed) ? 1 : parsed, 1, MAX_PREVIEW_COUNT);
+  }
+
+  function setCount(value) {
+    count.value = String(clamp(value, 1, MAX_PREVIEW_COUNT));
+  }
+
+  // The test lineup and the event are not part of the template, but they change the
+  // preview: same debounced, single-flight path as template edits.
+  minus.addEventListener("click", function () {
+    setCount(testCount() - 1);
+    schedulePreview();
+  });
+  plus.addEventListener("click", function () {
+    setCount(testCount() + 1);
+    schedulePreview();
+  });
+  count.addEventListener("input", schedulePreview);
+  count.addEventListener("change", function () {
+    setCount(testCount());
+    schedulePreview();
+  });
+  eventPicker.addEventListener("change", function () {
+    var sample = eventPicker.value === "";
+    count.disabled = !sample;
+    minus.disabled = !sample;
+    plus.disabled = !sample;
+    schedulePreview();
+  });
+
+  function showStatus(text, ok) {
+    status.textContent = text;
+    status.className = ok ? "" : "msg err";
+  }
+
+  // Live preview: PREVIEW_DELAY after the last template change. One request at a time
+  // (the server renders previews one after another); a change made while a request is
+  // in flight sends the newest template once that request is done.
+  function schedulePreview() {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(function () {
+      previewTimer = null;
+      if (previewPending) {
+        previewQueued = true;
+      } else {
+        preview();
+      }
+    }, PREVIEW_DELAY);
+  }
+
+  function cancelScheduledPreview() {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+  }
+
+  // Previews stay quiet in the status line (a live region); only errors show, and the
+  // next successful preview clears them.
+  function preview() {
+    if (previewPending) {
+      previewQueued = true;
+      return;
+    }
+    previewPending = true;
+    var body = new FormData();
+    body.append("csrf", csrf);
+    body.append("template", JSON.stringify(template));
+    body.append("count", eventPicker.value === "" ? String(testCount()) : "");
+    body.append("event", eventPicker.value);
+    fetch("/poster/preview", { method: "POST", body: body, credentials: "same-origin" })
+      .then(function (response) {
+        var type = response.headers.get("Content-Type") || "";
+        if (response.ok && type.indexOf("image/jpeg") === 0) {
+          return response.blob().then(function (blob) {
+            if (previewUrl) {
+              URL.revokeObjectURL(previewUrl);
+            }
+            previewUrl = URL.createObjectURL(blob);
+            background.src = previewUrl;
+            background.hidden = false;
+            if (status.className) {
+              showStatus("", true); // the error no longer applies
+            }
+          });
+        }
+        if (type.indexOf("text/plain") === 0) {
+          return response.text().then(function (text) {
+            showStatus(text, false);
+          });
+        }
+        showStatus("The preview could not be made. Reload the page and try again.", false);
+        return null;
+      })
+      .catch(function () {
+        showStatus("The preview could not be made. Check the connection and try again.", false);
+      })
+      .then(function () {
+        previewPending = false;
+        if (previewQueued) {
+          previewQueued = false;
+          preview();
+        }
+      });
+  }
+
+  // ---- full screen ----
+  // The whole editor block (bar, list, canvas, settings) goes full screen with the
+  // Fullscreen API; where that is missing or refused, the same layout is shown as a fixed
+  // overlay ("fs-over") over the window. Esc leaves both. The bar's Save button submits
+  // the save form (form="pe-save"), so the save handler below writes the template.
+
+  function showFullScreen(on, overlay) {
+    wrap.classList.toggle("fs", on);
+    wrap.classList.toggle("fs-over", on && overlay);
+    document.body.classList.toggle("pe-lock", on && overlay);
+    rescale();
+  }
+
+  function showOverlay() {
+    showFullScreen(true, true);
+    fsExit.focus();
+  }
+
+  function enterFullScreen() {
+    if (!wrap.requestFullscreen || !document.fullscreenEnabled) {
+      showOverlay();
+      return;
+    }
+    var request = wrap.requestFullscreen();
+    if (request && request.then) {
+      request.then(function () {
+        showFullScreen(true, false); // the bar may still be hidden until fullscreenchange
+        fsExit.focus();
+      }, showOverlay);
+    }
+  }
+
+  // Back to the page layout; the full screen button gets the focus once it is shown.
+  function leaveFullScreen() {
+    showFullScreen(false, false);
+    fsButton.focus();
+  }
+
+  function exitFullScreen() {
+    if (document.fullscreenElement === wrap) {
+      document.exitFullscreen(); // fullscreenchange restores the page layout
+    } else {
+      leaveFullScreen();
+    }
+  }
+
+  fsButton.addEventListener("click", enterFullScreen);
+  fsExit.addEventListener("click", exitFullScreen);
+  document.addEventListener("fullscreenchange", function () {
+    if (document.fullscreenElement === wrap) {
+      showFullScreen(true, false);
+    } else if (wrap.classList.contains("fs") && !wrap.classList.contains("fs-over")) {
+      leaveFullScreen(); // the exit button, Esc or the browser's own controls
+    }
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && wrap.classList.contains("fs-over")) {
+      event.preventDefault();
+      exitFullScreen();
+    }
+  });
+  window.addEventListener("resize", rescale);
+
+  // ---- save, reset, leaving ----
+
+  saveForm.addEventListener("submit", function () {
+    saveForm.querySelector('input[name="template"]').value = JSON.stringify(template);
+    leaving = true;
+    cancelScheduledPreview();
+    previewQueued = false;
+  });
+  resetForm.addEventListener("submit", function () {
+    // Sent along so Cancel on the confirmation can bring the edits back.
+    resetForm.querySelector('input[name="template"]').value = JSON.stringify(template);
+    leaving = true;
+    cancelScheduledPreview();
+    previewQueued = false;
+  });
+  window.addEventListener("beforeunload", function (event) {
+    if (dirty && !leaving) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+  addButton.addEventListener("click", addTextBox);
+
+  drawCanvas();
+  refresh();
+  preview();
+})();

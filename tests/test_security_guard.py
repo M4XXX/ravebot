@@ -81,7 +81,7 @@ def test_every_cog_with_slash_commands_has_its_own_admin_check() -> None:
         assert cls.cog_slash_command_check is not commands.Cog.cog_slash_command_check, (
             f"{cls.__name__} has slash commands but no cog_slash_command_check"
         )
-    assert with_commands >= 4
+    assert with_commands >= 6
 
 
 @pytest.mark.asyncio
@@ -149,6 +149,11 @@ async def test_every_admin_page_route_needs_a_login() -> None:
             raw = info.get("path") or info.get("formatter")
             if raw is None or raw == "/login" or route.method in ("HEAD", "*"):
                 continue
+            if raw == "/static/login.js":
+                # Public on purpose: the login page's password toggle, no data.
+                resp = await client.get(raw, allow_redirects=False)
+                assert resp.status == 200 and resp.content_type == "text/javascript"
+                continue
             path = raw.replace("{id}", "1").replace("{uid}", "x")
             resp = await client.request(
                 route.method, path, data={"csrf": "x"}, allow_redirects=False
@@ -158,6 +163,34 @@ async def test_every_admin_page_route_needs_a_login() -> None:
             )
             checked += 1
         assert checked >= 30
+        seen = {
+            (r.method, r.resource.get_info().get("path")) for r in app.router.routes()
+        }
+        assert {("GET", "/admins"), ("GET", "/data"), ("GET", "/sync"), ("GET", "/djs/add")} <= seen
+
+
+@pytest.mark.asyncio
+async def test_poster_routes_are_registered_and_need_a_login() -> None:
+    async with _web_client() as (app, client):
+        found = {
+            (route.method, route.resource.get_info().get("path"))
+            for route in app.router.routes()
+        }
+        wanted = {
+            ("GET", "/poster"),
+            ("GET", "/announcements/general"),
+            ("GET", "/announcements/start"),
+            ("POST", "/poster/settings"),
+            ("POST", "/djs/check"),
+            ("POST", "/djs/preview/poster"),
+            ("GET", "/poster/assets/image"),
+            ("GET", "/static/dj-form.js"),
+            ("GET", "/static/admin-forms.js"),
+        }
+        assert wanted <= found
+        for method, path in sorted(wanted):
+            resp = await client.request(method, path, data={"csrf": "x"}, allow_redirects=False)
+            assert resp.status == 303 and resp.headers["Location"] == "/login"
 
 
 @pytest.mark.asyncio
@@ -187,6 +220,7 @@ ADMIN_VIEWS = {
     "bot.cogs.admin": {"_ConfirmDelete", "_ConfirmCancelEvent"},
     "bot.ui.log_reply": {"LogReplyView", "ReplyModal"},
     "bot.ui.management_lineup": {"ManagementInfoView"},
+    "bot.ui.poster_review": {"PosterReviewView"},
     "bot.ui.schedule_views": {"ApplyChangesView"},
     "bot.ui.setup_rules": {"RuleModal"},
     "bot.ui.setup_wizard": {"SetupWizardView", "ValuesModal"},
@@ -245,7 +279,7 @@ def test_user_views_never_read_another_persons_data_by_id() -> None:
 ANSWER_MODULES = [
     "cogs/admin.py", "cogs/schedule_cog.py", "cogs/setup.py", "cogs/admins_cog.py",
     "ui/management_lineup.py", "ui/schedule_views.py", "ui/log_reply.py", "ui/setup_rules.py",
-    "cogs/announcements_cog.py",
+    "cogs/announcements_cog.py", "ui/poster_review.py", "cogs/poster_cog.py",
 ]
 # A public answer is allowed only here: the setup wizard message must stay editable after
 # restarts, which an ephemeral message does not.

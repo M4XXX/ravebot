@@ -1,0 +1,195 @@
+import datetime
+from dataclasses import replace
+
+import pytest
+
+from bot.notion.models import EventInfo, SlotInfo
+from bot.poster.data import (
+    PosterData,
+    SlotData,
+    build_poster_data,
+    fill_placeholders,
+    input_digest,
+    sample_data,
+    sample_logo,
+)
+from bot.poster.fonts import FontLibrary
+from bot.poster.template import Template, default_template
+
+ZONE = "Europe/Berlin"
+
+
+@pytest.fixture(scope="module")
+def fonts() -> FontLibrary:
+    return FontLibrary()
+
+
+def _event(**changes) -> EventInfo:
+    slots = tuple(
+        SlotInfo(f"s{n}", n, f"dj{n}", f"Notion DJ {n}", 100 + n) for n in range(1, 4)
+    )
+    event = EventInfo(
+        page_id="uid1",
+        event_id="2026-11-14 Rave Night",
+        date=datetime.date(2026, 11, 14),
+        status="Planned",
+        genre="Techno",
+        notes="Bring water",
+        slot_count=3,
+        start=datetime.time(21, 0),
+        slot_minutes=90,
+        slots=slots,
+        location="Club Void",
+    )
+    return replace(event, **changes)
+
+
+NAMES = {101: "Alpha", 102: "Bravo", 103: "Charlie"}
+LOGOS = {101: b"logo-a"}
+
+
+def _texts(template: Template, **changes) -> dict[str, str]:
+    return build_poster_data(_event(**changes), NAMES, LOGOS, template, ZONE).texts
+
+
+def test_build_data_placeholders():
+    template = default_template()
+    texts = _texts(template)
+    assert texts["title"] == "Rave Night"
+    assert texts["date"] == "Saturday 14.11.2026 · CET"
+    assert texts["subtitle"] == "Club Void"
+    assert texts["footer"] == "Please use an optimized Avatar"
+    assert _texts(template, location=None)["subtitle"] == ""
+    assert _texts(template, location="")["subtitle"] == ""
+
+    data = build_poster_data(_event(), NAMES, LOGOS, template, ZONE)
+    assert data.slots == (
+        SlotData("21:00", "Alpha", "Techno", b"logo-a"),
+        SlotData("22:30", "Bravo", "Techno", None),
+        SlotData("00:00", "Charlie", "Techno", None),
+    )
+    twelve = build_poster_data(
+        _event(), NAMES, LOGOS, replace(template, time_format="12h"), ZONE
+    )
+    assert [s.time for s in twelve.slots] == ["9pm", "10:30pm", "12am"]
+
+
+def test_names_fall_back_to_the_slot_name():
+    data = build_poster_data(_event(), {}, {}, default_template(), ZONE)
+    assert [s.name for s in data.slots] == ["Notion DJ 1", "Notion DJ 2", "Notion DJ 3"]
+
+
+def test_placeholder_rules():
+    values = {"genre": "", "location": "Void", "dj_count": "3"}
+    assert fill_placeholders("{genre} · {location}", values) == "Void"
+    assert fill_placeholders("{location} · {genre}", values) == "Void"
+    assert fill_placeholders("{location} · {genre} · {dj_count} DJs", values) == "Void · 3 DJs"
+    assert fill_placeholders("{unknown} {location}", values) == "{unknown} Void"
+    assert fill_placeholders("{genre}", values) == ""
+
+
+def test_other_formats_and_placeholders():
+    template = default_template()
+    title = next(e for e in template.elements if e.id == "title")
+    custom = replace(title, text="{start_time} {genre} {notes} {dj_count} {timezone}")
+    elements = tuple(custom if e.id == "title" else e for e in template.elements)
+    texts = _texts(replace(template, elements=elements, date_format="iso"))
+    assert texts["title"] == "21:00 Techno Bring water 3 CET"
+    assert texts["date"] == "2026-11-14 · CET"
+    texts = _texts(replace(template, elements=elements, date_format="dmy", time_format="12h"))
+    assert texts["title"].startswith("9pm ")
+    assert texts["date"] == "14.11.2026 · CET"
+    summer = _texts(template, date=datetime.date(2026, 7, 4))
+    assert summer["date"] == "Saturday 04.07.2026 · CEST"
+
+
+def test_sample_data_counts():
+    for count in (1, 6, 20, 100):
+        data = sample_data(count, default_template())
+        assert len(data.slots) == count
+        assert all(s.name and s.time for s in data.slots)
+        assert data.texts["title"]
+
+
+def test_digest_changes_only_with_content(fonts: FontLibrary):
+    template = default_template()
+    assets = {"club_logo": b"club", "qr": b"qr"}
+
+    def digest(event=None, names=NAMES, logos=LOGOS, tpl=template, assets=assets) -> str:
+        data = build_poster_data(event or _event(), names, logos, tpl, ZONE)
+        return input_digest(data, tpl, assets, fonts)
+
+    base = digest()
+    assert digest() == base
+    assert digest(names={**NAMES, 101: "Alphonse"}) != base
+    assert digest(logos={101: b"other"}) != base
+    assert digest(event=_event(event_id="2026-11-14 Other Night")) != base
+    title = next(e for e in template.elements if e.id == "title")
+    red = tuple(replace(title, color="#FF0000") if e is title else e for e in template.elements)
+    assert digest(tpl=replace(template, elements=red)) != base
+    assert digest(assets={**assets, "qr": b"qr2"}) != base
+    assert digest(event=_event(notes="Something else")) == base
+
+
+def test_digest_includes_used_font_files():
+    from tests.poster.test_fonts import FONT_DIR
+
+    data = PosterData(texts={"title": "x"}, slots=())
+    template = default_template()
+    title = next(e for e in template.elements if e.id == "title")
+    elements = tuple(replace(title, font="mine") if e is title else e for e in template.elements)
+    custom = replace(template, elements=elements)
+    one = FontLibrary({"mine": (FONT_DIR / "orbitron.ttf").read_bytes()})
+    two = FontLibrary({"mine": (FONT_DIR / "audiowide.ttf").read_bytes()})
+    assert input_digest(data, custom, {}, one) != input_digest(data, custom, {}, two)
+    # A builtin id cannot be replaced by an upload.
+    same = FontLibrary({"michroma": (FONT_DIR / "audiowide.ttf").read_bytes()})
+    assert input_digest(data, template, {}, same) == input_digest(data, template, {}, one)
+
+
+def _with(template: Template, element_id: str, **changes) -> Template:
+    elements = tuple(
+        replace(e, **changes) if e.id == element_id else e for e in template.elements
+    )
+    return replace(template, elements=elements)
+
+
+def test_digest_ignores_content_that_is_not_drawn(fonts: FontLibrary):
+    from bot.poster.template import Element
+
+    note_box = Element("text1", "text", 32, 1500, 1016, 60, enabled=False, text="{notes}")
+    template = default_template()
+    template = replace(template, elements=(*template.elements, note_box))
+
+    def digest(tpl, event=None, logos=LOGOS, assets=None) -> str:
+        data = build_poster_data(event or _event(), NAMES, logos, tpl, ZONE)
+        return input_digest(data, tpl, assets or {"club_logo": b"c", "qr": b"q"}, fonts)
+
+    # Disabled text element using {notes}.
+    assert digest(template) == digest(template, event=_event(notes="Other"))
+    enabled = _with(template, "text1", enabled=True)
+    assert digest(enabled) != digest(enabled, event=_event(notes="Other"))
+    # Disabled club logo and QR code.
+    hidden = _with(_with(template, "club_logo", enabled=False), "qr", enabled=False)
+    assert digest(hidden) == digest(hidden, assets={"club_logo": b"c2", "qr": b"q2"})
+    assert digest(template) != digest(template, assets={"club_logo": b"c2", "qr": b"q2"})
+    # Disabled lineup: names, logos and slot times are not drawn.
+    no_lineup = _with(template, "lineup", enabled=False)
+    assert digest(no_lineup) == digest(no_lineup, logos={}, event=_event(slot_minutes=30))
+    assert digest(template) != digest(template, event=_event(slot_minutes=30))
+
+
+def test_sample_data_has_logos():
+    data = sample_data(20, default_template())
+    assert len(data.slots) == 20
+    for slot in data.slots:
+        assert slot.logo is not None
+        assert slot.logo.startswith(b"\x89PNG")
+
+
+def test_sample_logos_differ_by_colour():
+    assert sample_logo(1) != sample_logo(2)
+
+
+def test_sample_logo_is_cached():
+    assert sample_logo(3) is sample_logo(3)

@@ -1,0 +1,411 @@
+"""Data and settings of the Poster page of the admin page.
+
+The first server is the only one the bot serves (as for the announcements page).
+"""
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import disnake
+
+from bot.context import BotContext
+from bot.db import events as db_events
+from bot.db import posters as db_posters
+from bot.db.posters import AssetInfo
+from bot.notion.models import EventInfo
+from bot.poster.data import PosterData, sample_data, sample_data_with_dj
+from bot.poster.dim import render_dimmed
+from bot.poster.fonts import BUILTIN_IDS, check_font
+from bot.poster.render import render
+from bot.poster.template import Template, TemplateError, default_template, from_json, to_json
+from bot.results import ActionResult
+from bot.services import poster_settings
+from bot.services.announcement_template import GENERAL, START
+from bot.services.dj_admin import logo_error_text, parse_discord_id
+from bot.services.lineup import future_events
+from bot.services.logo import LogoError, process_logo_async
+from bot.timezone import local_today
+from bot.ui import texts
+
+logger = logging.getLogger(__name__)
+
+SHOWN_EVENTS = 10
+CHANNEL_FORMAT = "The channel ID must be a number. Copy it from Discord (developer mode)."
+NO_TEXT_CHANNEL = "There is no text channel with this ID on the server."
+CHANNEL_UNREADABLE = "I cannot read the history of this channel: {missing}"
+SETTINGS_SAVED = "Poster settings saved."
+SAVE_FAILED = "The poster settings could not be saved. Please try again."
+TEMPLATE_SAVED = "Poster template saved."
+TEMPLATE_RESET = "Poster template reset to the default."
+TEMPLATE_SAVE_FAILED = "The poster template could not be saved. Please try again."
+TEMPLATE_CHECK_FAILED = "The poster template could not be checked. Please try again."
+PREVIEW_COUNT = "The number of DJs must be a number from 1 to 100."
+PREVIEW_NO_EVENT = "This event no longer exists."
+PREVIEW_FAILED = "The preview could not be made. Please try again."
+DJ_PREVIEW_NO_NAME = "Enter the DJ name to see the preview."
+MAX_DJ_NAME = 80
+ASSET_SAVED = "Saved."
+ASSET_REMOVED = "Removed."
+ASSET_FAILED = "The file could not be saved. Please try again."
+ASSET_KIND = "Choose what to upload: club logo, QR code or font."
+ASSET_NO_FILE = "Choose a file first."
+ASSET_UNKNOWN = "This file no longer exists."
+IMAGE_INVALID = "The image is not usable. Use a PNG or JPEG under 5 MB."
+FONT_INVALID = "This is not a usable font. Use a TTF or OTF file."
+FONT_TOO_BIG = "The font is too big. Use a file under 5 MB."
+FONT_LIMIT = "There are already 10 fonts. Remove one first."
+IMAGE_KINDS = ("club_logo", "qr")
+MAX_FONT_BYTES = 5 * 1024 * 1024
+MAX_FONTS = 10
+MAX_ASSET_NAME = 100
+DEFAULT_PREVIEW_COUNT = 6
+MAX_PREVIEW_COUNT = 100
+
+
+class PreviewError(ValueError):
+    """The preview input is refused; the text is shown to the admin."""
+
+
+@dataclass(frozen=True)
+class PosterPageData:
+    """What the Poster page shows and the editor needs."""
+
+    settings: poster_settings.PosterSettings
+    channel_name: str | None
+    missing: list[str]  # unmet requirements, one sentence each
+    template_json: str  # the stored template, or the default
+    font_ids: list[str]  # shipped fonts, then `upload:<asset id>` of uploaded fonts
+    assets: list[AssetInfo]
+    events: list[EventInfo]  # upcoming events for the preview, nearest first
+
+
+class PosterPageService:
+    def __init__(self, ctx: BotContext, bot: Any) -> None:
+        self._ctx = ctx
+        self._bot = bot
+        self._preview_lock = asyncio.Lock()  # one preview renders at a time
+
+    def _target(self) -> tuple[Any, Any] | None:
+        """(db, guild) of the first server, or None while the bot is not ready."""
+        if not self._bot.guilds or self._ctx.db is None:
+            return None
+        return self._ctx.db, self._bot.guilds[0]
+
+    async def _template_json(self, db: Any, guild_id: int) -> str:
+        raw = await db_posters.get_template(db, guild_id)
+        if raw:
+            try:
+                from_json(raw)
+                return raw
+            except TemplateError:
+                logger.warning("Poster page: stored template unreadable, default shown")
+        return to_json(default_template())
+
+    async def _events(self, db: Any) -> list[EventInfo]:
+        try:
+            return future_events(await db_events.list_events(db), local_today())[:SHOWN_EVENTS]
+        except Exception:
+            logger.warning("Could not read the events for the poster page", exc_info=True)
+            return []
+
+    async def page_data(self) -> PosterPageData | None:
+        """The page data, or None while the bot is not ready."""
+        target = self._target()
+        if target is None:
+            return None
+        db, guild = target
+        settings = await poster_settings.load(db, guild.id, self._ctx.poster_intent)
+        channel = None if settings.channel_id is None else guild.get_channel(settings.channel_id)
+        name = getattr(channel, "name", None)
+        assets = await db_posters.list_assets(db, guild.id)
+        return PosterPageData(
+            settings=settings,
+            channel_name=name if isinstance(name, str) else None,
+            missing=await poster_settings.missing_requirements(db, guild, settings),
+            template_json=await self._template_json(db, guild.id),
+            font_ids=[*BUILTIN_IDS, *(f"upload:{a.id}" for a in assets if a.kind == "font")],
+            assets=assets,
+            events=await self._events(db),
+        )
+
+    def _check_channel(self, guild: Any, raw: str, stored: int | None) -> int | None | str:
+        """The channel id (None clears it), or the error text.
+
+        The stored channel is not checked again, so the switches can still be saved
+        after that channel is gone.
+        """
+        text = raw.strip()
+        if not text:
+            return None
+        channel_id = parse_discord_id(text)
+        if channel_id is None:
+            return CHANNEL_FORMAT
+        if channel_id == stored:
+            return channel_id
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, disnake.TextChannel):
+            return NO_TEXT_CHANNEL
+        if not poster_settings.can_read_images(channel, guild.me):
+            perms = channel.permissions_for(guild.me)
+            missing = [
+                label
+                for attr, label in (
+                    ("view_channel", "View Channel"),
+                    ("read_message_history", "Read Message History"),
+                )
+                if not getattr(perms, attr, False)
+            ]
+            return texts.poster_missing_permission(", ".join(missing), channel.name)
+        return channel_id
+
+    async def save_settings(self, raw: dict[str, str]) -> ActionResult:
+        """Image channel (empty clears it, absent keeps it) and the three switches
+        (a key present means on)."""
+        target = self._target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            current = await poster_settings.load(db, guild.id, self._ctx.poster_intent)
+        except Exception:
+            logger.exception("Could not save the poster settings")
+            return ActionResult(False, SAVE_FAILED)
+        channel = current.channel_id
+        if "channel" in raw:
+            checked = self._check_channel(guild, raw["channel"], current.channel_id)
+            if isinstance(checked, str):
+                return ActionResult(False, checked)
+            channel = checked
+        try:
+            if channel != current.channel_id:
+                await poster_settings.set_channel(db, guild.id, channel)
+            if ("enabled" in raw) != current.enabled:
+                await poster_settings.set_enabled(db, guild.id, "enabled" in raw)
+            for kind, was in ((GENERAL, current.general), (START, current.start)):
+                if (kind in raw) != was:
+                    await poster_settings.set_kind(db, guild.id, kind, kind in raw)
+        except Exception:
+            logger.exception("Could not save the poster settings")
+            return ActionResult(False, SAVE_FAILED)
+        return ActionResult(True, SETTINGS_SAVED)
+
+    # --- template -----------------------------------------------------------
+
+    @staticmethod
+    def parse_template(raw: str) -> Template:
+        """The template of the editor text; raises TemplateError."""
+        return from_json(raw)
+
+    async def affected(self, template: Template) -> int | None:
+        """How many events get a new review with this template, None on failure."""
+        poster_service = self._ctx.poster_service
+        if poster_service is None:
+            return 0
+        try:
+            return await poster_service.affected_events(template)
+        except Exception:
+            logger.exception("Could not count the events a poster template changes")
+            return None
+
+    async def store_template(self, template: Template) -> ActionResult:
+        """Store the template and schedule the posters to be checked again."""
+        target = self._target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            await db_posters.save_template(db, guild.id, to_json(template))
+        except Exception:
+            logger.exception("Could not save the poster template")
+            return ActionResult(False, TEMPLATE_SAVE_FAILED)
+        if self._ctx.poster_service is not None:
+            self._ctx.poster_service.notify_changed()
+        return ActionResult(True, TEMPLATE_SAVED)
+
+    # --- preview ------------------------------------------------------------
+
+    @staticmethod
+    def _count(raw: str) -> int | None:
+        text = raw.strip()
+        if not text:
+            return None
+        if not (text.isascii() and text.isdigit()) or not 1 <= int(text) <= MAX_PREVIEW_COUNT:
+            raise PreviewError(PREVIEW_COUNT)
+        return int(text)
+
+    async def _background(self, db: Any, guild: Any, event_id: str | None) -> bytes | None:
+        """The event's stored background, else the newest collected image, else None."""
+        try:
+            if event_id:
+                latest = await db_posters.latest_poster(db, event_id)
+                if latest is not None:
+                    copy = await db_posters.get_background_copy(db, latest.id)
+                    if copy:
+                        return copy
+            poster_service = self._ctx.poster_service
+            settings = await poster_settings.load(db, guild.id, self._ctx.poster_intent)
+            if poster_service is not None and settings.channel_id is not None:
+                return await poster_service.backgrounds.newest(guild.id, settings.channel_id)
+        except Exception:
+            logger.warning("Poster preview: no background available", exc_info=True)
+        return None
+
+    async def preview(self, raw_template: str, raw_count: str, event_id: str) -> bytes:
+        """The preview JPEG. Raises TemplateError and PreviewError for refused input.
+
+        A count shows that many sample DJs; otherwise the chosen event; with neither,
+        6 samples. Renders one at a time, outside the event loop.
+        """
+        template = from_json(raw_template)
+        count = self._count(raw_count)
+        target = self._target()
+        poster_service = self._ctx.poster_service
+        if target is None or poster_service is None:
+            raise PreviewError(texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        async with self._preview_lock:
+            event = None
+            if count is None and event_id:
+                events = await db_events.list_events(db)
+                event = next((e for e in events if e.page_id == event_id), None)
+                if event is None:
+                    raise PreviewError(PREVIEW_NO_EVENT)
+            return await self._draw(
+                db, guild, template, event,
+                lambda: sample_data(count or DEFAULT_PREVIEW_COUNT, template),
+                event_id if event else None,
+            )
+
+    async def _draw(
+        self,
+        db: Any,
+        guild: Any,
+        template: Template,
+        event: EventInfo | None,
+        sample: Callable[[], PosterData],
+        background_event: str | None,
+        draw: Callable[..., bytes] | None = None,
+    ) -> bytes:
+        """Render the event's data, else `sample()`; the caller holds the preview lock."""
+        poster_service = self._ctx.poster_service
+        try:
+            parts = (
+                None if poster_service is None
+                else await poster_service.preview_inputs(template, event)
+            )
+            if parts is None:
+                raise PreviewError(texts.SCHEDULE_NOT_READY)
+            data, assets, fonts = parts
+            if data is None:
+                data = sample()
+            background = await self._background(db, guild, background_event)
+            drawer = draw or render
+            return await asyncio.to_thread(drawer, data, template, background, assets, fonts)
+        except PreviewError:
+            raise
+        except Exception:
+            logger.exception("Poster preview failed")
+            raise PreviewError(PREVIEW_FAILED) from None
+
+    async def dj_preview(self, name: str, logo: bytes | None) -> bytes:
+        """The stored template with three sample slots, the new DJ in slot 2.
+
+        Raises PreviewError (also for an unusable logo). Works with posters switched off;
+        the logo is processed and the poster drawn under the editor preview's lock. The
+        sample DJs 1 and 3 are dimmed.
+        """
+        shown = " ".join(name.split())[:MAX_DJ_NAME]
+        if not shown:
+            raise PreviewError(DJ_PREVIEW_NO_NAME)
+        target = self._target()
+        if target is None or self._ctx.poster_service is None:
+            raise PreviewError(texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        async with self._preview_lock:
+            if logo:
+                try:
+                    logo = await process_logo_async(logo)
+                except LogoError as exc:
+                    raise PreviewError(logo_error_text(exc)) from None
+            try:
+                template = from_json(await self._template_json(db, guild.id))
+            except TemplateError:
+                raise PreviewError(PREVIEW_FAILED) from None
+            return await self._draw(
+                db, guild, template, None, lambda: sample_data_with_dj(template, shown, logo),
+                None, render_dimmed,
+            )
+
+    # --- uploads ------------------------------------------------------------
+
+    async def add_asset(self, kind: str, filename: str, data: bytes | None) -> ActionResult:
+        """Store the club logo or QR code (replacing the old one) or add a font."""
+        if kind not in (*IMAGE_KINDS, "font"):
+            return ActionResult(False, ASSET_KIND)
+        if not data:
+            return ActionResult(False, ASSET_NO_FILE)
+        target = self._target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        if kind == "font":
+            if len(data) > MAX_FONT_BYTES:
+                return ActionResult(False, FONT_TOO_BIG)
+            if not await asyncio.to_thread(check_font, data):
+                return ActionResult(False, FONT_INVALID)
+        else:
+            try:
+                data = await process_logo_async(data)
+            except LogoError:
+                return ActionResult(False, IMAGE_INVALID)
+        name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()[:MAX_ASSET_NAME] or kind
+        try:
+            if kind == "font":
+                assets = await db_posters.list_assets(db, guild.id)
+                if sum(a.kind == "font" for a in assets) >= MAX_FONTS:
+                    return ActionResult(False, FONT_LIMIT)
+            await db_posters.put_asset(db, guild.id, kind, name, data)
+        except Exception:
+            logger.exception("Could not store a poster asset")
+            return ActionResult(False, ASSET_FAILED)
+        self._changed()
+        return ActionResult(True, ASSET_SAVED)
+
+    async def asset_image(self, raw_id: str) -> bytes | None:
+        """The PNG of an uploaded club logo or QR code, for its card; None when unknown."""
+        text = raw_id.strip()
+        if not (text.isascii() and text.isdigit()) or int(text) > 2**31 - 1:
+            return None
+        target = self._target()
+        if target is None:
+            return None
+        db, guild = target
+        try:
+            return await db_posters.get_image_asset(db, guild.id, int(text))
+        except Exception:
+            logger.exception("Could not load a poster asset")
+            return None
+
+    async def remove_asset(self, raw_id: str) -> ActionResult:
+        """Delete an asset; a removed font in a template renders with the default font."""
+        text = raw_id.strip()
+        if not (text.isascii() and text.isdigit()) or int(text) > 2**31 - 1:
+            return ActionResult(False, ASSET_UNKNOWN)
+        target = self._target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            await db_posters.delete_asset(db, guild.id, int(text))
+        except Exception:
+            logger.exception("Could not remove a poster asset")
+            return ActionResult(False, ASSET_FAILED)
+        self._changed()
+        return ActionResult(True, ASSET_REMOVED)
+
+    def _changed(self) -> None:
+        """Posters are checked again: the logo, QR code or fonts changed."""
+        if self._ctx.poster_service is not None:
+            self._ctx.poster_service.notify_changed()

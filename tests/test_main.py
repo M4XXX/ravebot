@@ -1,9 +1,10 @@
 """Tests for bot/main.py — bot factory and startup wiring."""
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
-from bot.main import create_bot
+from bot.main import create_bot, message_content_enabled
 from bot.notion.api import NotionWriteError
 from bot.notion.schema import NotionIds, NotionSchemaError
 
@@ -18,6 +19,103 @@ class TestCreateBot:
         """Default intents are present alongside the members intent."""
         bot = create_bot()
         assert bot.intents.guilds is True
+
+    def test_message_content_intent_is_off_by_default(self) -> None:
+        assert create_bot().intents.message_content is False
+
+    def test_message_content_intent_on_request(self) -> None:
+        assert create_bot(True).intents.message_content is True
+        assert create_bot(message_content=True).intents.message_content is True
+
+
+@pytest.mark.parametrize("content", [False, True])
+@pytest.mark.parametrize("text", ["!help", "!anything"])
+async def test_no_prefix_command_is_reachable_on_a_server(content: bool, text: str) -> None:
+    bot = create_bot(content)
+    bot.get_context = AsyncMock()
+    bot.invoke = AsyncMock()
+    message = MagicMock(content=text)
+    message.author.bot = False
+    await bot.on_message(message)
+    bot.get_context.assert_not_awaited()
+    bot.invoke.assert_not_awaited()
+
+
+async def test_private_messages_are_processed_as_before() -> None:
+    bot = create_bot(True)
+    bot.get_context = AsyncMock()
+    bot.invoke = AsyncMock()
+    message = MagicMock(content="!help", guild=None)
+    message.author.bot = False
+    await bot.on_message(message)
+    bot.invoke.assert_awaited_once()
+    assert [c.name for c in bot.commands] == ["help"]  # nothing but the built-in
+
+
+def _client(handler) -> httpx.AsyncClient:  # noqa: ANN001
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize(
+    "flags,expected",
+    [(0, False), (1 << 18, True), (1 << 19, True), ((1 << 18) | (1 << 3), True),
+     ((1 << 12) | (1 << 17) | (1 << 20), False)],
+)
+async def test_message_content_flags(flags: int, expected: bool) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"flags": flags})
+
+    async with _client(handler) as client:
+        assert await message_content_enabled("tok", client) is expected
+    assert str(seen[0].url) == "https://discord.com/api/v10/applications/@me"
+    assert seen[0].method == "GET"
+    assert seen[0].headers["Authorization"] == "Bot tok"
+    assert seen[0].headers["User-Agent"].startswith("DiscordBot (")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(401, json={"flags": 1 << 18}),
+        httpx.Response(500),
+        httpx.Response(200, text="not json"),
+        httpx.Response(200, json={}),
+        httpx.Response(200, json={"flags": "x"}),
+        httpx.Response(200, json=[]),
+    ],
+)
+async def test_message_content_false_on_a_bad_answer(response: httpx.Response) -> None:
+    async with _client(lambda request: response) as client:
+        assert await message_content_enabled("tok", client) is False
+
+
+async def test_message_content_false_on_a_network_error_without_logging_the_token(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"boom {request.headers['Authorization']}")
+
+    async with _client(handler) as client:
+        assert await message_content_enabled("sekret", client) is False
+    assert "sekret" not in caplog.text
+
+
+async def test_message_content_gives_up_after_the_timeout(monkeypatch) -> None:  # noqa: ANN001
+    import asyncio
+
+    from bot import main as main_mod
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(10)
+        return httpx.Response(200, json={"flags": 1 << 18})
+
+    assert main_mod.INTENT_CHECK_TIMEOUT_SECONDS <= 5
+    monkeypatch.setattr(main_mod, "INTENT_CHECK_TIMEOUT_SECONDS", 0.01)
+    async with _client(handler) as client:
+        assert await asyncio.wait_for(message_content_enabled("tok", client), 1) is False
 
 
 _IDS = NotionIds(
@@ -62,6 +160,7 @@ class _Startup:
         self.recovery_mirrors: list[object] = []  # ctx.mirror at each startup-case check
         self.rebuild_instead = False  # the startup rebuild replaced the upgrade import
         self.pause_checks: list[object] = []  # ctx.notion_client at each pending-import check
+        self.message_content = False  # the application has the intent enabled
 
     async def _queue_logos(self, ctx):  # noqa: ANN001, ANN202
         self.calls.append("queue_logos")
@@ -83,6 +182,10 @@ class _Startup:
     async def _startup_recovery(self, ctx):  # noqa: ANN001, ANN202
         self.calls.append("startup_recovery")
         self.recovery_mirrors.append(ctx.mirror)
+
+    async def _intent(self, token: str) -> bool:
+        assert token == "token"
+        return self.message_content
 
     async def _start(self, token: str) -> None:
         self.calls.append("start")
@@ -126,7 +229,8 @@ class _Startup:
              patch.object(main_mod, "_setup_logging"), \
              patch.object(main_mod, "run_migrations", new=AsyncMock()), \
              patch.object(main_mod, "create_pool", new=AsyncMock(return_value=self.pool)), \
-             patch.object(main_mod, "create_bot", return_value=self.bot), \
+             patch.object(main_mod, "create_bot", return_value=self.bot) as make_bot, \
+             patch.object(main_mod, "message_content_enabled", side_effect=self._intent), \
              patch.object(main_mod, "BotContext", side_effect=self._capture_ctx), \
              patch.object(main_mod, "NotionApi", return_value=self.api) as api_cls, \
              patch.object(main_mod, "ensure_schema", side_effect=self._ensure_schema), \
@@ -146,6 +250,7 @@ class _Startup:
              patch.object(main_mod, "pause_if_import_pending", side_effect=self._pause_check), \
              patch.object(main_mod, "stop_admin_page", new=self.stop_page):
             self.api_cls = api_cls
+            self.make_bot = make_bot
             await main_mod.main()
 
 
@@ -707,6 +812,43 @@ async def test_startup_registers_lineup_delete_listeners() -> None:
     s = _Startup()
     await s.run()
     service = s.ctx.management_lineup_service
-    listeners = {c.args[1]: c.args[0] for c in s.bot.add_listener.call_args_list}
-    assert listeners["on_raw_message_delete"] == service.on_raw_message_delete
-    assert listeners["on_raw_bulk_message_delete"] == service.on_raw_bulk_message_delete
+    listeners = [c.args for c in s.bot.add_listener.call_args_list]
+    assert (service.on_raw_message_delete, "on_raw_message_delete") in listeners
+    assert (service.on_raw_bulk_message_delete, "on_raw_bulk_message_delete") in listeners
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_startup_requests_the_intent_only_when_enabled(enabled: bool) -> None:
+    s = _Startup()
+    s.message_content = enabled
+    await s.run()
+    s.make_bot.assert_called_once_with(message_content=enabled)
+    assert s.ctx.poster_intent is enabled
+
+
+async def test_startup_wires_the_poster_feature() -> None:
+    from bot.cogs.poster_cog import PosterCog
+    from bot.services.poster_backgrounds import BackgroundService
+    from bot.services.posters import PosterService
+    from bot.ui.poster_review import PosterReviewView
+
+    s = _Startup()
+    await s.run()
+    service = s.ctx.poster_service
+    assert isinstance(service, PosterService)
+    assert service.ctx is s.ctx and service.bot is s.bot
+    assert isinstance(service.backgrounds, BackgroundService)
+    views = [
+        c.args[0] for c in s.bot.add_view.call_args_list
+        if isinstance(c.args[0], PosterReviewView)
+    ]
+    assert views == [service.view]
+    listeners = [c.args for c in s.bot.add_listener.call_args_list]
+    for name in (
+        "on_ready", "on_raw_message_delete", "on_raw_bulk_message_delete",
+        "on_guild_channel_delete",
+    ):
+        assert (getattr(service, name), name) in listeners
+    cogs = [c.args[0] for c in s.bot.add_cog.call_args_list]
+    assert any(isinstance(c, PosterCog) and c.bot is s.bot for c in cogs)
+    assert s.ctx.announcement_service.posters is service

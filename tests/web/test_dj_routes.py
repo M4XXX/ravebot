@@ -77,7 +77,8 @@ async def test_dj_list_escapes_and_marks_guests() -> None:
         text = await (await client.get("/djs", headers=headers)).text()
     assert "Moonbeat &lt;b&gt;" in text and "<b>" not in text.split("Moonbeat")[1][:12]
     assert ">Guest<" in text and ">Discord<" in text
-    assert 'type="file"' in text and 'enctype="multipart/form-data"' in text
+    assert 'href="/djs/add"' in text and 'action="/djs/add"' not in text
+    assert 'type="file"' not in text
 
 
 async def test_add_dj_with_logo_and_guest() -> None:
@@ -90,8 +91,9 @@ async def test_add_dj_with_logo_and_guest() -> None:
             headers=headers,
             data=_form(csrf, name="Moon", link="twitch.tv/m", alt_link="", vrchat="",
                        discord_id="", logo=("l.png", b"PNGDATA")),
+            allow_redirects=False,
         )
-        assert resp.status == 200 and "Done." in await resp.text()
+        assert resp.status == 303 and resp.headers["Location"] == "/djs?done=added"
     kind, kwargs = service.djs.calls[0]
     assert kind == "add" and kwargs["name"] == "Moon" and kwargs["discord_id"] is None
     assert kwargs["logo"] == b"PNGDATA"
@@ -164,6 +166,22 @@ async def test_edit_form_and_save() -> None:
     kind, kwargs = service.djs.calls[0]
     assert kind == "edit" and kwargs["dj_id"] == -1
     assert kwargs["fields"] == {"name": "Moon", "link": "https://a.b", "alt_link": "", "vrchat": ""}
+
+
+async def test_edit_ignores_a_tampered_discord_id_field() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/edit", headers=headers,
+            data=_form(csrf, id="-1", discord_id="999", name="Moon", link="https://a.b",
+                       alt_link="", vrchat=""),
+        )
+        assert resp.status == 200
+    kind, kwargs = service.djs.calls[0]
+    assert kind == "edit" and kwargs["dj_id"] == -1
+    assert "discord_id" not in kwargs["fields"]
 
 
 async def test_edit_failure_shows_the_form_again() -> None:
@@ -242,7 +260,7 @@ async def test_logout_ends_the_session_for_a_copied_cookie_too() -> None:
 
 @pytest.mark.parametrize(
     "method,path",
-    [("GET", "/djs"), ("GET", "/djs/edit?id=-1"), ("GET", "/djs/delete?id=-1"),
+    [("GET", "/djs"), ("GET", "/djs/add"), ("GET", "/djs/edit?id=-1"), ("GET", "/djs/delete?id=-1"),
      ("POST", "/djs/add"), ("POST", "/djs/edit"), ("POST", "/djs/delete")],
 )
 async def test_every_dj_route_needs_login(method, path) -> None:
@@ -334,3 +352,128 @@ async def test_dj_writes_refused_in_maintenance(path, fields) -> None:
         assert resp.status == 503
         assert texts.MAINTENANCE in await resp.text()
     assert service.djs.calls == []
+
+
+async def test_add_dj_warnings_show_as_amber_notice() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.djs.result = DjResult(True, "Added.", ("Not a Twitch, YouTube or VRCDN link.",))
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, data=_form(csrf, name="X", link="mixcloud.com/x")
+        )
+        text = await resp.text()
+    assert resp.status == 200 and 'class="msg warn"' in text and "Not a Twitch" in text
+
+
+async def test_dj_search_filters_by_name_and_counts() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    service = _service()
+    service.djs.rows = [
+        {**ROW, "discord_user_id": 1, "dj_name": "Orbit"},
+        {**ROW, "discord_user_id": 2, "dj_name": "Nova Corvus"},
+        {**ROW, "discord_user_id": 3, "dj_name": "Moonbeat"},
+    ]
+    async with make_client(service, sessions) as client:
+        text = await (await client.get("/djs?q=or", headers=headers)).text()
+    # Every row is sent (the live filter needs them); non-matching ones are hidden.
+    assert "Orbit" in text and "Nova Corvus" in text
+    assert 'data-name="moonbeat" hidden' in text and 'data-name="orbit" hidden' not in text
+    assert "2 of 3 DJs match" in text
+    assert 'data-filter="dj-list"' in text and 'data-name="orbit"' in text
+    assert "data-filter-count" in text and 'name="q"' in text
+
+
+async def test_dj_search_query_is_escaped() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get(
+            '/djs?q=<script>alert(1)</script>"%25', headers=headers
+        )).text()
+    assert "<script>alert" not in text and "&lt;script&gt;" in text
+    assert "0 of 2 DJs match" in text
+
+
+async def test_add_page_has_labelled_fields_and_hooks() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/djs/add", headers=headers)).text()
+    assert "max. 80 characters" in text and "up to 80" not in text
+    assert ">DJ name</label>" in text and ">Discord user ID</label>" in text
+    assert "\u2190 Back to the DJ list" in text and 'href="/djs"' in text
+    for hook in ("data-dj-check", "data-dj-poster", "data-dj-discord", 'type="file"'):
+        assert hook in text
+    assert "onclick" not in text
+
+
+async def test_refused_add_rerenders_the_add_page_with_values() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.djs.result = DjResult(False, "The DJ name is required.")
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, allow_redirects=False,
+            data=_form(csrf, name="Typed", link="my stream", vrchat="V"),
+        )
+        text = await resp.text()
+    assert resp.status == 400 and "The DJ name is required." in text
+    assert 'value="Typed"' in text and 'value="my stream"' in text
+    assert "<h3>Add a DJ</h3>" in text
+
+
+async def test_link_warning_shows_as_amber_notice_on_the_list() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.djs.result = DjResult(True, "Added.", ("Not a Twitch, YouTube or VRCDN link.",))
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, allow_redirects=False,
+            data=_form(csrf, name="A", link="mixcloud.com/x"),
+        )
+        text = await resp.text()
+    assert resp.status == 200 and 'class="msg warn"' in text
+    assert "Not a Twitch, YouTube or VRCDN link." in text and "DJ list" in text
+
+
+async def test_add_route_needs_login_and_csrf_get_is_guarded() -> None:
+    async with make_client(_service()) as client:
+        resp = await client.get("/djs/add", allow_redirects=False)
+    assert resp.status == 303 and resp.headers["Location"] == "/login"
+
+
+async def test_edit_page_matches_the_add_page() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        edit = await (await client.get("/djs/edit?id=-1", headers=headers)).text()
+        guest_row = DISCORD_ROW
+        service.djs.rows.append({**guest_row, "discord_user_id": 5, "has_logo": False})
+        plain = await (await client.get("/djs/edit?id=5", headers=headers)).text()
+    assert "Edit a DJ" in edit and "Back to the DJ list" in edit
+    for needle in (
+        "data-dj-poster", "data-dj-discord", "data-dj-result", "/static/dj-form.js",
+        'for="f-name"', 'for="f-link"', 'for="f-logo"', 'name="id" value="-1"',
+        ">Save<", ">Cancel<", "A logo is saved",
+    ):
+        assert needle in edit, needle
+    assert "data-dj-check" not in edit and "Add DJ" not in edit
+    assert 'value="Moonbeat &lt;b&gt;"' in edit
+    # The Discord ID is shown read-only, and the page script loads its status.
+    assert "data-dj-id" in edit and "readonly" in edit and "Guest" in edit
+    assert "A logo is saved" not in plain
+
+
+async def test_add_page_keeps_check_and_has_no_edit_parts() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/djs/add", headers=headers)).text()
+    assert "data-dj-check" in text and "Add DJ" in text and 'name="discord_id"' in text
+    assert "data-dj-id" not in text and 'name="id"' not in text

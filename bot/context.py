@@ -117,6 +117,8 @@ class BotContext:
                       conflicts and warnings); None while Notion is disabled or not set up.
         maintenance:  Text for users while an import replaces the data; bookings and
                       edits are refused while it is set (bot/ui/gates.py).
+        maintenance_starts: How often maintenance was set; a changed number tells a
+                      long-running task that the data may have been replaced meanwhile.
         sync_problem: Last sync or import failure for the admins, or None.
         upgrade_import: Upgrade import result waiting to be posted in the admin log.
         rebuild_report: Rebuild-from-Notion result waiting to be posted in the admin log.
@@ -143,6 +145,10 @@ class BotContext:
     # ScheduleService: schedule rules, defaults and per-event genre/location/note.
     schedule_service: "Any | None" = None
     announcement_service: "Any | None" = None
+    # PosterService: event posters and their review in the DJ management channel.
+    poster_service: "Any | None" = None
+    # True when the bot runs with the Message Content Intent (posters need it).
+    poster_intent: bool = False
     # Set while the stored Notion databases are gone and no new set was approved yet:
     # the reason, and the coroutine function the admin page calls to create a new set.
     notion_problem: str | None = None
@@ -153,8 +159,9 @@ class BotContext:
     # Starts the Notion mirror worker and sync cycle (main._start_mirror) once a rebuild
     # ended a pause; None without Notion.
     notion_start_mirror: "Any | None" = None
-    # Set while an import replaces the data (the text users get), None otherwise.
-    maintenance: str | None = None
+    # Behind the maintenance property, which counts the starts.
+    _maintenance: str | None = field(default=None, init=False, repr=False)
+    maintenance_starts: int = field(default=0, init=False)
     # The last sync or import failure shown to admins, None when there is none.
     sync_problem: str | None = None
     # The upgrade import result still to post in the admin log (posted once in on_ready).
@@ -169,6 +176,17 @@ class BotContext:
     sync_cycle: "Any | None" = None
     admins: "Any | None" = None
     user_locks: dict[int, FlowLock] = field(default_factory=dict)
+
+    @property
+    def maintenance(self) -> str | None:
+        """Set while an import replaces the data (the text users get), None otherwise."""
+        return self._maintenance
+
+    @maintenance.setter
+    def maintenance(self, text: str | None) -> None:
+        if text is not None:
+            self.maintenance_starts += 1
+        self._maintenance = text
 
     def attach_notion(self, client: "Any") -> None:
         """Use a (new) Notion client, also in a mirror worker built without one.

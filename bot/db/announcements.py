@@ -23,10 +23,15 @@ class AnnouncementPost:
     message_id: int | None
     state: str  # claimed, posted, gone, ended, canceled
     digest: str
+    with_poster: bool = False  # the post takes the event's poster
+    poster_id: int | None = None  # the poster version the message shows
 
 
 _RULE_COLS = "id, days_before, post_time, created_at"
-_POST_COLS = "id, event_id, kind, rule_id, channel_id, message_id, state, digest"
+_POST_COLS = (
+    "id, event_id, kind, rule_id, channel_id, message_id, state, digest, "
+    "with_poster, poster_id"
+)
 
 
 def _rule(row) -> AnnouncementRule:
@@ -48,6 +53,8 @@ def _post(row) -> AnnouncementPost:
         message_id=None if row["message_id"] is None else int(row["message_id"]),
         state=row["state"],
         digest=row["digest"],
+        with_poster=row["with_poster"],
+        poster_id=None if row["poster_id"] is None else int(row["poster_id"]),
     )
 
 
@@ -101,16 +108,22 @@ async def delete_rule(db: asyncpg.Pool, guild_id: int, rule_id: int) -> bool:
 
 
 async def claim_post(
-    db: asyncpg.Pool, event_id: str, kind: str, rule_id: int | None, channel_id: int
+    db: asyncpg.Pool,
+    event_id: str,
+    kind: str,
+    rule_id: int | None,
+    channel_id: int,
+    with_poster: bool = False,
 ) -> AnnouncementPost | None:
     row = await db.fetchrow(
-        "INSERT INTO announcement_posts (event_id, kind, rule_id, channel_id) "
-        "VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING "
+        "INSERT INTO announcement_posts (event_id, kind, rule_id, channel_id, with_poster) "
+        "VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING "
         f"RETURNING {_POST_COLS}",
         event_id,
         kind,
         rule_id,
         channel_id,
+        with_poster,
     )
     return None if row is None else _post(row)
 
@@ -154,6 +167,12 @@ async def mark_posted(db: asyncpg.Pool, post_id: int, message_id: int, digest: s
 async def set_digest(db: asyncpg.Pool, post_id: int, digest: str) -> None:
     await db.execute(
         "UPDATE announcement_posts SET digest = $2 WHERE id = $1", post_id, digest
+    )
+
+
+async def set_poster(db: asyncpg.Pool, post_id: int, poster_id: int | None) -> None:
+    await db.execute(
+        "UPDATE announcement_posts SET poster_id = $2 WHERE id = $1", post_id, poster_id
     )
 
 

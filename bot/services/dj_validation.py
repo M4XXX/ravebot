@@ -1,9 +1,15 @@
 """Pure validation helpers for the DJ onboarding and profile editing."""
+from dataclasses import dataclass
 from typing import Literal
 
 MAX_NAME_LENGTH = 80
 MAX_VRCHAT_LENGTH = 80
 MAX_LINK_LENGTH = 500
+HOST_WARNING = "Not a Twitch, YouTube or VRCDN link. It is saved as typed."
+SHAPE_WARNING = (
+    "This does not look like a link (spaces or nothing after the scheme). "
+    "It is saved as typed."
+)
 _STREAM_HOSTS = ("twitch", "youtube", "stream.vrcdn")
 
 
@@ -58,23 +64,33 @@ def check_vrchat(raw: str | None) -> tuple[str | None, str | None]:
     return (text or None), None
 
 
-def check_link(raw: str, label: str) -> tuple[str | None, str | None]:
-    """(clean link, None) or (None, error).
+@dataclass(frozen=True)
+class LinkCheck:
+    value: str | None
+    error: str | None
+    warnings: tuple[str, ...] = ()
 
-    The same links a DJ can save in the DM conversation ("Use as is"): any scheme
-    such as https:// or rtmp://, followed by a host, no spaces.
+
+def check_link(raw: str, label: str) -> LinkCheck:
+    """Required and the length limit refuse; everything else only warns.
+
+    The link is saved as typed (with https:// prepended when no scheme is typed).
     """
+    if not raw.strip():
+        return LinkCheck(None, f"The {label} is required.")
     link = normalize_link(raw)
+    if len(link) > MAX_LINK_LENGTH:
+        return LinkCheck(None, f"The {label} is too long.")
     scheme, _, rest = link.partition("://")
     if not scheme.isalpha() or not rest.strip("/") or any(c.isspace() for c in link):
-        return None, f"The {label} must be a link (for example https://...)."
-    if len(link) > MAX_LINK_LENGTH:
-        return None, f"The {label} is too long."
-    return link, None
+        return LinkCheck(link, None, (SHAPE_WARNING,))
+    if not stream_link_ok(link):
+        return LinkCheck(link, None, (HOST_WARNING,))
+    return LinkCheck(link, None)
 
 
-def check_optional_link(raw: str | None) -> tuple[str | None, str | None]:
+def check_optional_link(raw: str | None) -> LinkCheck:
     """The backup link: empty means none."""
     if not (raw or "").strip():
-        return None, None
+        return LinkCheck(None, None)
     return check_link(raw or "", "backup link")

@@ -135,3 +135,18 @@ async def test_setup_check_in_a_private_message_answers_server_only(user):
     inter.response.is_done = MagicMock(return_value=True)  # the check answered
     await cog.cog_slash_command_error(inter, commands.CheckFailure())
     inter.response.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reposted_old_draft_keeps_the_stored_poster_settings(store):  # noqa: F811
+    store.config[(GUILD, "poster_enabled")] = "true"
+    store.config[(GUILD, "poster_channel")] = "904"
+    store.legacy.add(GUILD)  # saved before the poster step: no markers
+    store.drafts[GUILD] = SetupDraft(GUILD, 777, 7, 18, {sw.DRAFT_MARKER: True})
+    cog = SetupCog(make_ctx())
+    inter = _inter()  # the wizard message is gone
+    await cog.setup.callback(cog, inter)
+    data = store.drafts[GUILD].data
+    assert data[sw.STEPS_V7_MARKER] is True
+    assert data["poster_enabled"] is True and data["poster_channel"] == 904
+    assert data["orig_poster_enabled"] is True and data["orig_poster_channel"] == 904

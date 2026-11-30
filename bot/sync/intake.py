@@ -247,10 +247,12 @@ class Intake:
                 value, err = check_name(raw or "")
                 updates["dj_name"] = value
             elif field == "link":
-                value, err = check_link(raw or "", "stream link")
+                checked = check_link(raw or "", "stream link")
+                value, err = checked.value, checked.error
                 updates["stream_url_primary"] = value
             elif field == "alt_link":
-                value, err = check_optional_link(raw)
+                checked = check_optional_link(raw)
+                value, err = checked.value, checked.error
                 updates["stream_url_backup"] = value
             else:
                 value, err = check_vrchat(raw)
@@ -277,12 +279,14 @@ class Intake:
         name, err = check_name(notion.get("dj_name") or "")
         if err:
             raise _Rejected(err)
-        link, err = check_link(notion.get("link") or "", "stream link")
-        if err:
-            raise _Rejected(err)
-        alt, err = check_optional_link(notion.get("alt_link"))
-        if err:
-            raise _Rejected(err)
+        link_check = check_link(notion.get("link") or "", "stream link")
+        if link_check.error:
+            raise _Rejected(link_check.error)
+        link = link_check.value  # warnings are ignored: the link is saved as typed
+        alt_check = check_optional_link(notion.get("alt_link"))
+        if alt_check.error:
+            raise _Rejected(alt_check.error)
+        alt = alt_check.value
         vrchat, err = check_vrchat(notion.get("vrchat_name"))
         if err:
             raise _Rejected(err)

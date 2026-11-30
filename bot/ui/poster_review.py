@@ -1,0 +1,62 @@
+"""Persistent Accept, Block and New background buttons under a poster review."""
+import logging
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+import disnake
+
+from bot.ui import texts
+from bot.ui.gates import GatedView, _reply, refuse_in_maintenance
+
+if TYPE_CHECKING:
+    from bot.context import BotContext
+
+logger = logging.getLogger(__name__)
+
+
+class PosterReviewView(GatedView):
+    """Admins only; the service finds the poster by the message id."""
+
+    def __init__(self, ctx: "BotContext") -> None:
+        super().__init__(timeout=None)
+        self.ctx = ctx
+
+    async def _run(
+        self, inter: disnake.MessageInteraction, call: Callable[[Any], Awaitable[str]]
+    ) -> None:
+        if await refuse_in_maintenance(inter, self.ctx):
+            return
+        if not self.ctx.is_admin(inter.author.id):
+            await _reply(inter, texts.POSTER_ADMINS_ONLY)
+            return
+        service = getattr(self.ctx, "poster_service", None)
+        if service is None:
+            await _reply(inter, texts.POSTER_REVIEW_OFF)
+            return
+        # Rendering and Discord edits can take longer than the 3 s an interaction allows
+        await inter.response.defer(ephemeral=True)
+        try:
+            text = await call(service)
+        except Exception:
+            logger.exception("Poster review: button failed")
+            text = texts.POSTER_ACTION_FAILED
+        try:
+            await inter.followup.send(text, ephemeral=True)
+        except disnake.HTTPException:
+            logger.info("Poster review: the reply could not be sent")
+
+    @disnake.ui.button(
+        label="Accept", style=disnake.ButtonStyle.success, custom_id="poster:accept"
+    )
+    async def accept(self, button: disnake.ui.Button, inter: disnake.MessageInteraction) -> None:
+        await self._run(inter, lambda s: s.vote(inter.message.id, inter.author.id, "accept"))
+
+    @disnake.ui.button(label="Block", style=disnake.ButtonStyle.danger, custom_id="poster:block")
+    async def block(self, button: disnake.ui.Button, inter: disnake.MessageInteraction) -> None:
+        await self._run(inter, lambda s: s.vote(inter.message.id, inter.author.id, "block"))
+
+    @disnake.ui.button(
+        label="New background", style=disnake.ButtonStyle.secondary, custom_id="poster:new"
+    )
+    async def new(self, button: disnake.ui.Button, inter: disnake.MessageInteraction) -> None:
+        await self._run(inter, lambda s: s.new_background(inter.message.id, inter.author.id))

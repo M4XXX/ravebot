@@ -44,6 +44,7 @@
 | 📋 **Live lineup post** | A new *Lineup Update* appears in your DJ channel whenever the lineup changes, with a *Book a slot* button. |
 | 🗂️ **Postgres first, Notion optional** | Events, slots, DJs and settings live in PostgreSQL, and no Discord reply ever waits for Notion. With a Notion integration the bot mirrors everything into Notion databases it creates itself; hand edits there are checked and synced back, conflicts wait for your choice. |
 | 🛰️ **Guided setup** | `/setup` walks you through channels, roles, event defaults, the schedule with default genre, location and rules, time zone and invites. The bot stays idle until you press *Activate*. |
+| 🖼️ **Event posters** | A fully booked event gets a poster: a background picture from a channel you choose, with the title, date and lineup on top. Admins accept or block it in the DJ management channel, and announcements carry only approved posters. Needs the Message Content Intent. |
 | 🔔 **Quiet admin log** | Only what matters: bookings, new DJs, problems and the DMs people send the bot, with a *Reply* button. |
 | 💾 **Backups and recovery** | Download a backup of the whole database from the admin page and restore it later. The bot saves a safety backup before every restore, rebuild or import, and can rebuild PostgreSQL from Notion after a data loss. |
 | 🪐 **Admin page** | An optional password protected web page: admins, DJs, the schedule (defaults, rules, genre, location and notes of upcoming events), backups, the Notion sync status with conflicts and warnings, resync and rebuild. |
@@ -271,6 +272,8 @@ All admin commands work on the server only (not in DMs).
 | `/schedule show`, `/schedule default`, `/schedule apply` | Admin | Show defaults, rules and next events; set a default genre or location; review rule changes for upcoming events |
 | `/schedule rule add`, `/schedule rule edit`, `/schedule rule remove` | Admin | Manage rules that set the genre or location of every n-th scheduled event |
 | `/post lineup update` | Admin | Post the lineup of the next (or a chosen future) event |
+| `/poster show`, `/poster enable`, `/poster disable`, `/poster channel` | Admin | Event posters: settings, switch, image channel |
+| `/announcements poster` | Admin | Attach the approved poster to general or start announcements or not |
 | `/book dj slot` | Admin | Book a slot for any DJ, also a guest |
 | `/cancel dj slot` | Admin | Free any booking |
 | `/cancel event` | Admin | Cancel an upcoming event and tell its booked DJs |

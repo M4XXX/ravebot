@@ -34,7 +34,7 @@ Before deploying RaveBot you need:
 
 PostgreSQL is the source of truth: the bot reads and writes events, slots, DJs and settings only there. Notion is an optional mirror and backup. When you give the bot a Notion integration, it writes every change to Notion in the background and picks up hand edits from there. A slow or unreachable Notion never delays a booking or any other reply.
 
-**Without Notion:** leave `NOTION_API_KEY` and `NOTION_PARENT_PAGE_ID` empty. The bot then makes no Notion calls, starts normally, and the admin page hides the Notion cards. Backup and restore on the admin page still work. If you add both variables later, the bot creates the Notion databases and fills them from PostgreSQL.
+**Without Notion:** leave `NOTION_API_KEY` and `NOTION_PARENT_PAGE_ID` empty. The bot then makes no Notion calls, starts normally, and the admin page has no Notion sync tile. Backup and restore on the admin page still work. If you add both variables later, the bot creates the Notion databases and fills them from PostgreSQL.
 
 You do not build the databases yourself: you give the bot one empty page, and on its first start the bot creates the databases and views under that page.
 
@@ -156,7 +156,7 @@ All start times are local wall-clock times, not UTC. The default zone is `Europe
 
 ### 2.9 Conflicts and Warnings
 
-The bot never applies a risky hand edit silently. It posts an entry in the log channel and lists the case on the [admin page](#77-the-admin-page) in the **Notion sync** card.
+The bot never applies a risky hand edit silently. It posts an entry in the log channel and lists the case on the **Notion sync** page of the [admin page](#77-the-admin-page).
 
 **Conflict** (`Changed in the bot and in Notion`): you edited something in Notion while the bot had its own change to the same booking, DJ or event that Notion did not have yet. The entry shows both versions. On the admin page choose:
 
@@ -395,8 +395,10 @@ Run `/setup` in the channel where you want to set up (admins only). The bot post
    - **Time zone** (default `Europe/Berlin`).
 6. **Automatic invites.** Turn invites on or off, how many days before an event the bot starts asking, and the hours it waits between two invites to the same DJ.
 7. **DJ Management channel (optional).** Pick a channel for the lineup of each fully booked event. Use a staff-only channel. Skip it or press **Clear** to keep the feature off. If fully booked events already exist, the wizard asks whether to post all of them or only new ones, see [7.9](#79-dj-management-lineup-message).
-8. **Booking rules.** Two switches and two numbers: the slot limit per DJ and event, and the cancellation cutoff. Press a toggle button to switch a rule on or off and **Change** to set the numbers. See [7.10](#710-booking-rules).
-9. **Summary.** Lists everything (including the DJ Management channel and the booking rules). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
+8. **Announcement channel (optional).** Pick the channel for event announcements. Skip it or press **Clear** to keep announcements off. See [7.11](#711-event-announcements).
+9. **Event posters (optional).** Pick the poster image channel (text or announcement channel) and switch posters on with the **Posters** button. The step lists what is still missing (DJ Management channel, image channel, Message Content Intent, channel permissions); **Next** always works, and posters start once everything is met. When you set the channel or switch posters on, the bot starts reading the image channel at once. See [7.12](#712-event-posters).
+10. **Booking rules.** Two switches and two numbers: the slot limit per DJ and event, and the cancellation cutoff. Press a toggle button to switch a rule on or off and **Change** to set the numbers. See [7.10](#710-booking-rules).
+11. **Summary.** Lists everything (including the DJ Management channel, the announcement and poster settings and the booking rules). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
 
 Nothing is stored until Activate. Defaults: 6 slots, 20:00, 60 minutes, scheduling on, every 7 days, first event as soon as the interval allows, 6 events ahead, invites on, 14 days before, 12 hours wait, booking rules on (2 slots per DJ and event, cancellation closes 60 minutes before the start).
 
@@ -430,6 +432,8 @@ All commands are for admins: the user IDs in `ADMIN_USER_IDS` plus the admins ad
 | `/dj remove dj:<name>` | Deletes a DJ after you confirm. Their bookings in upcoming events are cancelled. Past bookings stay. |
 | `/list all djs` | Lists all registered DJs and whether they get automatic invites. Guests are marked. |
 | `/automatic dj booking dj:<member> enabled:<on/off>` | Adds a DJ to or removes a DJ from the automatic booking pool and syncs the invites role. |
+| `/poster show`, `/poster enable`, `/poster disable`, `/poster channel [channel]` | Event posters: show the settings and what is missing, switch posters on or off, set or clear the poster image channel. See [7.12](#712-event-posters). |
+| `/announcements poster kind:<general/start> state:<on/off>` | Attach the approved poster to general or start announcements or not. See [7.12](#712-event-posters). |
 | `/admins add user:<user>`, `/admins remove user:<user>`, `/admins list` | Adds an admin, removes an added admin, or lists all admins. Owners only (see below). |
 
 **Managing admins with `/admins`.** Only the owners (the Discord IDs in `ADMIN_USER_IDS`) can use `/admins add`, `/admins remove` and `/admins list`. The answers are visible only to you. Owners cannot be removed with the command, and bot accounts cannot be added. An admin who is not an owner is told that only owners can manage the admin list; everyone else gets the normal permission message. Like the other admin commands, they work on the server only and need the bot to be set up (not idle). Any Discord user can be chosen; the person does not have to be on the server. While the bot is active, adding and removing are written to the admin log channel with the name of the owner who did it, the same as on the admin page.
@@ -472,7 +476,7 @@ DJs that joined before this change keep their stored profile and stream links. T
 
 ### 7.7 The admin page
 
-A small web page to manage the admin list and the DJ list. It is off until you set `ADMIN_PAGE_PASSWORD`.
+A small web page to manage admins, DJs, the schedule, booking rules, announcements, posters, backups and the Notion sync. It is off until you set `ADMIN_PAGE_PASSWORD`.
 
 **Warning:** the page has no HTTPS. Use it only on your local network and never expose it to the internet (no port forwarding, no public reverse proxy).
 
@@ -480,19 +484,30 @@ A small web page to manage the admin list and the DJ list. It is off until you s
 2. Map the container port to a host port. The container port must equal `ADMIN_PAGE_PORT` (`8080` unless you changed it); the host port is any free port. In Unraid, add a **Port** with that container port. With Docker Compose use `ports: ["8080:8080"]` (host port first, container port second). If you changed `ADMIN_PAGE_PORT`, use that value as the container port, for example `"8095:9000"` for `ADMIN_PAGE_PORT=9000`.
 3. Open `http://SERVER_IP:HOST_PORT/` in a browser and log in with the password. If the port is wrong or already in use, the container log shows an `Admin page not started` error and the bot keeps running without the page.
 
-What the page shows: the server name, the owners from `ADMIN_USER_IDS` (they cannot be removed), the added admins with their Discord name when it can be found, and the cards **Data and backup** and (only with Notion set up) **Notion sync**.
+**The landing page.** It shows, from top to bottom:
+- **Warning bars** (only when something needs you): the Notion databases were not found (**Create new databases**, see 2.7), the one-time Notion import has not run, open conflicts or warnings, or the last sync failed (these three link to **Notion sync**).
+- **The server panel** with the server icon, name and ID, and a checklist of what the bot may do. Each line is green when the bot has the permission in every channel that needs it and red when not; hover over a red line to see the channel that lacks it. The lines are: View channels, Send messages, Embed links, Attach files (only while posters are on), Read history, Manage messages (deletes duplicated messages) and Members access (needed to find DJs; enable the Server Members Intent, see [section 1](#1-prerequisites)). A line whose channels are not set yet is left out.
+- **Tiles**, each a link to its page with a status line: **Admins**, **DJs**, **Schedule**, **Booking rules**, **Announcements**, **Poster**, **Notion sync** (only with Notion set up) and **Data & backup**. On a phone, tiles and the checklist become one column.
 
-What you can do:
-- When the bot cannot find its Notion databases, the page shows a red card with **Create new databases** (see 2.7). This is the only way the bot replaces its Notion databases.
-- Open **Schedule** to see the schedule settings, set the defaults, manage rules and edit genre, location and note of upcoming events (see 7.8).
-- Open **Manage DJs** to add, edit and delete DJs, with an optional logo upload. The same works with the `/dj` commands.
-- Add an admin by Discord user ID (17 to 20 digits). The ID does not have to be a server member. Bot accounts are refused ("Bots cannot be admins."). An added admin can use every admin command, including `/setup`. While the bot is active, adding or removing an admin writes an entry to the admin log channel. The entry names who did it; for changes made on the page it says "the admin page". The owners from `ADMIN_USER_IDS` are the only ones who can manage admins with the `/admins` commands (see 7.3).
-- Remove an added admin (also written to the admin log channel).
-- **Download a backup** and **Restore a backup** (the whole database in one file, see 2.11). While a restore or rebuild runs, the page shows that the bot is busy and bookings are refused.
-- In the **Notion sync** card (only with Notion): see when the last sync ran, how many changes wait for Notion and since when, the last error, and the open conflicts and warnings. Per conflict choose **Keep Postgres** or **Keep Notion**; per warning choose **Resync Postgres to Notion** (see 2.9). **Resync all to Notion** and **Rebuild from Notion** are at the bottom of the card (see 2.11). **Retry the import from Notion** appears there when the import after an update failed.
-- Log out. This clears the cookie in your browser only.
+**Admins** (`/admins`): add an admin by Discord user ID (17 to 20 digits) at the top, then the list. The ID does not have to be a server member. Bot accounts are refused ("Bots cannot be admins."). An added admin can use every admin command, including `/setup`. The owners from `ADMIN_USER_IDS` cannot be removed here, and they are the only ones who can manage admins with the `/admins` commands (see 7.3). While the bot is active, adding or removing an admin writes an entry to the admin log channel; for changes made on the page it says "the admin page".
+
+**Data & backup** (`/data`): what a backup holds, **Download a backup** and **Restore a backup** (the whole database in one file, see 2.11). While a restore or rebuild runs, the page shows that the bot is busy and bookings are refused.
+
+**Notion sync** (`/sync`, always reachable): an explanation of the sync, when the last sync ran, how many changes wait for Notion and since when, the last error, and the open conflicts and warnings. Per conflict choose **Keep Postgres** or **Keep Notion**; per warning choose **Resync Postgres to Notion** (see 2.9). **Resync all to Notion** and **Rebuild from Notion** are at the bottom (see 2.11). **Retry the import from Notion** appears when the import after an update failed, also while the Notion databases cannot be reached. The result of each action is shown on the page where you pressed it.
+
+**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11) and **Poster** (7.12) have their own pages. **Log out** clears the cookie in your browser only. Every sub page has a back link at the top left and a **← Back** button at the bottom left; both go to the same place (the overview, or the parent page such as the DJ list or Announcements).
+
+**DJs** (`/djs`): the list with Edit and Delete per DJ, a **+ Add a DJ** tile, and a search box that filters the list while you type (without JavaScript, press Enter: the page then filters with `?q=`). The same works with the `/dj` commands.
+
+**Adding a DJ** (`/djs/add`) is a page of its own with labelled fields (DJ name, stream link, backup link, VRChat name, Discord user ID, logo). Next to the Discord user ID:
+- **Check** asks Discord about the ID and answers: member of the server (and, when a DJ Management channel is set, whether they can see it), found on Discord but not on the server, no Discord user with this ID, a guest (field empty) or not a valid ID. It also says what the DJ will be: **Discord DJ** or **Guest**. If Discord cannot be asked right now, the answer says so and the DJ can still be added. Check changes nothing.
+- The **poster lineup preview** shows the new DJ with the typed name and logo between two dimmed sample DJs, drawn with the current poster template, and a **Discord lineup** mock shows the same sample lineup as the lineup post. Both need JavaScript and send nothing anywhere.
 
 A DJ added without a Discord user ID is a **guest**. Admins can book guests and they appear in the lineup, but the bot never sends them anything (no invites, reminders or booking notices) and they are not part of the automatic invites.
+
+**Checks in the fields.** Every field has its label above and a helper line below with the limit ("max. 80 characters"). While you type, the field shows a green check when it is fine, a red `!` when the entry would be refused (empty required field, too long, wrong digits count) and an amber `!` for a warning. A **x** clears the field, long texts show a counter, the password field has a show and hide button, and a file pick is checked right away: logo and font for type and size, the backup file for type only (.gz; the server checks the content). The server checks everything again when you save; without JavaScript every page still works.
+
+**Stream links never block you.** Only an empty link and one over 500 characters are refused. Anything else only gets an amber warning and the link is saved as typed: "Not a Twitch, YouTube or VRCDN link." or "This does not look like a link (spaces or nothing after the scheme)." A link typed without `https://` gets it added (the field shows "Saved as ..."). This holds on the admin page, in the `/dj` commands (the reply lists the warnings) and for DJs added in Notion. The DJ conversation in Discord is unchanged and still offers `Use it as it is`.
 
 Sessions end when the bot restarts; you log in again. Every wrong password is answered after a short delay (0.5 seconds), and after 5 wrong attempts from one address within 5 minutes, that address is blocked for 5 minutes.
 
@@ -557,7 +572,7 @@ The bot can announce events in a Discord channel. There are two kinds, each with
 - **General announcement:** information before the event (title, date, notes, location, genre, lineup), posted by rules.
 - **Start announcement:** posted when the event starts. It shows the DJ who plays now ("now playing") and the next one ("next up"), changes with every slot, and after the last slot it is edited once to say the event ended.
 
-**Setup.** Choose the announcement channel in the optional **Announcement channel** step of `/setup` (between the DJ Management channel step and the booking rules step), or later with `/announcements channel` or on the Announcements page of the [admin page](#77-the-admin-page). Without a channel nothing is posted. The bot needs permission to view the channel, send messages and embed links. The summary and `/config show` list the channel and both switches.
+**Setup.** Choose the announcement channel in the optional **Announcement channel** step of `/setup` (between the DJ Management channel step and the booking rules step), or later with `/announcements channel` or on the Announcements page of the [admin page](#77-the-admin-page). That page holds the channel and switches and two tiles: **General announcement** (rules and template) and **Start announcement** (template), each with a **Back to announcements** link. Without a channel nothing is posted. The bot needs permission to view the channel, send messages and embed links. The summary and `/config show` list the channel and both switches.
 
 **Switches.** Turn each kind on or off with `/announcements general on|off` and `/announcements start on|off`, or with the checkboxes on the admin page. A switch only controls new posts: posts that exist are still kept up to date.
 
@@ -567,7 +582,7 @@ The bot can announce events in a Discord channel. There are two kinds, each with
 
 **Edits.** A posted general announcement follows changes of the event and the lineup until the event starts, also when a slot becomes free (the message then shows it as open); after the start it is left as it is. The start announcement follows the slots until the event ends. Announcements are never deleted. A canceled or deleted event gets its announcements edited to "This event was canceled." and nothing new. A message deleted by hand is not posted again. If the channel changes, existing posts stay (and are still edited) where they are; new posts go to the new channel.
 
-**Templates.** Each kind has a template, a Discord message with placeholders. Edit it on the Announcements page. An empty template uses the default. Discord markdown and role mentions (`<@&role id>`) work; role mentions ping, `@everyone` and `@here` never do. A template that is invalid or longer than 2000 characters after filling is not posted; the admin log gets one entry per template version for an invalid template and one entry per event and template version for a too long fill, each written once per bot start (the record is in memory), and the post goes out once the template is fixed.
+**Templates.** Each kind has a template, a Discord message with placeholders. Edit it on the admin page: the general template on the General announcement page, the start template on the Start announcement page. An empty template uses the default. Discord markdown and role mentions (`<@&role id>`) work; role mentions ping, `@everyone` and `@here` never do. A template that is invalid or longer than 2000 characters after filling is not posted; the admin log gets one entry per template version for an invalid template and one entry per event and template version for a too long fill, each written once per bot start (the record is in memory), and the post goes out once the template is fixed.
 
 | Placeholder | Content |
 |---|---|
@@ -600,6 +615,62 @@ An unknown placeholder stays visible as typed, so a typo is noticed. A line whos
 | `/announcements rule edit id [days] [time]`, `/announcements rule remove id` | Changes or removes a rule; the ids are in `/announcements show`. |
 
 Templates are edited on the admin page only.
+
+### 7.12 Event posters
+
+The bot can make a poster for every fully booked event: your background image with the title, date, genre and the lineup on top. The poster is reviewed by the admins in the DJ management channel and, once approved, attached to the announcements. It is off by default.
+
+**What you need.**
+
+1. **Message Content Intent.** The bot reads the images in the poster image channel, so the intent must be on: Discord Developer Portal, your application, **Bot**, **Privileged Gateway Intents**, switch on **Message Content Intent**, save, then restart the bot. The bot asks Discord at start-up and only requests the intent when it is on. Without it posters stay off and `/poster show` says so.
+2. **DJ Management channel.** Reviews are posted there (see [7.9](#79-dj-management-lineup-message)). The bot needs View Channel, Send Messages, Embed Links and Attach Files in it.
+3. **Poster image channel.** A channel where you post background pictures. The bot needs View Channel and Read Message History in it.
+4. **Announcement channel** (only if you use it for posters): Send Messages and Attach Files.
+
+Set it up in the **Event posters** step of `/setup`, or with `/poster channel` and `/poster enable`. `/poster show` lists the settings and every missing requirement.
+
+**Background images.** Post PNG or JPEG pictures in the poster image channel. The bot reads the whole history once after a start and when the channel changes, and then every new message. For each poster it takes the newest image that was never used first; when all were used, the one used longest ago. Pictures posted by the bot itself are ignored, so the poster reviews never become backgrounds. Limits per image: 20 MB, 36 megapixels, at most 12000 pixels on a side; larger or unreadable files are skipped and written to the admin log with what to do. The image is cropped to the poster format (1080 x 1920). Deleting the message removes the image from the list.
+
+**One poster per fully booked event.** Nothing is made while a slot is open. When the last slot is booked, the bot renders the poster with the next background and posts a review in the DJ management channel. There is no poster for canceled events or events in the past.
+
+**Review.** The review message shows the poster and three buttons:
+
+- **Accept** and **Block**: each admin has one vote and can change it. A poster is **approved** when at least one admin accepted it and no admin blocked it. Only people who are admins now count; votes of removed admins are ignored.
+- **New background**: makes a new version with another image from the channel. The old version is closed ("outdated") and the new one starts without votes.
+
+Only admins can press the buttons; others get a private refusal.
+
+**Re-review.** The poster follows the event. If the lineup, the event data shown on the poster (title, date, genre, location; notes only if the template uses `{notes}`) or the poster template changes, the bot makes a new version and posts a new review; votes do not carry over. Quick successive changes are collected: the new version is made once the poster content has stayed the same for about half a minute. A change that does not alter the poster makes no new version. An announcement that already shows an older approved poster keeps it until the new version is approved, and such an old version still has its buttons so it can be blocked.
+
+**Announcements.** Announcements get only approved posters. A new announcement gets the poster only if the newest version is approved and up to date. When a posted announcement is edited, its picture is replaced by the newest version once that is approved and up to date. Until then it keeps the version it shows, as long as that one is approved; it loses the picture when that version is blocked (or no longer approved). If there is no approved poster, if Discord refuses the file (for example, Attach Files is missing), or if posters are switched off, the announcement goes out as text only. Switching posters off keeps approved pictures that are already posted and attaches or replaces none; **Block** still works while posters are off and removes the picture (Accept is refused then). Once an event has started, its general announcements are no longer edited, but a picture on them is still removed when the poster is blocked or the event is canceled; such a poster keeps its buttons until the event ends. If posters are switched on but a requirement is missing, the admin log says so once. Two switches decide per kind, both on by default and only used while posters are enabled: `/announcements poster kind:general state:on|off` and `/announcements poster kind:start state:on|off`.
+
+**Fonts.** The poster text uses fonts shipped with the bot, all under the SIL Open Font License (licence texts are next to the files in `bot/poster/fonts`): Michroma (default), Orbitron, Audiowide and Russo One, plus Noto Sans, Noto Sans Symbols 2 and Noto Sans JP as fallbacks for characters a font lacks (emoji usually stay missing). Ethnocentric is not included because its free licence does not allow it in this bot.
+
+**Cleanup.** The images of an event are removed 7 days after the event date. The review messages stay in the channel.
+
+**Template editor (admin page "Poster").** The poster page of the [admin page](#77-the-admin-page) holds the poster settings (feature switch, image channel, the two announcement switches, missing requirements) and the template editor. Saving a template applies to all events, so the bot makes a new version of every affected poster and each needs a new review.
+
+- **Elements.** A list of the poster elements with a switch each (title, date, lineup and so on) and up to 10 text boxes of your own. Click or drag a box on the canvas (9:16, the last real preview is the background); the settings of the selected element are text, font, colour, size and X, Y, width and height. Arrow keys move the selected box by 1 px, Shift plus arrow by 10 px.
+- **Snapping.** While you drag or resize, a box snaps to the centre lines of the poster and to the edges and centres of other enabled boxes when it comes within 8 screen pixels. Each line snaps only once per drag: if you pull away from it, the box moves freely, and it snaps there again only after you let go and grab the box again. Arrow keys and the number fields never snap.
+- **Full screen.** **⛶ Full screen** above the canvas shows the whole editor (element list, canvas, settings) on the full screen, with the canvas as tall as the screen allows. A bar at the top holds **Save** (the same save with confirmation as below) and **✕ Exit full screen**; Esc also goes back. Where the browser has no full-screen mode, the editor covers the browser window instead. Dragging, resizing, snapping, arrow keys and the live preview work the same; snapping still uses 8 screen pixels at the larger size.
+- **Frosted glass.** Each element has **Frosted glass behind the box** (off by default) with **Blur strength** (0 to 40, default 16) and **Tone** (-100 darker to +100 brighter, default +30). The background under the box and a 12 px margin around it is blurred and toned, with rounded corners, and the element is drawn on top. A disabled element draws nothing.
+- **Font for all elements.** Pick a font and press **Apply to all** to set it on every element and on both lineup fonts at once.
+- **Lineup.** Name and detail fonts, the largest name size, time format, genre, whether time and genre sit **below** (default) or **above** the name, logos, logo side and the DJ count from which the lineup uses two columns.
+- **Whole poster.** Darkening of the background and a text outline.
+- **Preview.** Set a number of test DJs (1 to 100, default 6) with the event picker on **Sample DJs**, or pick an event. A picked event wins over the count. The preview renders with a real background and refreshes by itself about half a second after any change (also the count and the event); if the settings are invalid, the last image stays and the message is shown. Sample DJs get generated logos (a coloured circle with initials), so logo settings show in the preview.
+- **Save and reset.** **Save** asks for a confirmation that shows how many upcoming events get a new poster. **Reset** restores the default layout and asks the same way. **Cancel** on the confirmation brings you back to the editor with your changes. Leaving the page with unsaved changes asks first.
+- **Uploads.** Three cards below the editor, one each for the club logo, the QR code and fonts, each with its own file field and **Upload** button. An uploaded club logo or QR code is shown as the image itself, fonts by their file name. Club logo and QR code (PNG or JPEG, processed like DJ logos) and fonts (TTF or OTF, up to 5 MB each, at most 10, checked on upload). You are responsible for the licence of every font you upload; the bot does not check it. If you remove a font that the template uses, the poster falls back to Michroma.
+
+**Commands** (admins only, answers are private):
+
+| Command | What it does |
+|---|---|
+| `/poster show` | Shows whether posters are on, the image channel and what is missing. |
+| `/poster enable`, `/poster disable` | Switches posters on or off. Off keeps approved pictures that are already posted; a block still removes one. |
+| `/poster channel [channel]` | Sets the poster image channel and starts reading it; no value clears it. |
+| `/announcements poster kind state` | Switches the poster for general or start announcements. |
+
+The same settings and the template editor are on the Poster page of the admin page.
 
 ---
 
@@ -637,7 +708,7 @@ Someone changed the type of a property the bot needs (e.g. `Slots` from Number t
 
 ### A slot I edited in Notion went back to the old DJ
 
-The bot changed that slot too before it saw your edit (a conflict), or your edit was not applied (a warning). Open the admin page, look in the **Notion sync** card and choose **Keep Notion** or **Keep Postgres**; without a decision the bot's version wins after 24 hours (see [section 2.9](#29-conflicts-and-warnings)).
+The bot changed that slot too before it saw your edit (a conflict), or your edit was not applied (a warning). Open the admin page, open **Notion sync** and choose **Keep Notion** or **Keep Postgres**; without a decision the bot's version wins after 24 hours (see [section 2.9](#29-conflicts-and-warnings)).
 
 ### A hand edit in Notion did nothing
 
@@ -650,6 +721,10 @@ The one-time import from Notion failed, or the bot could not find its Notion dat
 ### The bot does not answer
 
 The bot is probably idle. Run `/config show`: it shows the `Bot status` row (followed by a blank line and `To change a setting, run /setup again.`). If it says `idle`, run `/setup` and press Activate on the last step. While idle, DJs get "I can't answer right now. Please try again later." and admins get "The bot is not active yet. Run /setup to finish the setup." for every command except `/setup` and `/config show`. If the bot does not respond to any command, check that it is online, the container log shows `Bot ready`, and your user ID is in `ADMIN_USER_IDS`.
+
+### Posters are not made
+
+Run `/poster show`: it lists what is missing. The usual causes are the Message Content Intent (switch it on in the Discord Developer Portal and restart the bot, see [7.12](#712-event-posters)), no poster image channel, no DJ Management channel, missing channel permissions, or no usable image in the image channel (the admin log names skipped images). Posters are made only for fully booked events.
 
 ### Admin log channel shows no messages
 
