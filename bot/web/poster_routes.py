@@ -79,10 +79,20 @@ def register(app: web.Application, service: Any) -> None:
             return _text(str(exc), 400)
         return web.Response(body=jpeg, content_type="image/jpeg")
 
+    def _edited(text: str | None) -> str | None:
+        """The submitted template when it is valid, so a refused save keeps the edits."""
+        if text is None:
+            return None
+        try:
+            return to_json(service.poster.parse_template(text))
+        except TemplateError:
+            return None
+
     async def store(request: web.Request, action: str) -> web.Response:
-        if refused := _maintenance(service):
-            return await page(request, refused, 503)
         form = await _read_form(request)
+        if refused := _maintenance(service):
+            kept = _edited(_field(form, "template")) if action == "save" else None
+            return await page(request, refused, 503, template_json=kept)
         if action == "reset":
             raw = to_json(default_template())
         else:
@@ -105,7 +115,8 @@ def register(app: web.Application, service: Any) -> None:
         result = await service.poster.store_template(template)
         if result.ok:
             return _redirect(f"/poster?done=template-{'reset' if action == 'reset' else 'saved'}")
-        return await page(request, result, 500)
+        kept = to_json(template) if action == "save" else None
+        return await page(request, result, 500, template_json=kept)
 
     async def post_asset_add(request: web.Request) -> web.Response:
         if refused := _maintenance(service):

@@ -153,14 +153,16 @@ def _fonts(data: PosterPageData) -> list[dict[str, str]]:
     ]
 
 
-def _editor_card(data: PosterPageData, csrf: str) -> str:
+def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> str:
     events = "".join(
         f'<option value="{_e(ev.page_id)}">{_e(ev.date.isoformat())} {_e(ev.event_id)}</option>'
         for ev in data.events
     )
     return (
         f'{_EDITOR_CSS}<section class="card"><h3>Template</h3>'
-        + _json_block("poster-template", asdict(from_json(data.template_json)))
+        + _json_block(
+            "poster-template", asdict(from_json(template_json or data.template_json))
+        )
         + _json_block("poster-fonts", _fonts(data))
         + '<p class="muted">Drag a box to move it, drag its corner to resize it. Arrow keys '
         "move the selected box by 1 px, with Shift by 10 px. Saving applies to all events.</p>"
@@ -203,14 +205,16 @@ def render_poster(
     message: ActionResult | None = None,
     *,
     settings_values: dict[str, str] | None = None,
+    template_json: str | None = None,
 ) -> str:
-    """The Poster page. ``settings_values`` keep the typed settings after a refused save."""
+    """The Poster page. ``settings_values`` keep the typed settings and ``template_json``
+    (a valid template) the edited layout after a refused save."""
     return _page(
         f'<div class="top"><div class="brand">{_BRAND}</div>'
         '<a class="btn g" href="/">Back</a></div>'
         f"{_message(message)}"
         f"{_settings_card(data, csrf, settings_values)}"
-        f"{_editor_card(data, csrf)}"
+        f"{_editor_card(data, csrf, template_json)}"
         f"{_assets_card(data, csrf)}"
     )
 

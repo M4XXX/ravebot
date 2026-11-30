@@ -774,3 +774,50 @@ async def test_page_has_the_editor_and_its_forms(store) -> None:
     assert {"id": "upload:5", "name": "My <b>Font</b>.ttf"} in json.loads(fonts)
     for element_id in ("pe-canvas", "pe-elements", "pe-props", "pe-count", "pe-preview"):
         assert f'id="{element_id}"' in page
+
+
+def _edited_template() -> str:
+    template = json.loads(TEMPLATE)
+    template["elements"][0]["x"] = 7
+    template["elements"][0]["text"] = "</script><b>edited</b>"
+    return json.dumps(template)
+
+
+async def test_refused_save_keeps_the_edited_layout(store) -> None:
+    service = PosterFake()
+    service.paused = "A backup is being restored."
+    sessions, headers, csrf = _session()
+    edited = _edited_template()
+    resp, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf, template=edited, confirm="1"
+    )
+    page = body.decode()
+    assert resp.status == 503 and store.template is None
+    embedded = _embedded_template(page)
+    assert "<" not in embedded and from_json(embedded) == from_json(edited)
+    _assert_no_inline_code(page)
+
+
+async def test_failed_store_keeps_the_edited_layout(store, monkeypatch) -> None:
+    async def broken(db, guild_id, raw):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db_posters, "save_template", broken)
+    sessions, headers, csrf = _session()
+    edited = _edited_template()
+    resp, body = await _post(
+        PosterFake(), "/poster/template/save", sessions, headers, csrf,
+        template=edited, confirm="1",
+    )
+    assert resp.status == 500
+    assert from_json(_embedded_template(body.decode())) == from_json(edited)
+
+
+async def test_invalid_save_shows_the_stored_layout(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/template/save", sessions, headers, csrf,
+        template="{broken", confirm="1",
+    )
+    assert resp.status == 400
+    assert from_json(_embedded_template(body.decode())) == default_template()
