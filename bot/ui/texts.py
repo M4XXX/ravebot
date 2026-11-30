@@ -1648,6 +1648,39 @@ def poster_show(enabled: bool, channel: str, missing: Sequence[str]) -> str:
     return "\n".join(lines)
 
 
+def poster_summary_lines(enabled: bool, channel: object) -> list[str]:
+    """The poster switch and image channel, as in the wizard summary and /config show."""
+    return [
+        f"Event posters: {'on' if enabled else 'off'}",
+        f"Poster image channel: {f'<#{channel}>' if channel else 'not set'}",
+    ]
+
+
+SETUP_POSTER_QUESTION = (
+    "Optional: should I make a poster for every fully booked event? Choose the channel "
+    "where you post the background images (PNG or JPEG), then switch posters on. "
+    "The DJ management channel is where the posters are reviewed. Next is always possible; "
+    "posters start working once everything below is met."
+)
+
+
+def setup_poster_step(
+    number: int, total: int, enabled: bool, channel: str | None, missing: Sequence[str]
+) -> str:
+    lines = [
+        f"**Step {number} of {total}: Event posters**",
+        SETUP_POSTER_QUESTION,
+        "",
+        f"Posters: {'on' if enabled else 'off'}",
+        f"Poster image channel: {channel or 'not set'}",
+    ]
+    if missing:
+        lines += ["Still missing:", *_poster_missing_lines(missing)]
+    else:
+        lines.append(POSTER_ALL_MET)
+    return "\n".join(lines)
+
+
 def announce_poster_changed(kind: str, on: bool) -> str:
     if on:
         return f"The approved poster is attached to new {kind} announcements."

@@ -104,18 +104,19 @@ def can_read_images(channel: Any, me: Any) -> bool:
     return not _missing_permissions(channel, me, _POSTER_CHANNEL_PERMISSIONS)
 
 
-async def missing_requirements(
-    db: asyncpg.Pool, guild: Any, settings: PosterSettings
+def requirements(
+    guild: Any,
+    settings: PosterSettings,
+    management_id: int | None,
+    announce_id: int | None,
 ) -> list[str]:
-    """One sentence per unmet requirement; empty if posters can work.
+    """One sentence per unmet requirement for the given channel ids; empty if posters can work.
 
-    A configured channel that no longer exists counts as not set. The announcement
-    channel is optional and checked only when it is set and exists.
+    A channel that no longer exists counts as not set. The announcement channel is
+    optional and checked only when it is set and exists.
     """
-    management_id = _int(await config.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY))
     management = None if management_id is None else guild.get_channel(management_id)
     posters = None if settings.channel_id is None else guild.get_channel(settings.channel_id)
-    announce_id = _int(await config.get_value(db, guild.id, ANNOUNCE_CHANNEL_KEY))
     announce = None if announce_id is None else guild.get_channel(announce_id)
 
     missing: list[str] = []
@@ -132,3 +133,12 @@ async def missing_requirements(
     if announce is not None:
         missing += _missing_permissions(announce, guild.me, _ANNOUNCEMENT_CHANNEL_PERMISSIONS)
     return list(dict.fromkeys(missing))  # one channel may serve two purposes
+
+
+async def missing_requirements(
+    db: asyncpg.Pool, guild: Any, settings: PosterSettings
+) -> list[str]:
+    """`requirements` for the stored management and announcement channels."""
+    management_id = _int(await config.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY))
+    announce_id = _int(await config.get_value(db, guild.id, ANNOUNCE_CHANNEL_KEY))
+    return requirements(guild, settings, management_id, announce_id)

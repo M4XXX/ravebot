@@ -2024,3 +2024,13 @@ async def test_config_show_lists_the_announcement_settings(
     assert "Announcement channel: <#9>" in text
     assert "General announcements: on" in text
     assert "Event start announcements: on" in text
+
+
+@pytest.mark.asyncio
+async def test_config_show_lists_the_poster_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = await _show(monkeypatch, {})
+    assert "Event posters: off" in text
+    assert "Poster image channel: not set" in text
+    text = await _show(monkeypatch, {"poster_enabled": "true", "poster_channel": "9"})
+    assert "Event posters: on" in text
+    assert "Poster image channel: <#9>" in text

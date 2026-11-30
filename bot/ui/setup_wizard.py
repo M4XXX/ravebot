@@ -33,7 +33,7 @@ from bot.policy import (
     rules_summary,
     save_rules,
 )
-from bot.services import activation, announcement_settings
+from bot.services import activation, announcement_settings, poster_settings
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.event_replenish import replenish_events
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -80,6 +80,7 @@ STEPS: list[str] = [
     "invites",
     "management_channel",
     "announcement_channel",
+    "posters",
     "booking_rules",
     "summary",
 ]
@@ -130,6 +131,8 @@ CHANNEL_KEYS = ("dj_channel", "log_channel")
 MGMT_KEY = MANAGEMENT_CHANNEL_KEY
 MGMT_BACKFILL_KEY = "management_backfill"  # draft only, never stored as config
 ANN_KEY = ANNOUNCE_CHANNEL_KEY  # optional like MGMT_KEY; absent means off
+POSTER_ON_KEY = poster_settings.POSTER_ENABLED_KEY  # draft bool; the config key as well
+POSTER_CHANNEL_KEY = poster_settings.POSTER_CHANNEL_KEY  # optional; absent means not set
 ROLE_KEYS = ("dj_role_id", "invites_role_id")
 
 _REQUIRED_PERMISSIONS = (("send_messages", "Send Messages"), ("embed_links", "Embed Links"))
@@ -162,6 +165,9 @@ ID_MGMT_ALL = "setup:mgmt_all"
 ID_MGMT_NEW = "setup:mgmt_new"
 ID_ANN_CHANNEL = "setup:ann_channel"
 ID_ANN_CLEAR = "setup:ann_clear"
+ID_POSTER_TOGGLE = "setup:poster_toggle"
+ID_POSTER_CHANNEL = "setup:poster_channel"
+ID_POSTER_CLEAR = "setup:poster_clear"
 ID_SLOT_LIMIT_TOGGLE = "setup:slot_limit_toggle"
 ID_CUTOFF_TOGGLE = "setup:cutoff_toggle"
 ID_RULES_CHANGE = "setup:rules_change"
@@ -408,7 +414,7 @@ async def _moved_rule_lines(ctx: "BotContext", guild_id: int, data: dict[str, An
     ]
 
 
-_ANNOUNCEMENT_LINES = 3
+_ANNOUNCEMENT_LINES = 5  # announcement channel and switches, poster switch and channel
 
 
 async def _announcement_lines(ctx: "BotContext", guild_id: Any, channel: Any) -> list[str]:
@@ -445,6 +451,7 @@ async def summary_lines(
         f"Log channel: {chan('log_channel')}",
         f"DJ Management channel: {chan(MGMT_KEY)}",
         *await _announcement_lines(ctx, gid, data.get(ANN_KEY)),
+        *texts.poster_summary_lines(bool(data.get(POSTER_ON_KEY)), data.get(POSTER_CHANNEL_KEY)),
         f"DJ role: {dj} \u00b7 Invites role: {inv}",
         f"Events: {v['slots_per_event']} slots, "
         f"{v['default_start_time']} {zone_abbr(v['timezone'])}, "
@@ -499,6 +506,9 @@ _V5_SUMMARY_STEP = 18  # index of "summary" before the Announcement channel step
 # Set in the data of every draft whose step number counts the Announcement channel step.
 STEPS_V6_MARKER = "steps_v6"
 _FIRST_V6_SHIFTED_STEP = 17  # index of "booking_rules" before the Announcement channel step
+# Set in the data of every draft whose step number counts the Posters step.
+STEPS_V7_MARKER = "steps_v7"
+_FIRST_V7_SHIFTED_STEP = 18  # index of "booking_rules" before the Posters step
 
 
 def migrate_legacy_draft(draft: SetupDraft) -> None:
@@ -523,6 +533,10 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
             if draft.step >= _FIRST_V6_SHIFTED_STEP:
                 draft.step += 1
             draft.data[STEPS_V6_MARKER] = True
+        if not draft.data.get(STEPS_V7_MARKER):
+            if draft.step >= _FIRST_V7_SHIFTED_STEP:
+                draft.step += 1
+            draft.data[STEPS_V7_MARKER] = True
         return
     if draft.step in _LEGACY_STEP_KEYS:
         draft.step = STEPS.index(_LEGACY_STEP_KEYS[draft.step])
@@ -531,6 +545,7 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
     draft.data[STEPS_V4_MARKER] = True
     draft.data[STEPS_V5_MARKER] = True
     draft.data[STEPS_V6_MARKER] = True
+    draft.data[STEPS_V7_MARKER] = True
     draft.data.setdefault("event_schedule_enabled", True)
     draft.data.setdefault("first_event_date", "")
 
@@ -538,7 +553,10 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
 async def _load_draft(db: Any, guild_id: int) -> SetupDraft | None:
     draft = await get_draft(db, guild_id)
     if draft is not None:
+        before_posters = not draft.data.get(STEPS_V7_MARKER)
         migrate_legacy_draft(draft)
+        if before_posters:  # saved before the Posters step: start from the stored state
+            draft.data.update(await _stored_poster_data(db, guild_id))
     return draft
 
 
@@ -697,6 +715,40 @@ def _render_announcement(guild: Any, draft: SetupDraft) -> StepView:
     )
 
 
+async def _render_posters(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepView:
+    data = draft.data
+    enabled = bool(data.get(POSTER_ON_KEY))
+    chosen = data.get(POSTER_CHANNEL_KEY)
+    settings = poster_settings.PosterSettings(
+        enabled=enabled,
+        channel_id=int(chosen) if chosen else None,
+        general=True,
+        start=True,
+        intent=bool(ctx.poster_intent),
+    )
+
+    def channel_id(key: str) -> int | None:
+        value = data.get(key)
+        return int(value) if value else None
+
+    missing = poster_settings.requirements(
+        guild, settings, channel_id(MGMT_KEY), channel_id(ANN_KEY)
+    )
+    content = texts.setup_poster_step(
+        step_number("posters", data),
+        total_steps(data),
+        enabled,
+        f"<#{chosen}>" if chosen else None,
+        missing,
+    )
+    return StepView(
+        content,
+        [ID_POSTER_TOGGLE, ID_POSTER_CHANNEL, ID_POSTER_CLEAR, ID_BACK, ID_NEXT],
+        toggle_label=f"Posters: {'on' if enabled else 'off'}",
+        defaults={ID_POSTER_CHANNEL: int(chosen)} if chosen else {},
+    )
+
+
 async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepView:
     key = step_key(draft.step)
     data = draft.data
@@ -753,6 +805,8 @@ async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepV
         return await _render_management(ctx, guild, draft)
     if key == "announcement_channel":
         return _render_announcement(guild, draft)
+    if key == "posters":
+        return await _render_posters(ctx, guild, draft)
     if key == "booking_rules":
         rules = await draft_rules(_db(ctx), draft.guild_id, data)
         return StepView(
@@ -867,6 +921,12 @@ class SetupWizardView(disnake.ui.View):
             ID_CHANGE: (texts.SETUP_CHANGE_BUTTON, disnake.ButtonStyle.primary, self.on_change),
             ID_MGMT_CLEAR: ("Clear", disnake.ButtonStyle.secondary, self.on_mgmt_clear),
             ID_ANN_CLEAR: ("Clear", disnake.ButtonStyle.secondary, self.on_ann_clear),
+            ID_POSTER_TOGGLE: (
+                step.toggle_label,
+                disnake.ButtonStyle.secondary,
+                self.on_poster_toggle,
+            ),
+            ID_POSTER_CLEAR: ("Clear", disnake.ButtonStyle.secondary, self.on_poster_clear),
             ID_MGMT_ALL: (
                 texts.setup_mgmt_all_label(step.backfill_count),
                 disnake.ButtonStyle.success
@@ -916,15 +976,18 @@ class SetupWizardView(disnake.ui.View):
             return item
         default = step.defaults.get(cid)
         defaults = [disnake.Object(id=default)] if default else None
-        if cid in (ID_DJ_CHANNEL, ID_LOG_CHANNEL, ID_MGMT_CHANNEL, ID_ANN_CHANNEL):
+        if cid in (
+            ID_DJ_CHANNEL, ID_LOG_CHANNEL, ID_MGMT_CHANNEL, ID_ANN_CHANNEL, ID_POSTER_CHANNEL
+        ):
             key = {
                 ID_DJ_CHANNEL: "dj_channel",
                 ID_LOG_CHANNEL: "log_channel",
                 ID_MGMT_CHANNEL: MGMT_KEY,
                 ID_ANN_CHANNEL: ANN_KEY,
+                ID_POSTER_CHANNEL: POSTER_CHANNEL_KEY,
             }[cid]
             types = [disnake.ChannelType.text]
-            if cid == ID_ANN_CHANNEL:  # a Discord announcement channel is of type news
+            if cid in (ID_ANN_CHANNEL, ID_POSTER_CHANNEL):  # a news channel is allowed too
                 types.append(disnake.ChannelType.news)
             item = disnake.ui.ChannelSelect(
                 custom_id=cid,
@@ -1312,6 +1375,14 @@ class SetupWizardView(disnake.ui.View):
     async def on_ann_clear(self, inter: Any) -> None:
         await self._update_draft(inter, lambda data: data.pop(ANN_KEY, None))
 
+    async def on_poster_toggle(self, inter: Any) -> None:
+        await self._update_draft(
+            inter, lambda data: data.__setitem__(POSTER_ON_KEY, not data.get(POSTER_ON_KEY))
+        )
+
+    async def on_poster_clear(self, inter: Any) -> None:
+        await self._update_draft(inter, lambda data: data.pop(POSTER_CHANNEL_KEY, None))
+
     async def on_mgmt_all(self, inter: Any) -> None:
         await self._update_draft(inter, lambda data: data.__setitem__(MGMT_BACKFILL_KEY, "all"))
 
@@ -1426,6 +1497,7 @@ def _layout(draft: SetupDraft) -> StepView:
             ID_MGMT_CHANNEL, ID_MGMT_CLEAR, ID_MGMT_ALL, ID_MGMT_NEW, ID_BACK, ID_NEXT,
         ],
         "announcement_channel": [ID_ANN_CHANNEL, ID_ANN_CLEAR, ID_BACK, ID_NEXT],
+        "posters": [ID_POSTER_TOGGLE, ID_POSTER_CHANNEL, ID_POSTER_CLEAR, ID_BACK, ID_NEXT],
         "booking_rules": [
             ID_SLOT_LIMIT_TOGGLE, ID_CUTOFF_TOGGLE, ID_RULES_CHANGE, ID_BACK, ID_NEXT,
         ],
@@ -1476,6 +1548,7 @@ async def prefilled_data(
         STEPS_V4_MARKER: True,
         STEPS_V5_MARKER: True,
         STEPS_V6_MARKER: True,
+        STEPS_V7_MARKER: True,
     }
     for key in (*CHANNEL_KEYS, *ROLE_KEYS):
         raw = await db_config.get_value(db, guild_id, key)
@@ -1519,6 +1592,9 @@ async def prefilled_data(
             data[ANN_KEY] = int(raw_ann)
     except ValueError:
         pass
+    data.update(await _stored_poster_data(db, guild_id))
+    data["orig_poster_enabled"] = data[POSTER_ON_KEY]
+    data["orig_poster_channel"] = data.get(POSTER_CHANNEL_KEY)
     data["orig_invites_role_id"] = data.get("invites_role_id")
     data["outreach_enabled"] = parse_outreach_enabled(
         await db_config.get_value(db, guild_id, "outreach_enabled")
@@ -1543,6 +1619,19 @@ async def prefilled_data(
     return data
 
 
+async def _stored_poster_data(db: Any, guild_id: int) -> dict[str, Any]:
+    """The stored poster switch and image channel as draft data (channel only if valid)."""
+    raw_on = await db_config.get_value(db, guild_id, POSTER_ON_KEY)
+    found: dict[str, Any] = {POSTER_ON_KEY: (raw_on or "").strip().lower() == "true"}
+    raw_channel = await db_config.get_value(db, guild_id, POSTER_CHANNEL_KEY)
+    try:
+        if raw_channel:
+            found[POSTER_CHANNEL_KEY] = int(raw_channel)
+    except ValueError:
+        pass
+    return found
+
+
 def _complete(data: dict[str, Any]) -> bool:
     return all(data.get(key) is not None for key in (*CHANNEL_KEYS, *ROLE_KEYS))
 
@@ -1565,6 +1654,13 @@ async def _write_all(db: Any, guild_id: int, data: dict[str, Any]) -> None:
         await db_config.set_value(db, guild_id, ANN_KEY, str(data[ANN_KEY]))
     else:
         await db_config.delete_value(db, guild_id, ANN_KEY)  # skipped or cleared: off
+    await db_config.set_value(
+        db, guild_id, POSTER_ON_KEY, "true" if data.get(POSTER_ON_KEY) else "false"
+    )
+    if data.get(POSTER_CHANNEL_KEY) is not None:
+        await db_config.set_value(db, guild_id, POSTER_CHANNEL_KEY, str(data[POSTER_CHANNEL_KEY]))
+    else:
+        await db_config.delete_value(db, guild_id, POSTER_CHANNEL_KEY)  # skipped or cleared
     await save_rules(db, guild_id, await draft_rules(db, guild_id, data))
     set_timezone(v["timezone"])
 
@@ -1732,6 +1828,7 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
             created, posted = await _run_effects(ctx, guild_id)
             await delete_draft(db, guild_id)
             await _apply_management_backfill(ctx, draft.data, "all")
+            await _poster_settings_changed(ctx, inter, draft.data)
         except Exception:
             logger.exception("Setup wizard: activation failed")
             await _private(inter, texts.SETUP_ERROR)
@@ -1763,6 +1860,28 @@ async def _apply_management_backfill(
         logger.info("Setup wizard: management lineup backfill %r handled %s events", mode, count)
     except Exception:
         logger.exception("Setup wizard: management lineup backfill %r failed", mode)
+
+
+async def _poster_settings_changed(ctx: "BotContext", inter: Any, data: dict[str, Any]) -> None:
+    """Start the poster channel scan like /poster channel does; never raises.
+
+    Does nothing when neither the switch nor the channel differ from the stored state
+    the draft started from (no stored state known: the first activation).
+    """
+    enabled = bool(data.get(POSTER_ON_KEY))
+    channel = data.get(POSTER_CHANNEL_KEY)
+    channel_changed = channel != data.get("orig_poster_channel")
+    if not channel_changed and enabled == bool(data.get("orig_poster_enabled")):
+        return
+    try:
+        cog = inter.bot.get_cog("PosterCog")
+        if cog is not None:
+            await cog._try_scan(force=channel_changed)
+        service = getattr(ctx, "poster_service", None)
+        if service is not None:
+            service.notify_changed()
+    except Exception:
+        logger.warning("Setup wizard: could not start the poster scan", exc_info=True)
 
 
 async def _run_effects(ctx: "BotContext", guild_id: int) -> tuple[int, bool]:
@@ -1809,6 +1928,7 @@ async def save_from_draft(ctx: "BotContext", inter: Any) -> None:
             await _store_schedule(_db(ctx), guild_id, draft.data, rules)
             await delete_draft(_db(ctx), guild_id)
             await _apply_management_backfill(ctx, draft.data, "all")
+            await _poster_settings_changed(ctx, inter, draft.data)
         except Exception:
             logger.exception("Setup wizard: saving failed")
             await _private(inter, texts.SETUP_ERROR)

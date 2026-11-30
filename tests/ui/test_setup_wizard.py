@@ -50,6 +50,7 @@ class Store:
             data.setdefault(sw.STEPS_V4_MARKER, True)
             data.setdefault(sw.STEPS_V5_MARKER, True)
             data.setdefault(sw.STEPS_V6_MARKER, True)
+            data.setdefault(sw.STEPS_V7_MARKER, True)
         return SetupDraft(d.guild_id, d.message_id, d.channel_id, d.step, data)
 
     async def save_draft(self, db, guild_id, message_id, channel_id, step, data):
@@ -60,6 +61,7 @@ class Store:
             data.pop(sw.STEPS_V4_MARKER, None)
             data.pop(sw.STEPS_V5_MARKER, None)
             data.pop(sw.STEPS_V6_MARKER, None)
+            data.pop(sw.STEPS_V7_MARKER, None)
         self.drafts[guild_id] = SetupDraft(guild_id, message_id, channel_id, step, data)
 
     async def delete_draft(self, db, guild_id):
@@ -263,6 +265,7 @@ async def test_every_control_refuses_non_admin(store):
         sw.ID_MGMT_CHANNEL, sw.ID_MGMT_CLEAR, sw.ID_MGMT_ALL, sw.ID_MGMT_NEW,
         sw.ID_SLOT_LIMIT_TOGGLE, sw.ID_CUTOFF_TOGGLE, sw.ID_RULES_CHANGE,
         sw.ID_ANN_CHANNEL, sw.ID_ANN_CLEAR,
+        sw.ID_POSTER_TOGGLE, sw.ID_POSTER_CHANNEL, sw.ID_POSTER_CLEAR,
     }
     assert all(v.timeout is None for v in sw.registered_views(ctx))
     for _ in sorted(registered):
@@ -363,13 +366,13 @@ async def test_navigation_back_next_and_summary(store):
 
 
 def test_total_steps_follows_step_list():
-    assert sw.total_steps() == len(sw.STEPS) - 1 == 19
+    assert sw.total_steps() == len(sw.STEPS) - 1 == 20
     assert sw.STEPS[-1] == "summary"
     assert sw.STEPS == [
         "welcome", "dj_channel", "log_channel", "roles", "slots", "start_time", "slot_length",
         "schedule", "interval", "first_date", "lookahead", "default_genre", "default_location",
         "rules", "timezone", "invites", "management_channel", "announcement_channel",
-        "booking_rules", "summary",
+        "posters", "booking_rules", "summary",
     ]
 
 
@@ -518,6 +521,7 @@ async def test_change_settings_prefills_all_stored_values(store):
         "default_genre": "", "default_location": "", "rules": [],
         "orig_event_interval_days": 14, "orig_first_event_date": "",
         "orig_management_channel": None,
+        "poster_enabled": False, "orig_poster_enabled": False, "orig_poster_channel": None,
         "slot_limit_enabled": True, "slot_limit_max": 2,
         "cancel_cutoff_enabled": True, "cancel_cutoff_minutes": 60,
     }
@@ -545,6 +549,7 @@ async def test_save_writes_all_keys_applies_zone_and_runs_no_effects(store):
         "default_start_time", "slot_duration_minutes", "event_interval_days",
         "event_lookahead_count", "timezone", "outreach_enabled", "outreach_days_before",
         "outreach_cooldown_hours", "event_schedule_enabled", "first_event_date",
+        "poster_enabled",
         "slot_limit_enabled", "slot_limit_max", "cancel_cutoff_enabled",
         "cancel_cutoff_minutes",
     }
@@ -1303,7 +1308,7 @@ def test_next_step_clamps_at_both_ends():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("data", "total"), [({}, 19), (OFF, 13)])
+@pytest.mark.parametrize(("data", "total"), [({}, 20), (OFF, 14)])
 async def test_step_numbers_are_consecutive(store, data, total):
     ctx = make_ctx()
     guild = make_guild()
@@ -1438,10 +1443,12 @@ async def test_old_invites_draft_goes_next_to_summary_and_back_to_invites(store)
     await view._navigate(make_inter(guild), 1)
     assert store.drafts[GUILD].step == STEP["announcement_channel"]  # optional, skippable
     await view._navigate(make_inter(guild), 1)
+    assert store.drafts[GUILD].step == STEP["posters"]  # optional, skippable
+    await view._navigate(make_inter(guild), 1)
     assert store.drafts[GUILD].step == STEP["booking_rules"]
     await view._navigate(make_inter(guild), 1)
     assert store.drafts[GUILD].step == SUMMARY
-    for _ in range(4):
+    for _ in range(5):
         await view._navigate(make_inter(guild), -1)
     assert store.drafts[GUILD].step == INVITES
 
@@ -2085,11 +2092,11 @@ def _button(view, cid):
 
 
 def test_management_step_sits_right_before_booking_rules_and_summary():
-    assert sw.STEPS[-4:] == [
-        "management_channel", "announcement_channel", "booking_rules", "summary"
+    assert sw.STEPS[-5:] == [
+        "management_channel", "announcement_channel", "posters", "booking_rules", "summary"
     ]
-    assert sw.total_steps() == 19
-    assert sw.total_steps({"event_schedule_enabled": False}) == 13
+    assert sw.total_steps() == 20
+    assert sw.total_steps({"event_schedule_enabled": False}) == 14
 
 
 @pytest.mark.asyncio
@@ -2412,8 +2419,8 @@ def _rule_config(store):
 
 def test_booking_rules_step_sits_right_before_summary():
     assert sw.STEPS.index("booking_rules") == len(sw.STEPS) - 2
-    assert sw.STEPS[sw.STEPS.index("booking_rules") - 1] == "announcement_channel"
-    assert sw.step_number("booking_rules") == sw.total_steps() == 19
+    assert sw.STEPS[sw.STEPS.index("booking_rules") - 1] == "posters"
+    assert sw.step_number("booking_rules") == sw.total_steps() == 20
     assert (sw.ID_SLOT_LIMIT_TOGGLE, sw.ID_CUTOFF_TOGGLE, sw.ID_RULES_CHANGE) == (
         "setup:slot_limit_toggle", "setup:cutoff_toggle", "setup:rules_change",
     )
@@ -2670,7 +2677,7 @@ def ann_guild(**kwargs):
 def test_announcement_step_sits_between_management_and_booking_rules():
     index = sw.STEPS.index("announcement_channel")
     assert sw.STEPS[index - 1] == "management_channel"
-    assert sw.STEPS[index + 1] == "booking_rules"
+    assert sw.STEPS[index + 1] == "posters"
     assert (sw.ID_ANN_CHANNEL, sw.ID_ANN_CLEAR) == ("setup:ann_channel", "setup:ann_clear")
     assert sw.step_number("announcement_channel") == 18
 
@@ -2814,3 +2821,222 @@ async def test_announcement_picker_offers_discord_announcement_channels(store):
     ]
     assert registered
     assert all(disnake.ChannelType.news in c.channel_types for c in registered)
+
+
+# ---------- poster step ----------
+
+POSTERS = STEP.get("posters", -1)
+POSTER_CH = 904
+MGMT_CHANNEL = 901
+
+
+def poster_guild(**kwargs):
+    return make_guild(channel_ids=(100, 200, POSTER_CH, MGMT_CHANNEL), **kwargs)
+
+
+def test_poster_step_sits_between_announcement_and_booking_rules():
+    index = sw.STEPS.index("posters")
+    assert sw.STEPS[index - 1] == "announcement_channel"
+    assert sw.STEPS[index + 1] == "booking_rules"
+    assert sw.STEPS[-1] == "summary"
+    assert (sw.ID_POSTER_TOGGLE, sw.ID_POSTER_CHANNEL, sw.ID_POSTER_CLEAR) == (
+        "setup:poster_toggle", "setup:poster_channel", "setup:poster_clear",
+    )
+    assert sw.step_number("posters") == 19
+
+
+@pytest.mark.asyncio
+async def test_poster_layout_and_registered_views_carry_every_control():
+    wanted = {
+        sw.ID_POSTER_TOGGLE, sw.ID_POSTER_CHANNEL, sw.ID_POSTER_CLEAR, sw.ID_BACK, sw.ID_NEXT,
+    }
+    assert set(sw._layout(SetupDraft(0, 0, 0, POSTERS, {})).visible) == wanted
+    registered = set()
+    for view in sw.registered_views(make_ctx()):
+        registered |= ids(view)
+    assert {sw.ID_POSTER_TOGGLE, sw.ID_POSTER_CHANNEL, sw.ID_POSTER_CLEAR} <= registered
+
+
+def test_drafts_before_the_poster_step_shift_past_it():
+    base = {sw.DRAFT_MARKER: True, sw.STEPS_MARKER: True, sw.STEPS_V4_MARKER: True,
+            sw.STEPS_V5_MARKER: True, sw.STEPS_V6_MARKER: True}
+    ann = SetupDraft(1, 2, 3, STEP["announcement_channel"], dict(base))
+    booking = SetupDraft(1, 2, 3, 18, dict(base))
+    summary = SetupDraft(1, 2, 3, 19, dict(base))
+    for draft in (ann, booking, summary):
+        sw.migrate_legacy_draft(draft)
+        assert draft.data[sw.STEPS_V7_MARKER] is True
+    assert ann.step == STEP["announcement_channel"]
+    assert booking.step == STEP["booking_rules"]
+    assert summary.step == STEP["summary"]
+    again = SetupDraft(1, 2, 3, STEP["booking_rules"], dict(booking.data))
+    sw.migrate_legacy_draft(again)
+    assert again.step == STEP["booking_rules"]
+
+
+@pytest.mark.asyncio
+async def test_poster_step_lists_what_is_missing_and_next_stays_enabled(store):
+    ctx = make_ctx()
+    ctx.poster_intent = False
+    seed(store, POSTERS, {**FULL, "poster_enabled": True})
+    step = await sw.render_step(ctx, poster_guild(), store.drafts[GUILD])
+    view = sw.SetupWizardView(ctx, step)
+    assert ids(view) == {
+        sw.ID_POSTER_TOGGLE, sw.ID_POSTER_CHANNEL, sw.ID_POSTER_CLEAR, sw.ID_BACK, sw.ID_NEXT,
+    }
+    assert not disabled_next(view)
+    assert f"Step {POSTERS + 1} of {sw.total_steps()}" in step.content
+    assert texts.POSTER_MISSING_MANAGEMENT_CHANNEL in step.content
+    assert texts.POSTER_MISSING_CHANNEL in step.content
+    assert texts.POSTER_MISSING_INTENT in step.content
+    assert step.toggle_label == "Posters: on"
+    assert "—" not in step.content
+
+
+@pytest.mark.asyncio
+async def test_poster_step_with_everything_in_place_reports_it(store):
+    ctx = make_ctx()
+    ctx.poster_intent = True
+    perms = {
+        "view_channel": True, "read_message_history": True, "send_messages": True,
+        "embed_links": True, "attach_files": True,
+    }
+    seed(store, POSTERS, {
+        **FULL, "poster_enabled": False, "poster_channel": POSTER_CH,
+        sw.MGMT_KEY: MGMT_CHANNEL,
+    })
+    step = await sw.render_step(ctx, poster_guild(perms=perms), store.drafts[GUILD])
+    assert step.toggle_label == "Posters: off"
+    assert step.defaults == {sw.ID_POSTER_CHANNEL: POSTER_CH}
+    assert texts.POSTER_ALL_MET in step.content
+
+
+@pytest.mark.asyncio
+async def test_poster_picker_offers_text_and_news_channels(store):
+    import disnake
+
+    ctx = make_ctx()
+    seed(store, POSTERS, dict(FULL))
+    step = await sw.render_step(ctx, poster_guild(), store.drafts[GUILD])
+    picker = next(c for c in sw.SetupWizardView(ctx, step).children
+                  if c.custom_id == sw.ID_POSTER_CHANNEL)
+    assert set(picker.channel_types) == {disnake.ChannelType.text, disnake.ChannelType.news}
+
+
+@pytest.mark.asyncio
+async def test_poster_toggle_choose_and_clear_update_the_draft(store):
+    ctx = make_ctx()
+    guild = poster_guild()
+    seed(store, POSTERS, dict(FULL))
+    wizard = sw.SetupWizardView(ctx)
+    await wizard.on_poster_toggle(make_inter(guild))
+    assert store.drafts[GUILD].data["poster_enabled"] is True
+    await wizard.on_poster_toggle(make_inter(guild))
+    assert store.drafts[GUILD].data["poster_enabled"] is False
+    inter = make_inter(guild, values=[str(POSTER_CH)])
+    await wizard._choose_channel(inter, "poster_channel")
+    assert store.drafts[GUILD].data["poster_channel"] == POSTER_CH
+    assert not disabled_next(last_view(inter))
+    await wizard.on_poster_clear(make_inter(guild))
+    assert "poster_channel" not in store.drafts[GUILD].data
+
+
+@pytest.mark.asyncio
+async def test_prefill_reads_the_poster_settings(store):
+    store.config[(GUILD, "poster_enabled")] = "true"
+    store.config[(GUILD, "poster_channel")] = str(POSTER_CH)
+    data = await sw.prefilled_data(MagicMock(), GUILD)
+    assert data["poster_enabled"] is True
+    assert data["poster_channel"] == POSTER_CH
+    assert data[sw.STEPS_V7_MARKER] is True
+    store.config[(GUILD, "poster_channel")] = "junk"
+    del store.config[(GUILD, "poster_enabled")]
+    data = await sw.prefilled_data(MagicMock(), GUILD)
+    assert data["poster_enabled"] is False
+    assert "poster_channel" not in data
+
+
+@pytest.mark.asyncio
+async def test_an_older_draft_gets_the_stored_poster_settings(store):
+    store.config[(GUILD, "poster_enabled")] = "true"
+    store.config[(GUILD, "poster_channel")] = str(POSTER_CH)
+    seed(store, STEP["booking_rules"], dict(FULL), legacy=True)
+    draft = await sw._load_draft(MagicMock(), GUILD)
+    assert draft.data["poster_enabled"] is True
+    assert draft.data["poster_channel"] == POSTER_CH
+
+
+@pytest.mark.asyncio
+async def test_write_all_stores_the_poster_settings(store):
+    await sw._write_all(
+        MagicMock(), GUILD, {**FULL, "poster_enabled": True, "poster_channel": POSTER_CH}
+    )
+    assert store.config[(GUILD, "poster_enabled")] == "true"
+    assert store.config[(GUILD, "poster_channel")] == str(POSTER_CH)
+    await sw._write_all(MagicMock(), GUILD, {**FULL, "poster_enabled": False})
+    assert store.config[(GUILD, "poster_enabled")] == "false"
+    assert (GUILD, "poster_channel") not in store.config
+
+
+@pytest.mark.asyncio
+async def test_activation_stores_the_poster_settings_and_starts_the_scan(store):
+    ctx = make_ctx()
+    ctx.poster_service = MagicMock()
+    seed(store, SUMMARY, {**FULL, "poster_enabled": True, "poster_channel": POSTER_CH})
+    inter = make_inter(make_guild())
+    cog = MagicMock()
+    cog._try_scan = AsyncMock()
+    inter.bot.get_cog = MagicMock(return_value=cog)
+    with patch("bot.ui.setup_wizard.replenish_events", AsyncMock(return_value=0)):
+        await sw.activate_from_draft(ctx, inter)
+    assert store.config[(GUILD, "poster_enabled")] == "true"
+    assert store.config[(GUILD, "poster_channel")] == str(POSTER_CH)
+    inter.bot.get_cog.assert_called_with("PosterCog")
+    cog._try_scan.assert_awaited_once_with(force=True)
+    ctx.poster_service.notify_changed.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_save_scans_only_when_the_poster_settings_changed(store):
+    ctx = make_ctx()
+    ctx.poster_service = MagicMock()
+    data = {**FULL, "rerun": True, "poster_enabled": True, "poster_channel": POSTER_CH,
+            "orig_poster_enabled": True, "orig_poster_channel": POSTER_CH}
+    seed(store, SUMMARY, data)
+    inter = make_inter(make_guild())
+    cog = MagicMock()
+    cog._try_scan = AsyncMock()
+    inter.bot.get_cog = MagicMock(return_value=cog)
+    await sw.save_from_draft(ctx, inter)
+    cog._try_scan.assert_not_awaited()
+    ctx.poster_service.notify_changed.assert_not_called()
+    seed(store, SUMMARY, {**data, "poster_channel": 905})
+    inter = make_inter(make_guild())
+    inter.bot.get_cog = MagicMock(return_value=cog)
+    await sw.save_from_draft(ctx, inter)
+    cog._try_scan.assert_awaited_once_with(force=True)
+    ctx.poster_service.notify_changed.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_scan_start_does_not_break_the_activation(store):
+    ctx = make_ctx()
+    seed(store, SUMMARY, {**FULL, "poster_enabled": True, "poster_channel": POSTER_CH})
+    inter = make_inter(make_guild())
+    inter.bot.get_cog = MagicMock(side_effect=RuntimeError("boom"))
+    with patch("bot.ui.setup_wizard.replenish_events", AsyncMock(return_value=0)):
+        await sw.activate_from_draft(ctx, inter)
+    assert "RaveBot is active" in last_content(inter)
+
+
+@pytest.mark.asyncio
+async def test_summary_lists_the_poster_settings(store):
+    ctx = make_ctx()
+    lines = await sw.summary_lines(
+        ctx, make_guild(), {**FULL, "poster_enabled": True, "poster_channel": POSTER_CH}, GUILD
+    )
+    assert "Event posters: on" in lines
+    assert f"Poster image channel: <#{POSTER_CH}>" in lines
+    lines = await sw.summary_lines(ctx, make_guild(), dict(FULL), GUILD)
+    assert "Event posters: off" in lines
+    assert "Poster image channel: not set" in lines

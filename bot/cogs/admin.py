@@ -28,7 +28,7 @@ from bot.db import events as db_events
 from bot.db.djs import get_all_djs
 from bot.db.manual_events import mark_manual
 from bot.policy import load_rules, rules_summary
-from bot.services import activation, announcement_settings
+from bot.services import activation, announcement_settings, poster_settings
 from bot.services.dj_admin import UNKNOWN_DJ, is_guest
 from bot.services.event_defaults import (
     DEFAULT_SLOT_COUNT,
@@ -201,6 +201,13 @@ class AdminCog(commands.Cog):
             start_on = loaded.start_enabled
         except Exception:
             logger.warning("AdminCog: could not read the announcement settings", exc_info=True)
+        poster_on = False
+        poster_channel: int | None = None
+        try:
+            posters = await poster_settings.load(db, guild_id, self.ctx.poster_intent)
+            poster_on, poster_channel = posters.enabled, posters.channel_id
+        except Exception:
+            logger.warning("AdminCog: could not read the poster settings", exc_info=True)
         active = await activation.is_active(db, guild_id)
         lines = [
             "**Bot settings**",
@@ -208,6 +215,7 @@ class AdminCog(commands.Cog):
             f"Log channel: {channel(await stored('log_channel'))}",
             f"DJ Management channel: {channel(await stored(MANAGEMENT_CHANNEL_KEY))}",
             *texts.announcement_summary_lines(channel_id, general_on, start_on),
+            *texts.poster_summary_lines(poster_on, poster_channel),
             f"DJ role: {role(await stored(DJ_ROLE_KEY), 'DJ')}",
             f"Invites role: {role(await stored(INVITES_ROLE_KEY), 'Active Booking')}",
             f"Time zone: {shown(await stored('timezone'), DEFAULT_TIMEZONE)}",
