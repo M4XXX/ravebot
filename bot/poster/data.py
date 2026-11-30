@@ -1,6 +1,8 @@
 """Poster content: event data filled into the template, sample data, content digest."""
 import datetime
+import functools
 import hashlib
+import io
 import json
 import re
 import unicodedata
@@ -8,8 +10,10 @@ import zoneinfo
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from PIL import Image, ImageDraw, ImageFont
+
 from bot.notion.models import EventInfo, SlotInfo
-from bot.poster.fonts import FontLibrary
+from bot.poster.fonts import DEFAULT_FONT, FONT_DIR, FontLibrary
 from bot.poster.template import Template, to_json
 from bot.timezone import get_timezone
 from bot.ui import texts
@@ -144,7 +148,7 @@ def sample_data(count: int, template: Template) -> PosterData:
     """Poster content with count sample DJs (1 to 100) for previews."""
     count = max(1, min(count, 100))
     slots = tuple(
-        SlotInfo(f"sample-{n}", n, f"sample-dj-{n}", _sample_name(n), None)
+        SlotInfo(f"sample-{n}", n, f"sample-dj-{n}", _sample_name(n), n)
         for n in range(1, count + 1)
     )
     event = EventInfo(
@@ -161,7 +165,39 @@ def sample_data(count: int, template: Template) -> PosterData:
         location="Sample Club",
     )
     zone = get_timezone().key
-    return build_poster_data(event, {}, {}, template, zone)
+    logos = {n: sample_logo(n) for n in range(1, count + 1)}
+    return build_poster_data(event, {}, logos, template, zone)
+
+
+_SAMPLE_COLORS = (
+    (230, 57, 70), (244, 140, 6), (233, 196, 0), (42, 157, 143),
+    (29, 120, 220), (106, 76, 220), (214, 51, 160), (22, 163, 74),
+)
+_LOGO_SIZE = 256
+
+
+def _logo_font() -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    try:
+        return ImageFont.truetype(str(FONT_DIR / f"{DEFAULT_FONT}.ttf"), 96)
+    except OSError:
+        return ImageFont.load_default()
+
+
+@functools.lru_cache(maxsize=128)
+def sample_logo(n: int) -> bytes:
+    """PNG of a coloured circle with the sample DJ's initials."""
+    color = _SAMPLE_COLORS[(n - 1) % len(_SAMPLE_COLORS)]
+    initials = "".join(w[0] for w in _sample_name(n).split()[:2]).upper()
+    image = Image.new("RGBA", (_LOGO_SIZE, _LOGO_SIZE), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((0, 0, _LOGO_SIZE - 1, _LOGO_SIZE - 1), fill=(*color, 255))
+    draw.text(
+        (_LOGO_SIZE / 2, _LOGO_SIZE / 2), initials, fill=(255, 255, 255, 255),
+        font=_logo_font(), anchor="mm",
+    )
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
 
 
 def _sample_name(n: int) -> str:

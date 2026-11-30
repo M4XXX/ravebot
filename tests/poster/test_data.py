@@ -11,6 +11,7 @@ from bot.poster.data import (
     fill_placeholders,
     input_digest,
     sample_data,
+    sample_logo,
 )
 from bot.poster.fonts import FontLibrary
 from bot.poster.template import Template, default_template
@@ -176,3 +177,19 @@ def test_digest_ignores_content_that_is_not_drawn(fonts: FontLibrary):
     no_lineup = _with(template, "lineup", enabled=False)
     assert digest(no_lineup) == digest(no_lineup, logos={}, event=_event(slot_minutes=30))
     assert digest(template) != digest(template, event=_event(slot_minutes=30))
+
+
+def test_sample_data_has_logos():
+    data = sample_data(20, default_template())
+    assert len(data.slots) == 20
+    for slot in data.slots:
+        assert slot.logo is not None
+        assert slot.logo.startswith(b"\x89PNG")
+
+
+def test_sample_logos_differ_by_colour():
+    assert sample_logo(1) != sample_logo(2)
+
+
+def test_sample_logo_is_cached():
+    assert sample_logo(3) is sample_logo(3)
