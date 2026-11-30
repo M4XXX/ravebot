@@ -708,36 +708,70 @@ def _sample_attrs() -> str:
     return "".join(f' data-{key}="{_e(value)}"' for key, value in dj_preview_lineup().items())
 
 
-def render_dj_add(
+def render_dj_form(
     csrf: str,
+    *,
+    row: dict | None = None,
     message: ActionResult | None = None,
     values: dict[str, str] | None = None,
     checks: dict[str, str] | None = None,
 ) -> str:
-    shown = values or {}
+    """The one DJ form: ``row=None`` adds a DJ, a DJ row edits that DJ (same previews)."""
+    if values is not None:
+        shown = values
+    elif row is not None:
+        shown = {
+            "name": row["dj_name"] or "",
+            "link": row["stream_url_primary"] or "",
+            "alt_link": row["stream_url_backup"] or "",
+            "vrchat": row["vrchat_name"] or "",
+        }
+    else:
+        shown = {}
     notes = "".join(
         f'<p class="msg warn" role="status">{_e(text)}</p>' for text in (checks or {}).values()
     )
-    discord = labeled_input(
-        "discord_id", "Discord user ID", shown.get("discord_id", ""),
-        helper="Empty = guest. In Discord: right-click the user \u2192 Copy User ID "
-        "(developer mode).",
-        maxlength=25, kind="text", check="digits:17-20", clear=True,
-        extra=' inputmode="numeric"',
-    )
+    if row is not None:
+        dj_id = int(row["discord_user_id"])
+        discord = labeled_input(
+            "discord_id", "Discord user ID", str(dj_id) if dj_id > 0 else "",
+            helper="Cannot be changed." + ("" if dj_id > 0 else " Guest: no Discord user ID."),
+            maxlength=25,
+            extra=' readonly data-dj-id inputmode="numeric"',
+        )
+        hidden = f'<input type="hidden" name="id" value="{_e(dj_id)}">'
+        intro = ""
+        logo_note = (
+            '<p class="muted">A logo is saved. Choose a file to replace it.</p>'
+            if row["has_logo"] else ""
+        )
+        check_button = ""
+        title, action, submit = "Edit a DJ", "/djs/edit", "Save"
+    else:
+        discord = labeled_input(
+            "discord_id", "Discord user ID", shown.get("discord_id", ""),
+            helper="Empty = guest. In Discord: right-click the user \u2192 Copy User ID "
+            "(developer mode).",
+            maxlength=25, kind="text", check="digits:17-20", clear=True,
+            extra=' inputmode="numeric"',
+        )
+        hidden = logo_note = ""
+        intro = (
+            '<p class="muted">DJs with a Discord user ID get booking messages from the bot. '
+            "A DJ without one is a guest: the bot books them but never sends them messages.</p>"
+        )
+        check_button = '<button class="btn g" type="button" data-dj-check>Check</button>'
+        title, action, submit = "Add a DJ", "/djs/add", "Add DJ"
     return _page(
         f'{_sub_head(csrf, "/djs", "Back to the DJ list")}'
         f"{_message(message)}{notes}"
-        '<section class="card"><h3>Add a DJ</h3>'
-        '<p class="muted">DJs with a Discord user ID get booking messages from the bot. '
-        "A DJ without one is a guest: the bot books them but never sends them messages.</p>"
-        '<form method="post" action="/djs/add" enctype="multipart/form-data">'
-        f"{_csrf_field(csrf)}{_dj_fields(shown)}"
-        f'<div class="idrow">{discord}'
-        '<button class="btn g" type="button" data-dj-check>Check</button></div>'
+        f'<section class="card"><h3>{title}</h3>{intro}'
+        f'<form method="post" action="{action}" enctype="multipart/form-data">'
+        f"{_csrf_field(csrf)}{hidden}{_dj_fields(shown)}"
+        f'<div class="idrow">{discord}{check_button}</div>'
         '<div class="chk" data-dj-result role="status" aria-live="polite"></div>'
-        f"{_logo_field()}"
-        '<div class="actions"><button class="btn" type="submit">Add DJ</button>'
+        f"{_logo_field()}{logo_note}"
+        f'<div class="actions"><button class="btn" type="submit">{submit}</button>'
         '<a class="btn g" href="/djs">Cancel</a></div></form></section>'
         '<div class="previews">'
         '<section class="card"><h3>Poster lineup preview</h3>'
@@ -746,32 +780,7 @@ def render_dj_add(
         '<section class="card"><h3>Discord lineup preview</h3>'
         f'<div data-dj-discord{_sample_attrs()}></div>'
         '<p class="muted">A mock of the public lineup message, not sent anywhere.</p></section>'
-        '</div><script src="/static/dj-add.js" defer></script>'
-    )
-
-
-def render_edit_dj(
-    row: dict,
-    csrf: str,
-    message: ActionResult | None = None,
-    values: dict[str, str] | None = None,
-) -> str:
-    shown = values or {
-        "name": row["dj_name"] or "",
-        "link": row["stream_url_primary"] or "",
-        "alt_link": row["stream_url_backup"] or "",
-        "vrchat": row["vrchat_name"] or "",
-    }
-    logo_note = "A logo is saved. Choose a file to replace it." if row["has_logo"] else ""
-    return _page(
-        f"{_TOP}{_message(message)}"
-        '<section class="card"><h3>Edit a DJ</h3>'
-        f'<form method="post" action="/djs/edit" enctype="multipart/form-data">'
-        f'{_csrf_field(csrf)}<input type="hidden" name="id" value="{_e(row["discord_user_id"])}">'
-        f"{_dj_fields(shown)}"
-        f'{_logo_field()}<p class="muted">{_e(logo_note)}</p>'
-        '<div class="actions"><button class="btn" type="submit">Save</button>'
-        '<a class="btn g" href="/djs">Cancel</a></div></form></section>'
+        '</div><script src="/static/dj-form.js" defer></script>'
     )
 
 

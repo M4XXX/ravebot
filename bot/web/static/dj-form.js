@@ -1,10 +1,10 @@
-/* Add a DJ page: Discord check, poster lineup preview and Discord lineup mock.
+/* Add and edit DJ page (one form): Discord check, poster lineup preview and Discord lineup mock.
    All DOM is built with createElement/textContent; nothing is inserted as HTML. */
 (function () {
   "use strict";
 
   var PREVIEW_DELAY = 500;
-  var form = document.querySelector('form[action="/djs/add"]');
+  var form = document.querySelector('form[action="/djs/add"], form[action="/djs/edit"]');
   if (!form) {
     return;
   }
@@ -12,11 +12,12 @@
   var nameInput = form.querySelector('input[name="name"]');
   var idInput = form.querySelector('input[name="discord_id"]');
   var logoInput = form.querySelector('input[name="logo"]');
+  var idField = form.querySelector('input[name="id"]'); // only when editing
   var checkButton = document.querySelector("[data-dj-check]");
   var resultBox = document.querySelector("[data-dj-result]");
   var posterImg = document.querySelector("[data-dj-poster]");
   var discordBox = document.querySelector("[data-dj-discord]");
-  if (!csrf || !nameInput || !idInput || !logoInput || !checkButton || !resultBox) {
+  if (!csrf || !nameInput || !idInput || !logoInput || !resultBox) {
     return;
   }
 
@@ -69,9 +70,11 @@
     resultBox.appendChild(el("p", "msg err", text));
   }
 
-  checkButton.addEventListener("click", function () {
+  function runCheck() {
     var serial = ++checkSerial;
-    checkButton.disabled = true;
+    if (checkButton) {
+      checkButton.disabled = true;
+    }
     var body = new FormData();
     body.append("csrf", csrf.value);
     body.append("discord_id", idInput.value);
@@ -90,21 +93,31 @@
       })
       .catch(function () {
         if (serial === checkSerial) {
-          showCheckError("The check could not be made. Try again; the DJ can still be added.");
+          showCheckError("The check could not be made. Try again.");
         }
       })
       .then(function () {
-        if (serial === checkSerial) {
+        if (serial === checkSerial && checkButton) {
           checkButton.disabled = false;
         }
       });
-  });
+  }
+
+  if (checkButton) {
+    checkButton.addEventListener("click", runCheck);
+  }
 
   idInput.addEventListener("input", function () {
     checkSerial++; // an answer for the old ID no longer applies
-    checkButton.disabled = false;
+    if (checkButton) {
+      checkButton.disabled = false;
+    }
     clear(resultBox);
   });
+
+  if (idField) {
+    runCheck(); // editing: show the status of the saved Discord ID on page open
+  }
 
   // --- Discord lineup mock ---------------------------------------------------------------
 
@@ -204,6 +217,9 @@
     var body = new FormData();
     body.append("csrf", csrf.value);
     body.append("name", nameInput.value);
+    if (idField) {
+      body.append("id", idField.value); // the server uses the saved logo if none is picked
+    }
     if (logoInput.files && logoInput.files.length > 0) {
       body.append("logo", logoInput.files[0]);
     }

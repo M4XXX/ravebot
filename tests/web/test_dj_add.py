@@ -28,7 +28,7 @@ def store(monkeypatch) -> Store:
 ROUTES = [
     ("POST", "/djs/check"),
     ("POST", "/djs/preview/poster"),
-    ("GET", "/static/dj-add.js"),
+    ("GET", "/static/dj-form.js"),
 ]
 
 
@@ -226,12 +226,12 @@ def test_sample_event_has_the_new_dj_in_slot_two() -> None:
 async def test_script_is_served_behind_login_and_page_loads_it(store) -> None:
     ctx, headers, _ = await _client(CheckFake())
     async with ctx as client:
-        resp = await client.get("/static/dj-add.js", headers=headers)
+        resp = await client.get("/static/dj-form.js", headers=headers)
         text = await resp.text()
         page = await (await client.get("/djs/add", headers=headers)).text()
     assert resp.status == 200 and resp.content_type == "text/javascript"
     assert "innerHTML" not in text and "/djs/check" in text and "/djs/preview/poster" in text
-    assert '<script src="/static/dj-add.js" defer></script>' in page
+    assert '<script src="/static/dj-form.js" defer></script>' in page
 
 
 # --- the real service check ----------------------------------------------------------------
@@ -353,3 +353,47 @@ async def test_service_temporary_error_is_not_reported_as_not_member(store) -> N
     user = SimpleNamespace(id=UID, global_name="G", name="raw", display_avatar=MagicMock())
     with pytest.raises(disnake.HTTPException):
         await AdminPageService(_ctx(), _bot(guild, user)).check_discord_user(UID)
+
+
+# --- preview with a saved DJ ---------------------------------------------------------------
+
+
+class _Djs:
+    def __init__(self, logo) -> None:
+        self.logo = logo
+        self.asked: list[int] = []
+
+    async def get_dj_logo(self, dj_id: int):
+        self.asked.append(dj_id)
+        return self.logo
+
+
+async def test_preview_with_id_uses_the_stored_logo(store, monkeypatch) -> None:
+    seen = []
+    real = sample_data_with_dj
+
+    def spy(template, name, logo):
+        seen.append(logo)
+        return real(template, name, logo)
+
+    monkeypatch.setattr("bot.web.poster_service.sample_data_with_dj", spy)
+    service = CheckFake()
+    service.djs = _Djs(_png())
+    resp, body = await _preview(service, name="Luna", id="-5")
+    assert resp.status == 200 and Image.open(io.BytesIO(body)).size == (1080, 1920)
+    assert service.djs.asked == [-5] and seen[0]
+
+
+async def test_preview_picked_file_wins_over_the_stored_logo(store) -> None:
+    service = CheckFake()
+    service.djs = _Djs(_png())
+    resp, _ = await _preview(service, name="Luna", id="-5", logo=_png())
+    assert resp.status == 200 and service.djs.asked == []
+
+
+@pytest.mark.parametrize("raw", ["abc", ""])
+async def test_preview_with_a_bad_id_has_no_stored_logo(store, raw) -> None:
+    service = CheckFake()
+    service.djs = _Djs(_png())
+    resp, _ = await _preview(service, name="Luna", id=raw)
+    assert resp.status == 200 and service.djs.asked == []

@@ -12,8 +12,8 @@ from bot.services.dj_admin import parse_discord_id
 from bot.web.app import _field, _read_form, _upload_bytes
 from bot.web.poster_service import PreviewError
 
-SCRIPT_PATH = "/static/dj-add.js"
-_SCRIPT_FILE = Path(__file__).resolve().parent / "static" / "dj-add.js"
+SCRIPT_PATH = "/static/dj-form.js"
+_SCRIPT_FILE = Path(__file__).resolve().parent / "static" / "dj-form.js"
 INVALID_TEXT = (
     "This is not a valid Discord user ID (17 to 20 digits). The DJ cannot be saved with it."
 )
@@ -72,10 +72,17 @@ def register(app: web.Application, service: Any) -> None:
 
     async def post_poster_preview(request: web.Request) -> web.Response:
         form = await _read_form(request)
+        logo = await _upload_bytes(form, "logo")
+        if not logo:
+            # Editing a DJ: without a picked file the saved logo is shown.
+            try:
+                dj_id = int(_field(form, "id") or "")
+            except ValueError:
+                dj_id = None
+            if dj_id is not None:
+                logo = await service.djs.get_dj_logo(dj_id)
         try:
-            jpeg = await service.poster.dj_preview(
-                _field(form, "name") or "", await _upload_bytes(form, "logo")
-            )
+            jpeg = await service.poster.dj_preview(_field(form, "name") or "", logo)
         except PreviewError as exc:
             return web.Response(text=str(exc), status=400, content_type="text/plain")
         return web.Response(body=jpeg, content_type="image/jpeg")

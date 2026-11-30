@@ -23,6 +23,7 @@ from bot.db.djs import (
     dj_name_exists,
     get_all_dj_rows,
     get_dj_row,
+    get_logo_image,
     insert_dj,
     next_guest_id,
     update_dj_fields,
@@ -106,6 +107,12 @@ class DjAdminService:
         if self._ctx.db is None:
             return None
         return await get_dj_row(self._ctx.db, dj_id)
+
+    async def get_dj_logo(self, dj_id: int) -> bytes | None:
+        """The stored (already processed) logo of a DJ, or None."""
+        if self._ctx.db is None:
+            return None
+        return await get_logo_image(self._ctx.db, dj_id)
 
     async def find_by_name(self, name: str) -> dict | None:
         wanted = clean_text(name).lower()

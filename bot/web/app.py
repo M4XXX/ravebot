@@ -61,10 +61,9 @@ from bot.web.pages import (
     render_confirm_remove_rule,
     render_confirm_resync,
     render_confirm_retry_import,
-    render_dj_add,
+    render_dj_form,
     render_djs,
     render_edit_announcement_rule,
-    render_edit_dj,
     render_edit_event,
     render_edit_rule,
     render_login,
@@ -494,7 +493,8 @@ def create_app(
         status: int = 200,
         values: dict[str, str] | None = None,
     ) -> web.Response:
-        return _html(render_dj_add(request["session"].csrf, message, values), status)
+        page = render_dj_form(request["session"].csrf, message=message, values=values)
+        return _html(page, status)
 
     async def get_dj_add(request: web.Request) -> web.Response:
         return await dj_add_page(request)
@@ -535,7 +535,7 @@ def create_app(
         row = await _dj_or_none(request.query.get("id"))
         if row is None:
             return await djs_page(request, ActionResult(False, NO_DJ_MESSAGE), 404)
-        return _html(render_edit_dj(row, request["session"].csrf))
+        return _html(render_dj_form(request["session"].csrf, row=row))
 
     async def post_dj_edit(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
@@ -552,8 +552,9 @@ def create_app(
             logo=_logo_bytes(form),
         )
         if not result.ok:
-            page = render_edit_dj(
-                row, request["session"].csrf, ActionResult(False, result.message), values
+            page = render_dj_form(
+                request["session"].csrf, row=row,
+                message=ActionResult(False, result.message), values=values,
             )
             return _html(page, 400)
         return await djs_page(request, ActionResult(True, result.message, result.warnings))

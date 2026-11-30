@@ -429,3 +429,35 @@ async def test_add_route_needs_login_and_csrf_get_is_guarded() -> None:
     async with make_client(_service()) as client:
         resp = await client.get("/djs/add", allow_redirects=False)
     assert resp.status == 303 and resp.headers["Location"] == "/login"
+
+
+async def test_edit_page_matches_the_add_page() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        edit = await (await client.get("/djs/edit?id=-1", headers=headers)).text()
+        guest_row = DISCORD_ROW
+        service.djs.rows.append({**guest_row, "discord_user_id": 5, "has_logo": False})
+        plain = await (await client.get("/djs/edit?id=5", headers=headers)).text()
+    assert "Edit a DJ" in edit and "Back to the DJ list" in edit
+    for needle in (
+        "data-dj-poster", "data-dj-discord", "data-dj-result", "/static/dj-form.js",
+        'for="f-name"', 'for="f-link"', 'for="f-logo"', 'name="id" value="-1"',
+        ">Save<", ">Cancel<", "A logo is saved",
+    ):
+        assert needle in edit, needle
+    assert "data-dj-check" not in edit and "Add DJ" not in edit
+    assert 'value="Moonbeat &lt;b&gt;"' in edit
+    # The Discord ID is shown read-only, and the page script loads its status.
+    assert "data-dj-id" in edit and "readonly" in edit and "Guest" in edit
+    assert "A logo is saved" not in plain
+
+
+async def test_add_page_keeps_check_and_has_no_edit_parts() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/djs/add", headers=headers)).text()
+    assert "data-dj-check" in text and "Add DJ" in text and 'name="discord_id"' in text
+    assert "data-dj-id" not in text and 'name="id"' not in text
