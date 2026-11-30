@@ -152,6 +152,23 @@ pointer-events:none}
 .ed-count{display:flex;gap:4px;align-items:center}
 .ed-count .in{width:64px;margin:0}
 #pe-status{min-height:1.4em;margin:6px 0 0;font-size:12.5px}
+.ed-tb{display:flex;justify-content:flex-end;margin-bottom:8px}
+.ed-fsbar{display:none;justify-content:space-between;align-items:center;gap:8px;
+flex-wrap:wrap;margin-bottom:8px}
+.ed-fsbar>span:last-child{display:flex;gap:6px}
+.ed-wrap.fs{display:flex;flex-direction:column;box-sizing:border-box;width:100%;height:100%;
+padding:12px;background:#05060f;overflow:hidden}
+.ed-wrap.fs-over{position:fixed;inset:0;z-index:1000;width:auto;height:auto}
+.ed-wrap.fs .ed-tb{display:none}
+.ed-wrap.fs .ed-fsbar{display:flex}
+.ed-wrap.fs .ed{flex:1 1 auto;min-height:0;flex-wrap:nowrap;align-items:stretch}
+.ed-wrap.fs .ed-col{flex:0 0 240px;min-height:0;overflow-y:auto;padding-right:4px}
+.ed-wrap.fs .ed-mid{flex:1 1 auto;display:flex;flex-direction:column;align-items:center}
+.ed-wrap.fs .ed-canvas{width:auto;max-width:none;
+height:max(200px,min(calc(100vh - 104px),calc((100vw - 580px) * 16 / 9)))}
+body.pe-lock{overflow:hidden}
+/* a filter on the card would pin the fixed overlay to the card, not the window */
+body.pe-lock .card{backdrop-filter:none}
 </style>"""
 
 
@@ -184,6 +201,15 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         + _json_block("poster-fonts", _fonts(data))
         + '<p class="muted">Drag a box to move it, drag its corner to resize it. Arrow keys '
         "move the selected box by 1 px, with Shift by 10 px. Saving applies to all events.</p>"
+        '<div class="ed-wrap" id="pe-wrap">'
+        '<div class="ed-tb"><button class="btn g sm" type="button" id="pe-fs">'
+        "\u26f6 Full screen</button></div>"
+        '<div class="ed-fsbar" id="pe-fs-bar">'
+        '<span class="muted">Poster template \u00b7 full screen</span><span>'
+        '<button class="btn g sm" type="button" id="pe-fs-preview">Real preview</button>'
+        '<button class="btn sm" type="submit" form="pe-save">Save</button>'
+        '<button class="btn g sm" type="button" id="pe-fs-exit">\u2715 Exit full screen'
+        "</button></span></div>"
         f'<div class="ed" id="pe-editor"{edited}>'
         '<div class="ed-col"><h4>Elements</h4><ul class="ed-list" id="pe-elements"></ul>'
         '<button class="btn g" type="button" id="pe-add">+ Add own text</button>'
@@ -216,7 +242,7 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         f'<form method="post" action="/poster/template/reset" id="pe-reset">{_csrf_field(csrf)}'
         '<input type="hidden" name="template" value="">'
         '<button class="btn red" type="submit">Reset</button></form>'
-        "</div></div></div></section>"
+        "</div></div></div></div></section>"
         f'<script src="{EDITOR_SCRIPT}" defer></script>'
     )
 

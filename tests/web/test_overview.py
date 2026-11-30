@@ -205,6 +205,14 @@ def test_page_message_and_phone_css() -> None:
     assert "@media (max-width:560px){.perm{grid-template-columns:22px 1fr}}" in page
 
 
+def test_tiles_are_equal_in_size_and_one_column_on_phones() -> None:
+    page = _render(tiles=_tiles(_status()))
+    assert (".tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));"
+            "grid-auto-rows:1fr;") in page
+    assert ".tile{display:flex;flex-direction:column;" in page
+    assert "@media (max-width:560px){.tiles{grid-template-columns:1fr;grid-auto-rows:auto}}" in page
+
+
 # --- the route -----------------------------------------------------------------------------
 
 PASSWORD = "S3cret-Pass-xyz-9071"

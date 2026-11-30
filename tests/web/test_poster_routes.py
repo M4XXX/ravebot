@@ -787,6 +787,33 @@ async def test_page_has_the_editor_and_its_forms(store) -> None:
         assert f'id="{element_id}"' in page
 
 
+async def test_page_has_the_full_screen_controls(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    _assert_no_inline_code(page)
+    # The whole editor block (bar, list, canvas, settings) is what goes full screen.
+    wrap = page.split('id="pe-wrap"')[1]
+    assert wrap.index('id="pe-fs"') < wrap.index('id="pe-editor"')
+    assert '\u26f6 Full screen</button>' in page
+    bar = page.split('id="pe-fs-bar"')[1].split("</div>")[0]
+    assert 'id="pe-fs-preview"' in bar and "Real preview" in bar
+    # Save in the bar submits the existing save form (template written by its handler).
+    assert '<button class="btn sm" type="submit" form="pe-save">Save</button>' in bar
+    assert 'id="pe-fs-exit"' in bar and "\u2715 Exit full screen" in bar
+    assert ".ed-wrap.fs-over{position:fixed;inset:0" in page
+    assert "body.pe-lock .card{backdrop-filter:none}" in page
+
+
+async def test_editor_script_handles_full_screen(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        body = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    for part in ("requestFullscreen", "fullscreenchange", "exitFullscreen", '"Escape"',
+                 '"resize"', "pe-fs-exit"):
+        assert part in body, part
+
+
 def _edited_template() -> str:
     template = json.loads(TEMPLATE)
     template["elements"][0]["x"] = 7

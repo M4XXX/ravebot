@@ -70,6 +70,10 @@
   var previewButton = document.getElementById("pe-preview");
   var saveForm = document.getElementById("pe-save");
   var resetForm = document.getElementById("pe-reset");
+  var wrap = document.getElementById("pe-wrap");
+  var fsButton = document.getElementById("pe-fs");
+  var fsPreview = document.getElementById("pe-fs-preview");
+  var fsExit = document.getElementById("pe-fs-exit");
   var csrf = saveForm.querySelector('input[name="csrf"]').value;
 
   var boxes = {}; // element id -> box node
@@ -181,6 +185,12 @@
     });
   }
 
+  // Screen pixels per canvas pixel; changes when the canvas is resized (full screen,
+  // window size).
+  function displayScale() {
+    return canvas.getBoundingClientRect().width / CANVAS_W;
+  }
+
   function startDrag(event) {
     if (event.button !== 0) {
       return;
@@ -191,12 +201,14 @@
     box.focus();
     event.preventDefault();
     box.setPointerCapture(event.pointerId);
-    var scale = canvas.getBoundingClientRect().width / CANVAS_W;
+    var scale = displayScale();
     drag = {
       element: element,
       resize: event.target.classList.contains("grip"),
       startX: event.clientX,
       startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
       x: element.x,
       y: element.y,
       w: element.w,
@@ -217,6 +229,8 @@
       return;
     }
     var e = drag.element;
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
     var dx = (event.clientX - drag.startX) / drag.scale;
     var dy = (event.clientY - drag.startY) / drag.scale;
     if (drag.resize) {
@@ -255,6 +269,27 @@
       release("y");
     }
     drag = null;
+  }
+
+  // The canvas changed size: a running drag continues from where the box and the pointer
+  // are now, with the new scale (and snap distance).
+  function rescale() {
+    if (!drag) {
+      return;
+    }
+    var scale = displayScale();
+    if (!scale) {
+      return;
+    }
+    var e = drag.element;
+    drag.startX = drag.lastX;
+    drag.startY = drag.lastY;
+    drag.x = e.x;
+    drag.y = e.y;
+    drag.w = e.w;
+    drag.h = e.h;
+    drag.scale = scale;
+    drag.snapDistance = SNAP_DISTANCE / scale;
   }
 
   // ---- snapping (pointer drags only; keys and number fields never snap) ----
@@ -789,6 +824,7 @@
     }
     previewPending = true;
     previewButton.disabled = true;
+    fsPreview.disabled = true;
     if (announce) {
       showStatus("Rendering the preview…", true);
     }
@@ -829,6 +865,7 @@
       .then(function () {
         previewPending = false;
         previewButton.disabled = false;
+        fsPreview.disabled = false;
         if (previewQueued) {
           previewQueued = false;
           preview(false);
@@ -836,10 +873,76 @@
       });
   }
 
-  previewButton.addEventListener("click", function () {
+  function realPreview() {
     cancelScheduledPreview(); // this request already carries the newest template
     preview(true);
+  }
+
+  previewButton.addEventListener("click", realPreview);
+  fsPreview.addEventListener("click", realPreview);
+
+  // ---- full screen ----
+  // The whole editor block (bar, list, canvas, settings) goes full screen with the
+  // Fullscreen API; where that is missing or refused, the same layout is shown as a fixed
+  // overlay ("fs-over") over the window. Esc leaves both. The bar's Save button submits
+  // the save form (form="pe-save"), so the save handler below writes the template.
+
+  function showFullScreen(on, overlay) {
+    wrap.classList.toggle("fs", on);
+    wrap.classList.toggle("fs-over", on && overlay);
+    document.body.classList.toggle("pe-lock", on && overlay);
+    rescale();
+  }
+
+  function showOverlay() {
+    showFullScreen(true, true);
+    fsExit.focus();
+  }
+
+  function enterFullScreen() {
+    if (!wrap.requestFullscreen || !document.fullscreenEnabled) {
+      showOverlay();
+      return;
+    }
+    var request = wrap.requestFullscreen();
+    if (request && request.then) {
+      request.then(function () {
+        showFullScreen(true, false); // the bar may still be hidden until fullscreenchange
+        fsExit.focus();
+      }, showOverlay);
+    }
+  }
+
+  // Back to the page layout; the full screen button gets the focus once it is shown.
+  function leaveFullScreen() {
+    showFullScreen(false, false);
+    fsButton.focus();
+  }
+
+  function exitFullScreen() {
+    if (document.fullscreenElement === wrap) {
+      document.exitFullscreen(); // fullscreenchange restores the page layout
+    } else {
+      leaveFullScreen();
+    }
+  }
+
+  fsButton.addEventListener("click", enterFullScreen);
+  fsExit.addEventListener("click", exitFullScreen);
+  document.addEventListener("fullscreenchange", function () {
+    if (document.fullscreenElement === wrap) {
+      showFullScreen(true, false);
+    } else if (wrap.classList.contains("fs") && !wrap.classList.contains("fs-over")) {
+      leaveFullScreen(); // the exit button, Esc or the browser's own controls
+    }
   });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && wrap.classList.contains("fs-over")) {
+      event.preventDefault();
+      exitFullScreen();
+    }
+  });
+  window.addEventListener("resize", rescale);
 
   // ---- save, reset, leaving ----
 
