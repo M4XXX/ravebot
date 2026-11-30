@@ -495,7 +495,7 @@ A small web page to manage admins, DJs, the schedule, booking rules, announcemen
 
 **Notion sync** (`/sync`, always reachable): an explanation of the sync, when the last sync ran, how many changes wait for Notion and since when, the last error, and the open conflicts and warnings. Per conflict choose **Keep Postgres** or **Keep Notion**; per warning choose **Resync Postgres to Notion** (see 2.9). **Resync all to Notion** and **Rebuild from Notion** are at the bottom (see 2.11). **Retry the import from Notion** appears when the import after an update failed, also while the Notion databases cannot be reached. The result of each action is shown on the page where you pressed it.
 
-**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11) and **Poster** (7.12) have their own pages. **Log out** clears the cookie in your browser only.
+**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11) and **Poster** (7.12) have their own pages. **Log out** clears the cookie in your browser only. Every sub page has a back link at the top left and a **← Back** button at the bottom left; both go to the same place (the overview, or the parent page such as the DJ list or Announcements).
 
 **DJs** (`/djs`): the list with Edit and Delete per DJ, a **+ Add a DJ** tile, and a search box that filters the list while you type (without JavaScript, press Enter: the page then filters with `?q=`). The same works with the `/dj` commands.
 

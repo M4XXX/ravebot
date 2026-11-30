@@ -1094,6 +1094,9 @@ async def test_every_sub_page_has_the_top_bar_and_back_link() -> None:
             text = await resp.text()
             assert BACK in text and 'action="/logout"' in text, path
             assert '<a class="btn g" href="/">Back</a>' not in text, path
+            # The bottom Back button goes where the top link goes, as the last thing.
+            bottom = '<div class="backbar"><a class="btn g" href="/">\u2190 Back</a></div>'
+            assert text.endswith(bottom + "</main></body></html>"), path
 
 
 async def test_sync_page_says_when_the_status_cannot_be_read() -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 from html import escape
 from urllib.parse import quote
 
@@ -79,6 +80,7 @@ color:#fff;font:inherit;font-size:12.5px;text-decoration:none;cursor:pointer}
 .btn.red{background:#c2415a}
 .back{display:inline-block;margin:4px 0 8px;color:#cfc6ff;font-size:12.5px;text-decoration:none}
 .back:hover{text-decoration:underline}
+.backbar{margin-top:16px}
 .btn.g{background:#ffffff1f}
 .btn:focus-visible,.in:focus-visible{outline:2px solid #2ad4ff;outline-offset:2px}
 .in{display:inline-block;width:230px;max-width:100%;padding:6px 10px;border:1px solid #ffffff33;
@@ -226,9 +228,22 @@ def _safe_url(url: str | None) -> str | None:
     return url if url and url.startswith(_CDN) else None
 
 
+_BACK_LINK = re.compile(r'<a class="back" href="([^"]*)">')
+
+
+def _back_button(body: str) -> str:
+    """A sub page (one with the top back link from ``_sub_head``) also gets a Back
+    button at the bottom left, to the same place. The href is already escaped."""
+    found = _BACK_LINK.search(body)
+    if found is None:
+        return ""
+    return f'<div class="backbar"><a class="btn g" href="{found.group(1)}">\u2190 Back</a></div>'
+
+
 def _page(body: str, script: str = FORMS_SCRIPT) -> str:
     """The page shell. ``script`` is the shared field script; the login page gets the
     public password toggle instead (the shared one sits behind the login)."""
+    body += _back_button(body)
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

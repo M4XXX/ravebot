@@ -627,3 +627,15 @@ def test_action_rows_are_right_aligned_with_cancel_on_the_left() -> None:
     page = _page("")
     assert ".actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;" in page
     assert ".actions .cancel{order:-1;margin-right:auto}" in page
+
+
+def test_back_button_follows_the_top_back_link_and_only_on_sub_pages() -> None:
+    from bot.web.pages import _page, _sub_head
+
+    page = _page(_sub_head("tok", "/djs", "Back to the DJ list") + "<p>x</p>")
+    assert page.endswith(
+        '<p>x</p><div class="backbar"><a class="btn g" href="/djs">\u2190 Back</a></div>'
+        "</main></body></html>"
+    )
+    assert page.count('href="/djs"') == 2
+    assert "backbar" not in _page("<p>overview without a back link</p>").split("</style>")[1]
