@@ -18,7 +18,7 @@ Local development setup, testing, linting, Docker builds, and release workflow.
 
 ## 1. Prerequisites
 
-- **Python 3.13+**
+- **Python 3.13+** (the container image and CI use 3.15)
 - **[uv](https://docs.astral.sh/uv/)** - fast Python package manager (`pip install uv` or see uv docs)
 - **Docker** - for the local PostgreSQL container
 - **Git**
@@ -89,7 +89,7 @@ uv run ruff check .
 # Auto-fix safe linting issues
 uv run ruff check . --fix
 
-# Type checking (pyright, basic mode, Python 3.13); bot/ has no errors, keep it that way
+# Type checking (pyright, basic mode, Python 3.15); bot/ has no errors, keep it that way
 uv run pyright bot/
 ```
 
@@ -419,7 +419,7 @@ Releases are built by GitHub Actions (see [section 7](#7-automated-releases)). B
 
 The Dockerfile uses a two-stage build:
 - **`builder` stage** - installs `uv` and resolves all runtime dependencies into `.venv`
-- **`runtime` stage** - `python:3.13.18-slim` with `.venv` copied in, running as non-root user `ravebot`. The base images and the uv image are pinned to exact versions so a release build is repeatable; Dependabot proposes updates
+- **`runtime` stage** - `python:3.15.1-slim` with `.venv` copied in, running as non-root user `ravebot`. The base images and the uv image are pinned to exact versions so a release build is repeatable; Dependabot proposes updates
 - **CMD**: `python -m bot.main`
 
 ```bash

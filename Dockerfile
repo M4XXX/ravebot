@@ -12,7 +12,7 @@
 # [Source: architecture.md#Infrastructure & Deployment]
 
 # ── Build stage ──────────────────────────────────────────────────────────────
-FROM python:3.13.18-slim AS builder
+FROM python:3.15.1-slim AS builder
 
 WORKDIR /app
 
@@ -36,7 +36,7 @@ COPY alembic.ini LICENSE NOTICE COMMERCIAL-LICENSE.md ./
 RUN uv sync --frozen --no-dev
 
 # ── Runtime stage ─────────────────────────────────────────────────────────────
-FROM python:3.13.18-slim AS runtime
+FROM python:3.15.1-slim AS runtime
 
 WORKDIR /app
 
