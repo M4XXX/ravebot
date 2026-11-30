@@ -1,4 +1,13 @@
-"""HTML of the Poster page of the admin page (no script: the editor adds its own file)."""
+"""HTML of the Poster page of the admin page.
+
+The editor runs from its own file (/static/poster-editor.js); the page carries its data
+as JSON blocks and has no inline code.
+"""
+import json
+from dataclasses import asdict
+from typing import Any
+
+from bot.poster.template import from_json
 from bot.results import ActionResult
 from bot.web.pages import _BRAND, _checkbox, _csrf_field, _e, _labeled, _message, _page
 from bot.web.poster_service import PosterPageData
@@ -81,6 +90,113 @@ def _assets_card(data: PosterPageData, csrf: str) -> str:
     )
 
 
+_FONT_NAMES = {
+    "michroma": "Michroma",
+    "orbitron": "Orbitron",
+    "audiowide": "Audiowide",
+    "russo_one": "Russo One",
+}
+EDITOR_SCRIPT = "/static/poster-editor.js"
+# The editor is wider than the other pages: list, 9:16 canvas, settings side by side.
+_EDITOR_CSS = """<style>
+.space{max-width:1120px}
+.ed{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.ed-col{flex:1 1 220px;min-width:0}
+.ed-col h4{margin:12px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:1px;
+color:#b9c0ff}
+.ed-col h4:first-child{margin-top:0}
+.ed-list{list-style:none;margin:0;padding:0}
+.ed-list li{display:flex;align-items:center;gap:6px;margin:4px 0;padding:4px 8px;
+border:1px solid #ffffff22;border-radius:6px}
+.ed-list li.sel{border-color:#ffd600}
+.ed-list .pick{flex:1;text-align:left;background:none;border:0;color:inherit;font:inherit;
+cursor:pointer;padding:2px 0}
+.ed-list .x{background:none;border:0;color:#ff9fb1;font:inherit;cursor:pointer}
+.ed-mid{flex:0 1 360px;min-width:0}
+.ed-canvas{position:relative;flex:none;width:360px;max-width:100%;aspect-ratio:9/16;
+background:#1a1d40;border-radius:4px;overflow:hidden;touch-action:none;user-select:none}
+.ed-canvas img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.ed-box{position:absolute;border:1.5px dashed #ffd600;color:#fff;font-size:10px;
+font-weight:700;overflow:hidden;cursor:move;outline:none}
+.ed-box:focus-visible{box-shadow:0 0 0 2px #2ad4ff}
+.ed-box.off{opacity:.35;border-color:#888}
+.ed-box.sel{border-style:solid;border-width:2.5px;overflow:visible;z-index:2}
+.ed-box .grip{display:none;position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;
+background:#ffd600;cursor:nwse-resize}
+.ed-box.sel .grip{display:block}
+.ed-box span{position:absolute;left:0;top:0;max-width:100%;overflow:hidden;
+white-space:nowrap;text-overflow:ellipsis;padding:0 3px;background:#000000a0;
+pointer-events:none}
+.ed-f{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:5px 0}
+.ed-f>span{font-size:12px;color:#b9c0ff}
+.ed-f .in{width:130px;margin:0}
+.ed-f input[type=number].in{width:80px}
+.ed-f textarea.in{width:100%;min-height:44px}
+.ed-f.wide{flex-direction:column;align-items:stretch}
+.ed-count{display:flex;gap:4px;align-items:center}
+.ed-count .in{width:64px;margin:0}
+#pe-status{min-height:1.4em;margin:6px 0 0;font-size:12.5px}
+</style>"""
+
+
+def _json_block(element_id: str, value: Any) -> str:
+    """Data for the editor; ``<`` is escaped so no text can end the block."""
+    raw = json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+    return f'<script type="application/json" id="{element_id}">{raw}</script>'
+
+
+def _fonts(data: PosterPageData) -> list[dict[str, str]]:
+    names = {f"upload:{a.id}": a.name for a in data.assets if a.kind == "font"}
+    return [
+        {"id": font_id, "name": _FONT_NAMES.get(font_id) or names.get(font_id, font_id)}
+        for font_id in data.font_ids
+    ]
+
+
+def _editor_card(data: PosterPageData, csrf: str) -> str:
+    events = "".join(
+        f'<option value="{_e(ev.page_id)}">{_e(ev.date.isoformat())} {_e(ev.event_id)}</option>'
+        for ev in data.events
+    )
+    return (
+        f'{_EDITOR_CSS}<section class="card"><h3>Template</h3>'
+        + _json_block("poster-template", asdict(from_json(data.template_json)))
+        + _json_block("poster-fonts", _fonts(data))
+        + '<p class="muted">Drag a box to move it, drag its corner to resize it. Arrow keys '
+        "move the selected box by 1 px, with Shift by 10 px. Saving applies to all events.</p>"
+        '<div class="ed">'
+        '<div class="ed-col"><h4>Elements</h4><ul class="ed-list" id="pe-elements"></ul>'
+        '<button class="btn g" type="button" id="pe-add">+ Add own text</button>'
+        "<h4>Whole poster</h4>"
+        '<label class="ed-f"><span>Darken background (%)</span>'
+        '<input class="in" type="number" id="pe-darken" min="0" max="90" step="1"></label>'
+        '<label class="ed-f"><span>Text outline</span>'
+        '<input type="checkbox" id="pe-outline"></label></div>'
+        '<div class="ed-mid"><div class="ed-canvas" id="pe-canvas">'
+        '<img id="pe-bg" alt="" hidden></div><p id="pe-status" role="status"></p></div>'
+        '<div class="ed-col"><h4 id="pe-selected">Selected: nothing</h4>'
+        '<div id="pe-props"></div>'
+        "<h4>Preview</h4>"
+        '<div class="ed-f"><span>Test with N DJs</span><span class="ed-count">'
+        '<button class="btn g" type="button" id="pe-minus" aria-label="One DJ less">-</button>'
+        '<input class="in" type="number" id="pe-count" min="1" max="100" value="6" '
+        'aria-label="Number of test DJs">'
+        '<button class="btn g" type="button" id="pe-plus" aria-label="One DJ more">+</button>'
+        "</span></div>"
+        '<label class="ed-f"><span>Event</span><select class="in" id="pe-event">'
+        f'<option value="">Sample DJs</option>{events}</select></label>'
+        '<div class="actions">'
+        '<button class="btn" type="button" id="pe-preview">Real preview</button>'
+        f'<form method="post" action="/poster/template/save" id="pe-save">{_csrf_field(csrf)}'
+        '<input type="hidden" name="template" value="">'
+        '<button class="btn" type="submit">Save</button></form>'
+        f'<form method="post" action="/poster/template/reset" id="pe-reset">{_csrf_field(csrf)}'
+        '<button class="btn red" type="submit">Reset</button></form>'
+        "</div></div></div></section>"
+        f'<script src="{EDITOR_SCRIPT}" defer></script>'
+    )
+
+
 def render_poster(
     data: PosterPageData,
     csrf: str,
@@ -94,6 +210,7 @@ def render_poster(
         '<a class="btn g" href="/">Back</a></div>'
         f"{_message(message)}"
         f"{_settings_card(data, csrf, settings_values)}"
+        f"{_editor_card(data, csrf)}"
         f"{_assets_card(data, csrf)}"
     )
 

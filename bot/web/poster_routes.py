@@ -1,4 +1,5 @@
 """Routes of the Poster page; registered from ``create_app`` behind its login and CSRF check."""
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -8,7 +9,7 @@ from bot.results import ActionResult
 from bot.ui import texts
 from bot.web.app import _field, _html, _maintenance, _read_form, _redirect, _upload_bytes
 from bot.web.pages import render_notice
-from bot.web.poster_page import render_poster, render_template_confirm
+from bot.web.poster_page import EDITOR_SCRIPT, render_poster, render_template_confirm
 from bot.web.poster_service import (
     SETTINGS_SAVED,
     TEMPLATE_CHECK_FAILED,
@@ -24,9 +25,15 @@ _DONE = {
 }
 NO_TEMPLATE = "The template text is missing. Reload the page and try again."
 _SETTING_FIELDS = ("channel", "enabled", "general", "start")
+_SCRIPT_FILE = Path(__file__).resolve().parent / "static" / "poster-editor.js"
 
 
 def register(app: web.Application, service: Any) -> None:
+    script = _SCRIPT_FILE.read_text(encoding="utf-8")
+
+    async def get_script(request: web.Request) -> web.Response:
+        return web.Response(text=script, content_type="text/javascript", charset="utf-8")
+
     async def page(
         request: web.Request,
         message: ActionResult | None = None,
@@ -124,6 +131,7 @@ def register(app: web.Application, service: Any) -> None:
         return await store(request, "reset")
 
     app.router.add_get("/poster", get_poster)
+    app.router.add_get(EDITOR_SCRIPT, get_script)
     app.router.add_post("/poster/preview", post_preview)
     app.router.add_post("/poster/template/save", post_save)
     app.router.add_post("/poster/template/reset", post_reset)

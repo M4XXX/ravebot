@@ -5,6 +5,8 @@ templates, assets, events) is an in-memory fake.
 """
 import asyncio
 import io
+import json
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -199,6 +201,7 @@ ROUTES = [
     ("POST", "/poster/preview"),
     ("POST", "/poster/template/save"),
     ("POST", "/poster/template/reset"),
+    ("GET", "/static/poster-editor.js"),
 ]
 
 
@@ -243,8 +246,7 @@ async def test_page_shows_switches_channel_and_missing_requirements(store) -> No
     assert texts.POSTER_MISSING_MANAGEMENT_CHANNEL in text
     assert texts.POSTER_MISSING_INTENT.split(":")[0] in text
     assert 'action="/poster/settings"' in text
-    lowered = text.lower()
-    assert "<script" not in lowered and " onclick" not in lowered
+    _assert_no_inline_code(text)
     for name, value in HEADERS.items():
         if name != "Content-Security-Policy":
             assert resp.headers.get(name) == value
@@ -707,3 +709,68 @@ async def test_oversized_upload_is_413(store) -> None:
         PosterFake(), sessions, headers, csrf, "font", b"\0" * (7 * 1024 * 1024), "x.ttf"
     )
     assert resp.status == 413
+
+
+_SCRIPT_TAG = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.IGNORECASE | re.DOTALL)
+_HANDLER = re.compile(r"<[^>]*\son[a-z]+\s*=", re.IGNORECASE)
+
+
+def _assert_no_inline_code(page: str) -> None:
+    """Only JSON data blocks and the editor file: no inline code, no on* attributes."""
+    tags = _SCRIPT_TAG.findall(page)
+    assert page.lower().count("<script") == len(tags)
+    for attributes, body in tags:
+        if 'type="application/json"' in attributes:
+            continue
+        assert attributes.strip() == 'src="/static/poster-editor.js" defer' and body == ""
+    assert _HANDLER.search(page) is None
+    assert "javascript:" not in page.lower()
+
+
+def _embedded_template(page: str) -> str:
+    start = page.index('<script type="application/json" id="poster-template">')
+    body = page[start:].split(">", 1)[1]
+    return body.split("</script>", 1)[0]
+
+
+async def test_editor_script_is_served_as_javascript(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        resp = await client.get("/static/poster-editor.js", headers=headers)
+        body = await resp.text()
+    assert resp.status == 200 and resp.content_type == "text/javascript"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert "poster-template" in body and "innerHTML" not in body
+
+
+async def test_page_embeds_the_template_safely(store) -> None:
+    hostile = "</script><script>alert(1)</script><!--"
+    template = json.loads(TEMPLATE)
+    template["elements"][0]["text"] = hostile
+    store.template = json.dumps(template)
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    embedded = _embedded_template(page)
+    assert "<" not in embedded
+    assert from_json(embedded).elements[0].text == hostile
+    _assert_no_inline_code(page)
+
+
+async def test_page_has_the_editor_and_its_forms(store) -> None:
+    store.assets = [AssetInfo(5, GUILD_ID, "font", "My <b>Font</b>.ttf")]
+    sessions, headers, csrf = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    _assert_no_inline_code(page)
+    assert '<script src="/static/poster-editor.js" defer></script>' in page
+    assert from_json(_embedded_template(page)) == default_template()
+    save = page.split('action="/poster/template/save"')[1].split("</form>")[0]
+    assert 'type="hidden" name="template"' in save and f'value="{csrf}"' in save
+    reset = page.split('action="/poster/template/reset"')[1].split("</form>")[0]
+    assert f'value="{csrf}"' in reset
+    fonts = page.split('id="poster-fonts">')[1].split("</script>")[0]
+    assert "<" not in fonts
+    assert {"id": "upload:5", "name": "My <b>Font</b>.ttf"} in json.loads(fonts)
+    for element_id in ("pe-canvas", "pe-elements", "pe-props", "pe-count", "pe-preview"):
+        assert f'id="{element_id}"' in page

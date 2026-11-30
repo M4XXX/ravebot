@@ -1,0 +1,643 @@
+// Poster template editor of the admin page ("Poster"). Plain JavaScript, no libraries.
+// Reads the template from the JSON block #poster-template, lets the admin move and resize
+// one box per element on the 9:16 canvas, and writes the edited template into the hidden
+// `template` field of the save form. The server checks every value again.
+// Texts are set with textContent only.
+(function () {
+  "use strict";
+
+  // Mirrors bot/poster/template.py.
+  var CANVAS_W = 1080;
+  var CANVAS_H = 1920;
+  var MIN_BOX = 20;
+  var MIN_SIZE = 8;
+  var MAX_SIZE = 300;
+  var MAX_DARKEN = 90;
+  var MAX_TWO_COLUMN_ABOVE = 100;
+  var MAX_TEXT_BOXES = 10;
+  var MAX_TEXT_LENGTH = 200;
+  var MAX_PREVIEW_COUNT = 100;
+  var TEXT_TYPE = "text";
+  var TEXT_KINDS = ["title", "date", "subtitle", "footer", TEXT_TYPE];
+  var LABELS = {
+    title: "Title",
+    date: "Date",
+    subtitle: "Subtitle",
+    lineup: "DJ lineup",
+    club_logo: "Club logo",
+    qr: "QR code",
+    footer: "Footer text",
+    text: "Own text"
+  };
+  var DATE_FORMATS = [
+    ["weekday_dmy", "Saturday 14.11.2026"],
+    ["dmy", "14.11.2026"],
+    ["iso", "2026-11-14"]
+  ];
+  var TIME_FORMATS = [["24h", "21:00"], ["12h", "9:00 PM"]];
+  var LOGO_SIDES = [["right", "right"], ["left", "left"]];
+  var PLACEHOLDERS =
+    "{title} {date} {start_time} {location} {genre} {notes} {timezone} {dj_count}";
+
+  var templateBlock = document.getElementById("poster-template");
+  var canvas = document.getElementById("pe-canvas");
+  if (!templateBlock || !canvas) {
+    return;
+  }
+  var template = JSON.parse(templateBlock.textContent);
+  var fonts = JSON.parse(document.getElementById("poster-fonts").textContent);
+
+  var list = document.getElementById("pe-elements");
+  var addButton = document.getElementById("pe-add");
+  var darken = document.getElementById("pe-darken");
+  var outline = document.getElementById("pe-outline");
+  var background = document.getElementById("pe-bg");
+  var status = document.getElementById("pe-status");
+  var heading = document.getElementById("pe-selected");
+  var props = document.getElementById("pe-props");
+  var count = document.getElementById("pe-count");
+  var minus = document.getElementById("pe-minus");
+  var plus = document.getElementById("pe-plus");
+  var eventPicker = document.getElementById("pe-event");
+  var previewButton = document.getElementById("pe-preview");
+  var saveForm = document.getElementById("pe-save");
+  var resetForm = document.getElementById("pe-reset");
+  var csrf = saveForm.querySelector('input[name="csrf"]').value;
+
+  var boxes = {}; // element id -> box node
+  var positionFields = {}; // x, y, w, h -> input of the selected element
+  var selectedId = null;
+  var dirty = false;
+  var leaving = false;
+  var previewPending = false;
+  var previewUrl = null;
+  var drag = null;
+
+  // ---- helpers ----
+
+  function node(tag, attributes, text) {
+    var result = document.createElement(tag);
+    Object.keys(attributes || {}).forEach(function (name) {
+      result.setAttribute(name, attributes[name]);
+    });
+    if (text !== undefined) {
+      result.textContent = text;
+    }
+    return result;
+  }
+
+  function clamp(value, low, high) {
+    return Math.min(Math.max(value, low), high);
+  }
+
+  function find(id) {
+    for (var i = 0; i < template.elements.length; i++) {
+      if (template.elements[i].id === id) {
+        return template.elements[i];
+      }
+    }
+    return null;
+  }
+
+  function textBoxCount() {
+    return template.elements.filter(function (e) {
+      return e.type === TEXT_TYPE;
+    }).length;
+  }
+
+  function label(element) {
+    if (element.type !== TEXT_TYPE) {
+      return LABELS[element.type] || element.type;
+    }
+    var shown = element.text.trim();
+    if (!shown) {
+      return LABELS.text;
+    }
+    return shown.length > 24 ? shown.slice(0, 23) + "…" : shown;
+  }
+
+  function changed() {
+    dirty = true;
+  }
+
+  // Keeps the box inside the canvas and at least MIN_BOX in size, in whole pixels.
+  function fit(element) {
+    element.w = clamp(Math.round(element.w), MIN_BOX, CANVAS_W);
+    element.h = clamp(Math.round(element.h), MIN_BOX, CANVAS_H);
+    element.x = clamp(Math.round(element.x), 0, CANVAS_W - element.w);
+    element.y = clamp(Math.round(element.y), 0, CANVAS_H - element.h);
+  }
+
+  // ---- canvas ----
+
+  function place(element) {
+    var box = boxes[element.id];
+    box.style.left = (element.x / CANVAS_W) * 100 + "%";
+    box.style.top = (element.y / CANVAS_H) * 100 + "%";
+    box.style.width = (element.w / CANVAS_W) * 100 + "%";
+    box.style.height = (element.h / CANVAS_H) * 100 + "%";
+    box.classList.toggle("off", !element.enabled);
+    box.classList.toggle("sel", element.id === selectedId);
+    box.firstChild.textContent = label(element);
+  }
+
+  function drawCanvas() {
+    Object.keys(boxes).forEach(function (id) {
+      boxes[id].remove();
+    });
+    boxes = {};
+    template.elements.forEach(function (element) {
+      var box = node("div", {
+        "class": "ed-box",
+        tabindex: "0",
+        role: "button",
+        "aria-label": label(element)
+      });
+      box.dataset.id = element.id;
+      box.appendChild(node("span", {}, ""));
+      box.appendChild(node("div", { "class": "grip", "aria-hidden": "true" }));
+      box.addEventListener("pointerdown", startDrag);
+      box.addEventListener("keydown", nudge);
+      box.addEventListener("focus", function () {
+        if (selectedId !== element.id) {
+          select(element.id);
+        }
+      });
+      canvas.appendChild(box);
+      boxes[element.id] = box;
+      place(element);
+    });
+  }
+
+  function startDrag(event) {
+    if (event.button !== 0) {
+      return;
+    }
+    var box = event.currentTarget;
+    var element = find(box.dataset.id);
+    select(element.id);
+    box.focus();
+    event.preventDefault();
+    box.setPointerCapture(event.pointerId);
+    drag = {
+      element: element,
+      resize: event.target.classList.contains("grip"),
+      startX: event.clientX,
+      startY: event.clientY,
+      x: element.x,
+      y: element.y,
+      w: element.w,
+      h: element.h,
+      scale: canvas.getBoundingClientRect().width / CANVAS_W
+    };
+    box.addEventListener("pointermove", moveDrag);
+    box.addEventListener("pointerup", endDrag);
+    box.addEventListener("pointercancel", endDrag);
+  }
+
+  function moveDrag(event) {
+    if (!drag) {
+      return;
+    }
+    var e = drag.element;
+    var dx = (event.clientX - drag.startX) / drag.scale;
+    var dy = (event.clientY - drag.startY) / drag.scale;
+    if (drag.resize) {
+      e.w = clamp(Math.round(drag.w + dx), MIN_BOX, CANVAS_W - e.x);
+      e.h = clamp(Math.round(drag.h + dy), MIN_BOX, CANVAS_H - e.y);
+    } else {
+      e.x = clamp(Math.round(drag.x + dx), 0, CANVAS_W - e.w);
+      e.y = clamp(Math.round(drag.y + dy), 0, CANVAS_H - e.h);
+    }
+    if (e.x !== drag.x || e.y !== drag.y || e.w !== drag.w || e.h !== drag.h) {
+      changed();
+    }
+    place(e);
+    showPosition(e);
+  }
+
+  function endDrag(event) {
+    var box = event.currentTarget;
+    box.removeEventListener("pointermove", moveDrag);
+    box.removeEventListener("pointerup", endDrag);
+    box.removeEventListener("pointercancel", endDrag);
+    if (box.hasPointerCapture(event.pointerId)) {
+      box.releasePointerCapture(event.pointerId);
+    }
+    drag = null;
+  }
+
+  function nudge(event) {
+    var steps = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1]
+    };
+    var step = steps[event.key];
+    if (!step) {
+      return;
+    }
+    event.preventDefault();
+    var element = find(event.currentTarget.dataset.id);
+    var by = event.shiftKey ? 10 : 1;
+    element.x += step[0] * by;
+    element.y += step[1] * by;
+    fit(element);
+    changed();
+    place(element);
+    showPosition(element);
+  }
+
+  // ---- element list ----
+
+  function drawList() {
+    list.replaceChildren();
+    template.elements.forEach(function (element) {
+      var item = node("li", element.id === selectedId ? { "class": "sel" } : {});
+      var toggle = node("input", { type: "checkbox", "aria-label": "Show " + label(element) });
+      toggle.checked = element.enabled;
+      toggle.addEventListener("change", function () {
+        element.enabled = toggle.checked;
+        changed();
+        place(element);
+      });
+      var pick = node("button", { type: "button", "class": "pick" }, label(element));
+      pick.addEventListener("click", function () {
+        select(element.id);
+      });
+      item.appendChild(toggle);
+      item.appendChild(pick);
+      if (element.type === TEXT_TYPE) {
+        var remove = node(
+          "button",
+          { type: "button", "class": "x", "aria-label": "Remove " + label(element) },
+          "×"
+        );
+        remove.addEventListener("click", function () {
+          removeTextBox(element.id);
+        });
+        item.appendChild(remove);
+      }
+      list.appendChild(item);
+    });
+    addButton.disabled = textBoxCount() >= MAX_TEXT_BOXES;
+  }
+
+  function newTextId() {
+    for (var n = 1; ; n++) {
+      if (!find("text" + n)) {
+        return "text" + n;
+      }
+    }
+  }
+
+  function addTextBox() {
+    if (textBoxCount() >= MAX_TEXT_BOXES) {
+      return;
+    }
+    var element = {
+      id: newTextId(),
+      type: TEXT_TYPE,
+      x: 32,
+      y: 900,
+      w: 1016,
+      h: 80,
+      enabled: true,
+      text: "Own text",
+      font: fonts.length ? fonts[0].id : "michroma",
+      color: "#FFFFFF",
+      size: 43
+    };
+    template.elements.push(element);
+    changed();
+    drawCanvas();
+    select(element.id);
+  }
+
+  function removeTextBox(id) {
+    template.elements = template.elements.filter(function (e) {
+      return e.id !== id;
+    });
+    if (selectedId === id) {
+      selectedId = null;
+    }
+    changed();
+    drawCanvas();
+    refresh();
+  }
+
+  // ---- settings of the selected element ----
+
+  function field(labelText, input, wide) {
+    var row = node("label", { "class": wide ? "ed-f wide" : "ed-f" });
+    row.appendChild(node("span", {}, labelText));
+    row.appendChild(input);
+    props.appendChild(row);
+    return input;
+  }
+
+  function numberInput(value, low, high, apply) {
+    var input = node("input", {
+      "class": "in",
+      type: "number",
+      min: String(low),
+      max: String(high),
+      step: "1"
+    });
+    input.value = String(value);
+    input.addEventListener("input", function () {
+      var parsed = parseInt(input.value, 10);
+      if (!isNaN(parsed)) {
+        apply(clamp(parsed, low, high));
+        changed();
+      }
+    });
+    input.addEventListener("change", function () {
+      var parsed = parseInt(input.value, 10);
+      if (isNaN(parsed)) {
+        parsed = value;
+      }
+      value = apply(clamp(parsed, low, high));
+      input.value = String(value);
+    });
+    return input;
+  }
+
+  function selectInput(options, value, apply) {
+    var input = node("select", { "class": "in" });
+    var known = options.some(function (option) {
+      return option[0] === value;
+    });
+    if (!known) {
+      options = options.concat([[value, "Removed font (default is used)"]]);
+    }
+    options.forEach(function (option) {
+      input.appendChild(node("option", { value: option[0] }, option[1]));
+    });
+    input.value = value;
+    input.addEventListener("change", function () {
+      apply(input.value);
+      changed();
+    });
+    return input;
+  }
+
+  function checkbox(value, apply) {
+    var input = node("input", { type: "checkbox" });
+    input.checked = value;
+    input.addEventListener("change", function () {
+      apply(input.checked);
+      changed();
+    });
+    return input;
+  }
+
+  function fontOptions() {
+    return fonts.map(function (font) {
+      return [font.id, font.name];
+    });
+  }
+
+  function colorInput(element) {
+    var input = node("input", { type: "color", "class": "in" });
+    input.value = element.color.toLowerCase();
+    input.addEventListener("input", function () {
+      element.color = input.value.toUpperCase();
+      changed();
+    });
+    return input;
+  }
+
+  function positionField(element, key, labelText) {
+    var horizontal = key === "x" || key === "w";
+    var limit = horizontal ? CANVAS_W : CANVAS_H;
+    var input = numberInput(element[key], key === "w" || key === "h" ? MIN_BOX : 0, limit,
+      function (v) {
+        element[key] = v;
+        fit(element);
+        place(element);
+        return element[key];
+      });
+    positionFields[key] = field(labelText, input);
+  }
+
+  function showPosition(element) {
+    ["x", "y", "w", "h"].forEach(function (key) {
+      if (positionFields[key]) {
+        positionFields[key].value = String(element[key]);
+      }
+    });
+  }
+
+  function textFields(element) {
+    var text = node("textarea", { "class": "in", maxlength: String(MAX_TEXT_LENGTH) });
+    text.value = element.text;
+    text.addEventListener("input", function () {
+      element.text = text.value.slice(0, MAX_TEXT_LENGTH);
+      changed();
+      place(element);
+      if (element.type === TEXT_TYPE) {
+        drawList();
+      }
+    });
+    field("Text", text, true);
+    props.appendChild(node("p", { "class": "muted" }, "Placeholders: " + PLACEHOLDERS));
+    field("Font", selectInput(fontOptions(), element.font, function (v) {
+      element.font = v;
+    }));
+    field("Colour", colorInput(element));
+    field("Size (px)", numberInput(element.size, MIN_SIZE, MAX_SIZE, function (v) {
+      element.size = v;
+      return v;
+    }));
+    if (element.type === "date") {
+      field("Date format", selectInput(DATE_FORMATS, template.date_format, function (v) {
+        template.date_format = v;
+      }));
+    }
+  }
+
+  function lineupFields(element) {
+    var style = template.lineup;
+    field("Name font", selectInput(fontOptions(), style.name_font, function (v) {
+      style.name_font = v;
+    }));
+    field("Detail font", selectInput(fontOptions(), style.detail_font, function (v) {
+      style.detail_font = v;
+    }));
+    field("Colour", colorInput(element));
+    field("Largest name (px)", numberInput(style.max_name_size, MIN_SIZE, MAX_SIZE,
+      function (v) {
+        style.max_name_size = v;
+        return v;
+      }));
+    field("Time format", selectInput(TIME_FORMATS, template.time_format, function (v) {
+      template.time_format = v;
+    }));
+    field("Show genre", checkbox(style.show_genre, function (v) {
+      style.show_genre = v;
+    }));
+    field("Show DJ logos", checkbox(style.show_logos, function (v) {
+      style.show_logos = v;
+    }));
+    field("Logo side", selectInput(LOGO_SIDES, style.logo_side, function (v) {
+      style.logo_side = v;
+    }));
+    field("Two columns above (DJs)", numberInput(style.two_column_above, 1,
+      MAX_TWO_COLUMN_ABOVE, function (v) {
+        style.two_column_above = v;
+        return v;
+      }));
+  }
+
+  function drawProps() {
+    props.replaceChildren();
+    positionFields = {};
+    var element = selectedId === null ? null : find(selectedId);
+    heading.textContent = element ? "Selected: " + label(element) : "Selected: nothing";
+    if (!element) {
+      props.appendChild(node("p", { "class": "muted" }, "Click a box or an element to edit it."));
+      return;
+    }
+    if (element.type === "lineup") {
+      lineupFields(element);
+    } else if (TEXT_KINDS.indexOf(element.type) >= 0) {
+      textFields(element);
+    }
+    positionField(element, "x", "X");
+    positionField(element, "y", "Y");
+    positionField(element, "w", "Width");
+    positionField(element, "h", "Height");
+  }
+
+  function refresh() {
+    drawList();
+    drawProps();
+    template.elements.forEach(place);
+  }
+
+  function select(id) {
+    selectedId = id;
+    refresh();
+  }
+
+  // ---- whole poster ----
+
+  darken.value = String(template.darken);
+  darken.max = String(MAX_DARKEN);
+  darken.addEventListener("input", function () {
+    var parsed = parseInt(darken.value, 10);
+    if (!isNaN(parsed)) {
+      template.darken = clamp(parsed, 0, MAX_DARKEN);
+      changed();
+    }
+  });
+  darken.addEventListener("change", function () {
+    darken.value = String(template.darken);
+  });
+  outline.checked = template.outline;
+  outline.addEventListener("change", function () {
+    template.outline = outline.checked;
+    changed();
+  });
+
+  // ---- preview ----
+
+  function testCount() {
+    var parsed = parseInt(count.value, 10);
+    return clamp(isNaN(parsed) ? 1 : parsed, 1, MAX_PREVIEW_COUNT);
+  }
+
+  function setCount(value) {
+    count.value = String(clamp(value, 1, MAX_PREVIEW_COUNT));
+  }
+
+  minus.addEventListener("click", function () {
+    setCount(testCount() - 1);
+  });
+  plus.addEventListener("click", function () {
+    setCount(testCount() + 1);
+  });
+  count.addEventListener("change", function () {
+    setCount(testCount());
+  });
+  eventPicker.addEventListener("change", function () {
+    var sample = eventPicker.value === "";
+    count.disabled = !sample;
+    minus.disabled = !sample;
+    plus.disabled = !sample;
+  });
+
+  function showStatus(text, ok) {
+    status.textContent = text;
+    status.className = ok ? "" : "msg err";
+  }
+
+  // One request at a time: the server renders previews one after another.
+  function preview() {
+    if (previewPending) {
+      return;
+    }
+    previewPending = true;
+    previewButton.disabled = true;
+    showStatus("Rendering the preview…", true);
+    var body = new FormData();
+    body.append("csrf", csrf);
+    body.append("template", JSON.stringify(template));
+    body.append("count", eventPicker.value === "" ? String(testCount()) : "");
+    body.append("event", eventPicker.value);
+    fetch("/poster/preview", { method: "POST", body: body, credentials: "same-origin" })
+      .then(function (response) {
+        var type = response.headers.get("Content-Type") || "";
+        if (response.ok && type.indexOf("image/jpeg") === 0) {
+          return response.blob().then(function (blob) {
+            if (previewUrl) {
+              URL.revokeObjectURL(previewUrl);
+            }
+            previewUrl = URL.createObjectURL(blob);
+            background.src = previewUrl;
+            background.hidden = false;
+            showStatus("Preview updated.", true);
+          });
+        }
+        if (type.indexOf("text/plain") === 0) {
+          return response.text().then(function (text) {
+            showStatus(text, false);
+          });
+        }
+        showStatus("The preview could not be made. Reload the page and try again.", false);
+        return null;
+      })
+      .catch(function () {
+        showStatus("The preview could not be made. Check the connection and try again.", false);
+      })
+      .then(function () {
+        previewPending = false;
+        previewButton.disabled = false;
+      });
+  }
+
+  previewButton.addEventListener("click", preview);
+
+  // ---- save, reset, leaving ----
+
+  saveForm.addEventListener("submit", function () {
+    saveForm.querySelector('input[name="template"]').value = JSON.stringify(template);
+    leaving = true;
+  });
+  resetForm.addEventListener("submit", function () {
+    leaving = true;
+  });
+  window.addEventListener("beforeunload", function (event) {
+    if (dirty && !leaving) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+  addButton.addEventListener("click", addTextBox);
+
+  drawCanvas();
+  refresh();
+  preview();
+})();
