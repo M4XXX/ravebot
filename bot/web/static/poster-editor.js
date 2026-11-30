@@ -67,7 +67,8 @@
   var boxes = {}; // element id -> box node
   var positionFields = {}; // x, y, w, h -> input of the selected element
   var selectedId = null;
-  var dirty = false;
+  // A page re-rendered with kept edits (refused save, Cancel) holds unsaved changes.
+  var dirty = document.getElementById("pe-editor").dataset.edited === "1";
   var leaving = false;
   var previewPending = false;
   var previewUrl = null;
@@ -265,6 +266,7 @@
       var pick = node("button", { type: "button", "class": "pick" }, label(element));
       pick.addEventListener("click", function () {
         select(element.id);
+        boxes[element.id].focus(); // arrow keys move the box right away
       });
       item.appendChild(toggle);
       item.appendChild(pick);
@@ -431,10 +433,15 @@
   }
 
   function textFields(element) {
-    var text = node("textarea", { "class": "in", maxlength: String(MAX_TEXT_LENGTH) });
+    // No maxlength: browsers count UTF-16 units, the server counts characters.
+    var text = node("textarea", { "class": "in" });
     text.value = element.text;
     text.addEventListener("input", function () {
-      element.text = text.value.slice(0, MAX_TEXT_LENGTH);
+      var characters = Array.from(text.value);
+      if (characters.length > MAX_TEXT_LENGTH) {
+        text.value = characters.slice(0, MAX_TEXT_LENGTH).join("");
+      }
+      element.text = text.value;
       changed();
       place(element);
       if (element.type === TEXT_TYPE) {
@@ -627,6 +634,8 @@
     leaving = true;
   });
   resetForm.addEventListener("submit", function () {
+    // Sent along so Cancel on the confirmation can bring the edits back.
+    resetForm.querySelector('input[name="template"]').value = JSON.stringify(template);
     leaving = true;
   });
   window.addEventListener("beforeunload", function (event) {

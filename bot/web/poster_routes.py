@@ -11,6 +11,8 @@ from bot.web.app import _field, _html, _maintenance, _read_form, _redirect, _upl
 from bot.web.pages import render_notice
 from bot.web.poster_page import EDITOR_SCRIPT, render_poster, render_template_confirm
 from bot.web.poster_service import (
+    ASSET_REMOVED,
+    ASSET_SAVED,
     SETTINGS_SAVED,
     TEMPLATE_CHECK_FAILED,
     TEMPLATE_RESET,
@@ -22,6 +24,8 @@ _DONE = {
     "settings-saved": SETTINGS_SAVED,
     "template-saved": TEMPLATE_SAVED,
     "template-reset": TEMPLATE_RESET,
+    "asset-saved": ASSET_SAVED,
+    "asset-removed": ASSET_REMOVED,
 }
 NO_TEMPLATE = "The template text is missing. Reload the page and try again."
 _SETTING_FIELDS = ("channel", "enabled", "general", "start")
@@ -90,9 +94,12 @@ def register(app: web.Application, service: Any) -> None:
 
     async def store(request: web.Request, action: str) -> web.Response:
         form = await _read_form(request)
+        # The editor's layout (sent with Save, Reset and Cancel) when it is valid.
+        kept = _edited(_field(form, "template"))
         if refused := _maintenance(service):
-            kept = _edited(_field(form, "template")) if action == "save" else None
             return await page(request, refused, 503, template_json=kept)
+        if _field(form, "back") == "1":  # Cancel on the confirmation: back to the editor
+            return await page(request, template_json=kept)
         if action == "reset":
             raw = to_json(default_template())
         else:
@@ -110,12 +117,13 @@ def register(app: web.Application, service: Any) -> None:
                 return await page(request, ActionResult(False, TEMPLATE_CHECK_FAILED), 500)
             shown = None if action == "reset" else to_json(template)
             return _html(
-                render_template_confirm(request["session"].csrf, action, affected, shown)
+                render_template_confirm(
+                    request["session"].csrf, action, affected, shown, back_json=kept
+                )
             )
         result = await service.poster.store_template(template)
         if result.ok:
             return _redirect(f"/poster?done=template-{'reset' if action == 'reset' else 'saved'}")
-        kept = to_json(template) if action == "save" else None
         return await page(request, result, 500, template_json=kept)
 
     async def post_asset_add(request: web.Request) -> web.Response:
@@ -127,13 +135,17 @@ def register(app: web.Application, service: Any) -> None:
             getattr(form.get("file"), "filename", "") or "",
             await _upload_bytes(form, "file"),
         )
-        return await page(request, result, 200 if result.ok else 400)
+        if result.ok:
+            return _redirect("/poster?done=asset-saved")
+        return await page(request, result, 400)
 
     async def post_asset_remove(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
             return await page(request, refused, 503)
         result = await service.poster.remove_asset(_field(await _read_form(request), "id") or "")
-        return await page(request, result, 200 if result.ok else 400)
+        if result.ok:
+            return _redirect("/poster?done=asset-removed")
+        return await page(request, result, 400)
 
     async def post_save(request: web.Request) -> web.Response:
         return await store(request, "save")

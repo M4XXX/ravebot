@@ -4,6 +4,7 @@ The routes run against the real PosterPageService; the database layer (config va
 templates, assets, events) is an in-memory fake.
 """
 import asyncio
+import html
 import io
 import json
 import re
@@ -28,6 +29,7 @@ from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.posters import PosterService
 from bot.ui import texts
 from bot.web import poster_service as web_poster_service
+from bot.web.app import POSTER_CSP
 from bot.web.auth import SessionManager
 from bot.web.poster_service import (
     CHANNEL_FORMAT,
@@ -821,3 +823,123 @@ async def test_invalid_save_shows_the_stored_layout(store) -> None:
     )
     assert resp.status == 400
     assert from_json(_embedded_template(body.decode())) == default_template()
+
+
+async def test_asset_add_and_remove_redirect_with_a_fixed_text(store) -> None:
+    sessions, headers, csrf = _session()
+    form = _form(csrf, kind="qr")
+    form.add_field("file", _png(), filename="q.png", content_type="image/png")
+    async with make_client(PosterFake(), sessions) as client:
+        added = await client.post(
+            "/poster/assets/add", headers=headers, data=form, allow_redirects=False
+        )
+        removed = await client.post(
+            "/poster/assets/remove", headers=headers, allow_redirects=False,
+            data=_form(csrf, id=str(store.assets[0].id)),
+        )
+        page = await (await client.get("/poster?done=asset-removed", headers=headers)).text()
+    assert added.status == 303 and added.headers["Location"] == "/poster?done=asset-saved"
+    assert removed.status == 303 and removed.headers["Location"] == "/poster?done=asset-removed"
+    assert store.assets == [] and web_poster_service.ASSET_REMOVED in page
+
+
+async def test_every_poster_page_gets_the_poster_csp(store, monkeypatch) -> None:
+    """Each route that renders the Poster page (with the editor) sends POSTER_CSP."""
+    edited = _edited_template()
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    async def broken(db, guild_id, raw):
+        raise RuntimeError("db down")
+
+    cases = [
+        ("GET", "/poster", {}, None),
+        ("POST", "/poster/settings", {"channel": "nope"}, None),
+        ("POST", "/poster/settings", {}, "paused"),
+        ("POST", "/poster/assets/add", {"kind": "other"}, None),
+        ("POST", "/poster/assets/add", {"kind": "qr"}, "paused"),
+        ("POST", "/poster/assets/remove", {"id": "abc"}, None),
+        ("POST", "/poster/assets/remove", {"id": "1"}, "paused"),
+        ("POST", "/poster/template/save", {"template": "{x", "confirm": "1"}, None),
+        ("POST", "/poster/template/save", {"confirm": "1"}, None),
+        ("POST", "/poster/template/save", {"template": edited, "confirm": "1"}, "paused"),
+        ("POST", "/poster/template/save", {"template": edited, "confirm": "1"}, "broken"),
+        ("POST", "/poster/template/save", {"template": edited, "back": "1"}, None),
+        ("POST", "/poster/template/reset", {"confirm": "1"}, "paused"),
+        ("POST", "/poster/template/reset", {"confirm": "1"}, "broken"),
+    ]
+    async with make_client(service, sessions) as client:
+        for method, path, fields, mode in cases:
+            service.paused = "Import running." if mode == "paused" else None
+            if mode == "broken":
+                monkeypatch.setattr(db_posters, "save_template", broken)
+            else:
+                monkeypatch.setattr(db_posters, "save_template", store.save_template)
+            if method == "GET":
+                resp = await client.get(path, headers=headers)
+            else:
+                resp = await client.post(
+                    path, headers=headers, data=_form(csrf, **fields), allow_redirects=False
+                )
+            body = await resp.text()
+            assert "poster-editor.js" in body, (path, fields, mode, resp.status)
+            assert resp.headers["Content-Security-Policy"] == POSTER_CSP, (path, fields, mode)
+
+
+async def test_cancel_on_the_confirmation_keeps_the_edits(store) -> None:
+    edited = _edited_template()
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    resp, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf, template=edited
+    )
+    confirm = body.decode()
+    assert '<a class="btn g" href="/poster">' not in confirm
+    cancel = confirm.split('name="back" value="1"')[0].rsplit("<form", 1)[1]
+    assert 'action="/poster/template/save"' in cancel and f'value="{csrf}"' in cancel
+    resp, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf, template=edited, back="1"
+    )
+    page = body.decode()
+    assert resp.status == 200 and store.template is None and service.changed == 0
+    assert from_json(_embedded_template(page)) == from_json(edited)
+    assert 'data-edited="1"' in page
+    _assert_no_inline_code(page)
+    resp, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf, template="{x", back="1"
+    )
+    page = body.decode()
+    assert resp.status == 200 and 'data-edited="1"' not in page
+    assert from_json(_embedded_template(page)) == default_template()
+
+
+async def test_cancel_of_a_reset_keeps_the_edits(store) -> None:
+    edited = _edited_template()
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    resp, body = await _post(
+        service, "/poster/template/reset", sessions, headers, csrf, template=edited
+    )
+    confirm = body.decode()
+    confirm_form = confirm.split('action="/poster/template/reset"')[1].split("</form>")[0]
+    assert 'name="template"' not in confirm_form  # Confirm resets to the default
+    cancel = confirm.split('name="back" value="1"')[1].split("</form>")[0]
+    stored = cancel.split('name="template" value="')[1].split('"')[0]
+    assert from_json(html.unescape(stored)) == from_json(edited)
+
+
+async def test_plain_page_is_not_marked_edited(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    assert "data-edited" not in page and 'id="pe-editor"' in page
+
+
+async def test_refused_save_marks_the_page_edited(store) -> None:
+    service = PosterFake()
+    service.paused = "Import running."
+    sessions, headers, csrf = _session()
+    _, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf,
+        template=_edited_template(), confirm="1",
+    )
+    assert 'data-edited="1"' in body.decode()

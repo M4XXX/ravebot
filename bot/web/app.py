@@ -203,7 +203,8 @@ async def security_middleware(request: web.Request, handler: Handler) -> web.Str
         logger.exception("Admin page request failed: %s %s", request.method, request.path)
         resp = _html(render_notice("Something went wrong. Try again."), 500)
     resp.headers.update(SECURITY_HEADERS)
-    if request.path == POSTER_PAGE_PATH:
+    if request.path == POSTER_PAGE_PATH or request.path.startswith(POSTER_PAGE_PATH + "/"):
+        # Every Poster route may render the page with its editor (refusals, Cancel).
         resp.headers["Content-Security-Policy"] = POSTER_CSP
     return resp
 

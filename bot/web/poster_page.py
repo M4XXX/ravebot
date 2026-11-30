@@ -154,6 +154,8 @@ def _fonts(data: PosterPageData) -> list[dict[str, str]]:
 
 
 def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> str:
+    # Kept edits (refused save, Cancel) are unsaved: the editor asks before leaving.
+    edited = ' data-edited="1"' if template_json is not None else ""
     events = "".join(
         f'<option value="{_e(ev.page_id)}">{_e(ev.date.isoformat())} {_e(ev.event_id)}</option>'
         for ev in data.events
@@ -166,7 +168,7 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         + _json_block("poster-fonts", _fonts(data))
         + '<p class="muted">Drag a box to move it, drag its corner to resize it. Arrow keys '
         "move the selected box by 1 px, with Shift by 10 px. Saving applies to all events.</p>"
-        '<div class="ed">'
+        f'<div class="ed" id="pe-editor"{edited}>'
         '<div class="ed-col"><h4>Elements</h4><ul class="ed-list" id="pe-elements"></ul>'
         '<button class="btn g" type="button" id="pe-add">+ Add own text</button>'
         "<h4>Whole poster</h4>"
@@ -193,6 +195,7 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         '<input type="hidden" name="template" value="">'
         '<button class="btn" type="submit">Save</button></form>'
         f'<form method="post" action="/poster/template/reset" id="pe-reset">{_csrf_field(csrf)}'
+        '<input type="hidden" name="template" value="">'
         '<button class="btn red" type="submit">Reset</button></form>'
         "</div></div></div></section>"
         f'<script src="{EDITOR_SCRIPT}" defer></script>'
@@ -220,14 +223,27 @@ def render_poster(
 
 
 def render_template_confirm(
-    csrf: str, action: str, affected: int, template_json: str | None
+    csrf: str,
+    action: str,
+    affected: int,
+    template_json: str | None,
+    *,
+    back_json: str | None = None,
 ) -> str:
-    """Ask before a template is stored: ``action`` is "save" or "reset"."""
+    """Ask before a template is stored: ``action`` is "save" or "reset".
+
+    Cancel posts ``back_json`` (the editor's layout) back, so the edits stay.
+    """
     noun = "event" if affected == 1 else "events"
     verb = "Save this template" if action == "save" else "Reset the template to the default"
     hidden = (
         f'<input type="hidden" name="template" value="{_e(template_json)}">'
         if template_json is not None
+        else ""
+    )
+    back = (
+        f'<input type="hidden" name="template" value="{_e(back_json)}">'
+        if back_json is not None
         else ""
     )
     return _page(
@@ -236,6 +252,9 @@ def render_template_confirm(
         f"<p>{affected} upcoming {noun} will get a new poster for review.</p>"
         f'<form method="post" action="/poster/template/{_e(action)}">{_csrf_field(csrf)}'
         f'<input type="hidden" name="confirm" value="1">{hidden}'
-        '<div class="actions"><button class="btn" type="submit">Confirm</button>'
-        '<a class="btn g" href="/poster">Cancel</a></div></form></section>'
+        '<div class="actions"><button class="btn" type="submit">Confirm</button></div></form>'
+        f'<form method="post" action="/poster/template/save">{_csrf_field(csrf)}'
+        f'<input type="hidden" name="back" value="1">{back}'
+        '<div class="actions"><button class="btn g" type="submit">Cancel</button></div>'
+        "</form></section>"
     )
