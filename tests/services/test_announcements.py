@@ -70,6 +70,9 @@ class FakeMessage:
             raise _not_found()
         if self.channel.edit_error is not None:
             raise self.channel.edit_error
+        if "file" in kwargs and self.channel.file_error is not None:
+            self.channel.failed_file_calls += 1
+            raise self.channel.file_error
         self.content = kwargs.get("content")
         if "attachments" in kwargs:
             assert kwargs["attachments"] == []
@@ -101,6 +104,8 @@ class FakeChannel:
         self.type = disnake.ChannelType.news
         self.publish_error: Exception | None = None
         self.publish_gate: asyncio.Event | None = None
+        self.file_error: Exception | None = None  # raised only by calls with a file
+        self.failed_file_calls = 0
 
     async def send(self, **kwargs) -> FakeMessage:
         await asyncio.sleep(0)
@@ -108,6 +113,9 @@ class FakeChannel:
             await self.gate.wait()
         if self.send_error is not None:
             raise self.send_error
+        if "file" in kwargs and self.file_error is not None:
+            self.failed_file_calls += 1
+            raise self.file_error
         msg = FakeMessage(self, kwargs)
         self.messages[msg.id] = msg
         self.sent.append(msg)
@@ -1186,3 +1194,101 @@ async def test_without_a_poster_service_claims_without_poster(env: Env) -> None:
     post = _post(env)
     assert (post.with_poster, post.poster_id) == (False, None)
     assert post.digest == digest(env.channel.sent[0].content)
+
+
+def _too_large() -> disnake.HTTPException:
+    return disnake.HTTPException(MagicMock(status=413, reason="too large"), "Request entity")
+
+
+def _poster_logs(caplog) -> list:
+    return [r for r in caplog.records if "poster" in r.getMessage().lower()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_forbidden, _too_large])
+async def test_send_whose_file_fails_goes_out_as_text(env: Env, error, caplog) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.channel.file_error = error()
+    env.store.add_rule(3)
+    env.events(_event())
+    with caplog.at_level(logging.WARNING, logger="bot.services.announcements"):
+        await env.service.tick(DUE)
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert (post.state, post.poster_id) == ("posted", None)
+    assert post.digest == digest(env.channel.sent[0].content)
+    assert env.used == []
+    assert len(_poster_logs(caplog)) == 1
+    env.log.log_attention.assert_not_awaited()  # not a channel problem
+    # not tried again on every tick
+    await env.service.tick(LATER)
+    assert env.channel.failed_file_calls == 1
+    assert env.channel.edit_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_forbidden, _too_large])
+async def test_edit_whose_file_fails_edits_the_text_keeping_the_picture(
+    env: Env, error, caplog
+) -> None:
+    posters = env.use_posters()
+    old = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    new = posters.add(votes={1: "accept"})
+    env.channel.file_error = error()
+    env.events(_event(names=("Alpha",)))
+    with caplog.at_level(logging.WARNING, logger="bot.services.announcements"):
+        await env.service.tick(LATER)
+        await env.service.tick(LATER2)
+    (_, kwargs), = env.channel.edit_calls
+    assert "Alpha" in kwargs["content"]
+    assert "file" not in kwargs and "attachments" not in kwargs
+    assert _pictures(env) == [f"poster-{old}.jpg"]
+    post = _post(env)
+    assert post.poster_id == old
+    assert post.digest == digest(kwargs["content"]) + f"|poster:{old}"
+    assert env.channel.failed_file_calls == 1  # not retried every tick
+    assert len(_poster_logs(caplog)) == 1
+    env.log.log_attention.assert_not_awaited()
+    # retried later: the permission is back
+    env.channel.file_error = None
+    await env.service.tick(DUE + datetime.timedelta(hours=2))
+    assert _pictures(env) == [f"poster-{new}.jpg"]
+    assert _post(env).poster_id == new
+
+
+@pytest.mark.asyncio
+async def test_real_channel_problem_with_a_poster_is_still_reported(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.channel.send_error = _forbidden()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    assert env.store.posts == {}
+    env.log.log_attention.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_poster_settings_skip_new_claims_for_the_tick(env: Env, monkeypatch) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+
+    async def broken(db, guild_id, intent):
+        raise ConnectionError("db down")
+
+    good = "bot.services.announcements.poster_settings.load"
+    import bot.services.announcements as module
+    loader = module.poster_settings.load
+    monkeypatch.setattr(good, broken)
+    await env.service.tick(DUE)
+    assert env.store.posts == {}
+    monkeypatch.setattr(good, loader)
+    await env.service.tick(LATER)
+    post = _post(env)
+    assert post.with_poster is True and post.poster_id is not None
