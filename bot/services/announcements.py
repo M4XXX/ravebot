@@ -695,14 +695,22 @@ class AnnouncementService:
         fallback = post.poster_id if shown is not None and shown.approved else None
         return picture_for_edit(latest, shown), fallback
 
-    async def _checked_file(self, event: EventInfo, poster_id: int) -> disnake.File | None:
+    async def _checked_file(
+        self, event: EventInfo, poster_id: int, newest: bool = False
+    ) -> disnake.File | None:
         """The image of a version that may be attached now: asked again right before the
-        send or edit, so a version blocked or closed meanwhile is not attached."""
+        send or edit, so a version blocked or closed meanwhile is not attached. With
+        `newest` (a new post) it must also still be the event's newest version: one
+        superseded since the tick asked (New background) is not attached."""
         assert self.posters is not None
         try:
             state = await self.posters.state_for(event, poster_id)
             if picture_for_new(state) != poster_id:
                 return None
+            if newest:
+                latest = await self.posters.state_for(event)
+                if latest is None or latest.id != poster_id:
+                    return None
             file = await self.posters.file_for(poster_id)
         except Exception:
             self._poster_problem(("file", poster_id), f"poster {poster_id} for {event.page_id}")
@@ -746,7 +754,7 @@ class AnnouncementService:
         except Exception:
             self._poster_problem(("store", post.id), f"storing poster {poster_id}")
             return None, None
-        file = await self._checked_file(event, poster_id)
+        file = await self._checked_file(event, poster_id, newest=True)
         if file is None:
             await ann_db.set_poster(self.db, post.id, None)
             return None, None

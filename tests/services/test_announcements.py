@@ -1486,3 +1486,25 @@ async def test_deleting_a_running_event_strips_the_final_general_post(env: Env) 
     env.events()  # deleted
     await env.service.tick(START + datetime.timedelta(minutes=2))
     _assert_stripped(env)
+
+
+@pytest.mark.asyncio
+async def test_a_version_superseded_before_the_send_is_not_attached(env: Env) -> None:
+    """New background: v2 (same digest) is stored while the tick holds v1 as newest."""
+    posters = env.use_posters()
+    v1 = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    asked = posters.state_for
+
+    async def state_for(event, poster_id=None):
+        state = await asked(event, poster_id)
+        if poster_id is None and len(posters.versions) == 1:
+            posters.add()  # v2 appears right after the tick asked for the newest
+            posters.versions[v1]["fresh"] = True  # same content: v1 is not outdated
+        return state
+
+    posters.state_for = state_for
+    await env.service.tick(DUE)
+    assert _pictures(env) == [None]
+    assert _post(env).poster_id is None
