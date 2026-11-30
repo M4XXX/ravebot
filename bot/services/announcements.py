@@ -31,7 +31,9 @@ released if the send fails), and after an edit right when Discord confirmed it
 (the old version stays recorded while it is still shown). Each version is checked
 again right before it is attached, so a closed review is never attached. With the
 feature disabled no picture is added or replaced and new posts get none, but a shown
-picture that is no longer approved is removed; a canceled post loses its picture. The digest gains "|poster:<id>" only while a poster is shown.
+picture that is no longer approved is removed; a canceled post loses its picture. Final (`ended`) posts keep their text and never get a picture
+added or replaced, but lose it when the event is canceled or deleted or the picture
+is no longer approved (an `attachments=[]` edit). The digest gains "|poster:<id>" only while a poster is shown.
 Poster states are asked once per event and version per tick. A poster failure is
 logged once and the text goes out alone.
 """
@@ -211,6 +213,9 @@ class AnnouncementService:
                         await self._cancel(post)
                     except Exception:
                         logger.exception("AnnouncementService: cancel of post %s failed", post.id)
+            await self._strip_final(
+                None, [p for p in event_posts if p.state == ENDED], canceled=True
+            )
         # A running event that left the upcoming list (past midnight) still needs its
         # start post created late or edited to the ended rendering.
         events = [*events, *(
@@ -237,6 +242,7 @@ class AnnouncementService:
     ) -> None:
         existing = {(p.kind, p.rule_id) for p in posts}
         live: list[AnnouncementPost] = []  # posted and still followed
+        final = [p for p in posts if p.state == ENDED and p.poster_id is not None]
         for post in posts:
             if post.state != POSTED:
                 continue
@@ -244,7 +250,11 @@ class AnnouncementService:
                 live.append(post)
             else:  # a general post is final once the event has started
                 await ann_db.set_state(self.db, post.id, ENDED)
-        if event.status == STATUS_CANCELED:
+                if post.poster_id is not None:
+                    final.append(post)
+        canceled = event.status == STATUS_CANCELED
+        await self._strip_final(event, final, canceled)
+        if canceled:
             for post in live:
                 await self._cancel(post)
             return
@@ -509,6 +519,55 @@ class AnnouncementService:
                 await self._mark_used(wanted)
         await ann_db.set_digest(self.db, post.id, post_digest(text, wanted))
         return True
+
+    async def _strip_final(
+        self, event: EventInfo | None, posts: list[AnnouncementPost], canceled: bool
+    ) -> None:
+        """Remove the picture from final (`ended`) posts of a canceled or deleted event
+        (event None), or whose picture is no longer approved. Their text is never
+        edited again and they never get a picture added or replaced."""
+        for post in posts:
+            if post.poster_id is None:
+                continue
+            if not canceled:
+                if self.posters is None or event is None:
+                    continue
+                try:
+                    shown = await self._state(event, post.poster_id)
+                except Exception:
+                    self._poster_problem(
+                        ("state", event.page_id), f"poster state of {event.page_id}"
+                    )
+                    continue
+                self._poster_logged.discard(("state", event.page_id))
+                if shown is not None and shown.approved:
+                    continue
+            try:
+                await self._strip(post)
+            except Exception:
+                logger.exception("AnnouncementService: removing the picture of %s failed", post.id)
+
+    async def _strip(self, post: AnnouncementPost) -> None:
+        """Remove the picture of a final post, leaving its text as it is."""
+        if post.message_id is None:
+            return
+        state, channel = await self._resolve_channel(post.channel_id)
+        if state == _CHANNEL_GONE:
+            await ann_db.set_state(self.db, post.id, GONE)
+            return
+        if channel is None:
+            return
+        try:
+            await channel.get_partial_message(post.message_id).edit(attachments=[])
+        except disnake.NotFound:
+            await ann_db.set_state(self.db, post.id, GONE)  # deleted by hand
+            return
+        except Exception:
+            self._poster_problem(("strip", post.id), f"removing the poster from post {post.id}")
+            return
+        self._poster_logged.discard(("strip", post.id))
+        await ann_db.set_poster(self.db, post.id, None)
+        await ann_db.set_digest(self.db, post.id, post.digest.split("|poster:")[0])
 
     async def _cancel(self, post: AnnouncementPost) -> None:
         attach: dict[str, Any] = {} if post.poster_id is None else {"attachments": []}

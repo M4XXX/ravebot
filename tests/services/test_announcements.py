@@ -73,7 +73,8 @@ class FakeMessage:
         if "file" in kwargs and self.channel.file_error is not None:
             self.channel.failed_file_calls += 1
             raise self.channel.file_error
-        self.content = kwargs.get("content")
+        if "content" in kwargs:  # like Discord: an edit without content keeps the text
+            self.content = kwargs["content"]
         if "attachments" in kwargs:
             assert kwargs["attachments"] == []
             self.picture = None
@@ -1427,3 +1428,61 @@ async def test_posters_off_never_replace_the_shown_picture(env: Env) -> None:
     await env.service.tick(LATER)
     assert env.channel.edit_calls == []
     assert _post(env).poster_id == old
+
+
+async def _general_post_of_a_running_event(env: Env) -> tuple[FakePosters, int]:
+    """A general post with an approved picture, made final by the event start."""
+    posters = env.use_posters()
+    pid = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    await env.service.tick(START + datetime.timedelta(minutes=1))
+    assert _post(env).state == "ended" and _post(env).poster_id == pid
+    assert env.channel.edit_calls == []
+    return posters, pid
+
+
+def _assert_stripped(env: Env) -> None:
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs == {"attachments": []}  # the picture only, the text stays
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert (post.state, post.poster_id) == ("ended", None)
+    assert post.digest == digest(env.channel.sent[0].content)
+
+
+@pytest.mark.asyncio
+async def test_a_block_during_the_event_strips_the_final_general_post(env: Env) -> None:
+    posters, pid = await _general_post_of_a_running_event(env)
+    posters.vote(pid, 2, "block")
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    _assert_stripped(env)
+    posters.vote(pid, 2, None)  # approved again: a final post gets no picture back
+    await env.service.tick(START + datetime.timedelta(minutes=3))
+    assert len(env.channel.edit_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_canceling_a_running_event_strips_the_final_general_post(env: Env) -> None:
+    await _general_post_of_a_running_event(env)
+    env.events(_event(status="Canceled"))
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    _assert_stripped(env)
+
+
+@pytest.mark.asyncio
+async def test_an_approved_picture_stays_on_the_final_general_post(env: Env) -> None:
+    posters, pid = await _general_post_of_a_running_event(env)
+    posters.add(votes={1: "accept"})  # newer version: final posts are not replaced
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    assert env.channel.edit_calls == []
+    assert _post(env).poster_id == pid
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_running_event_strips_the_final_general_post(env: Env) -> None:
+    await _general_post_of_a_running_event(env)
+    env.events()  # deleted
+    await env.service.tick(START + datetime.timedelta(minutes=2))
+    _assert_stripped(env)
