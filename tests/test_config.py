@@ -88,6 +88,23 @@ class TestConfigParsing:
         config = Config.from_env()
         assert config.admin_user_ids == frozenset({111, 222, 333})
 
+    def test_guild_id_is_optional(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._set_required(monkeypatch)
+        monkeypatch.delenv("GUILD_ID", raising=False)
+        assert _fresh_config(monkeypatch).from_env().guild_id is None
+        monkeypatch.setenv("GUILD_ID", " 987654321098765432 ")
+        assert _fresh_config(monkeypatch).from_env().guild_id == 987654321098765432
+
+    @pytest.mark.parametrize(
+        "raw", ["abc", "123", "1" * 21, "98765432109876543x", "-98765432109876543"]
+    )
+    def test_bad_guild_id_exits(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        self._set_required(monkeypatch)
+        monkeypatch.setenv("GUILD_ID", raw)
+        with pytest.raises(SystemExit) as exc:
+            _fresh_config(monkeypatch).from_env()
+        assert "GUILD_ID" in str(exc.value) and "Copy Server ID" in str(exc.value)
+
     def test_default_log_level_is_info(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._set_required(monkeypatch)
         monkeypatch.delenv("LOG_LEVEL", raising=False)

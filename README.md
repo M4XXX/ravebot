@@ -109,7 +109,7 @@ You need about 20 minutes. The steps below use Unraid; Docker, Docker Compose an
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**.
 2. **Bot** → **Reset Token** → copy the token. This is your `DISCORD_BOT_TOKEN`.
-3. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent**. Without it DJ onboarding never starts. Also turn **Public Bot** off: RaveBot works on exactly one server, and only you should be able to add it.
+3. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent**. Without it DJ onboarding never starts. Also turn **Public Bot** off: RaveBot works on exactly one server (set `GUILD_ID`, see step 4), and only you should be able to add it.
 4. **Installation** (or **OAuth2 → URL Generator**): scopes `bot` and `applications.commands`. Use this invite link and replace `YOUR_APP_ID` with the **Application ID** from **General Information**:
 
    ```
@@ -184,6 +184,7 @@ For the optional Notion mirror add `-e NOTION_API_KEY=...` and `-e NOTION_PARENT
 | `NOTION_API_KEY` | – | Integration secret from step 2. Set together with `NOTION_PARENT_PAGE_ID` to turn the Notion mirror on |
 | `NOTION_PARENT_PAGE_ID` | – | Page ID from step 2 |
 | `ADMIN_USER_IDS` | ✅ | Your Discord user ID (several: separated by commas) |
+| `GUILD_ID` | – | ID of your Discord server (right-click the server icon → **Copy Server ID**). Recommended: the bot then works only on this server and ignores any other. Without it the bot uses the only server it is on |
 | `ADMIN_PAGE_PASSWORD` | – | Turns the [admin page](#-admin-page) on. A long random password |
 | `ADMIN_PAGE_PORT` | – | Port of the admin page inside the container, default `8080` |
 | `LOG_LEVEL` | – | `INFO` (default), `DEBUG`, `WARNING`, `ERROR` |

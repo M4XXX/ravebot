@@ -2044,3 +2044,16 @@ async def test_dj_add_reply_appends_link_warnings() -> None:
     inter = make_mock_inter(user_id=1)
     await cog.dj_add.callback(cog, inter, "Nova", "my stream", None, None, None, None)
     assert assert_deferred_reply(inter)[0] == "Added.\nWarning: Odd link."
+
+
+@pytest.mark.asyncio
+async def test_cog_check_refuses_commands_from_another_server() -> None:
+    from bot import guild
+    from bot.cogs.admin import AdminCog
+    from bot.guild import NOT_HOME_TEXT
+
+    guild.configure(222222222222222222)
+    cog = AdminCog(make_mock_ctx(frozenset({1})))
+    inter = make_mock_inter(user_id=1, guild_id=111)
+    assert await cog.cog_slash_command_check(inter) is False
+    inter.response.send_message.assert_awaited_once_with(NOT_HOME_TEXT, ephemeral=True)

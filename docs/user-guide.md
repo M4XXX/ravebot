@@ -25,7 +25,7 @@ Before deploying RaveBot you need:
 - **Discord Application** - a bot account with a token from [discord.com/developers/applications](https://discord.com/developers/applications).
   > **Critical:** Under **Bot** → **Privileged Gateway Intents**, enable **Server Members Intent**. Without it, `on_member_update` never fires and DJ onboarding never triggers automatically.
 
-  > **One server only:** RaveBot runs one rave on one Discord server. Under **Bot**, turn **Public Bot** off so nobody else can add it to another server. If the bot is on more than one server, it is not defined which one it works with.
+  > **One server only:** RaveBot runs one rave on one Discord server. Under **Bot**, turn **Public Bot** off so nobody else can add it to another server. Set `GUILD_ID` to your server's ID (see section 3): the bot then works only there and ignores any other server. Without `GUILD_ID` and on several servers it does nothing and logs a warning.
 - **Notion account (optional)** - a Notion workspace with an internal integration, created at [notion.so/my-integrations](https://www.notion.so/my-integrations). Without it the bot runs on PostgreSQL alone.
 - **PostgreSQL 16** - a PostgreSQL instance reachable from the bot container. It holds all of the bot's data (events, slots, DJs, settings). On Unraid this is typically a separate PostgreSQL Docker container.
 - **Docker** (or Podman) on your host machine.
@@ -197,6 +197,7 @@ Copy `.env.example` to `.env` and fill in your values. **Never commit `.env` to 
 | `NOTION_API_KEY` | No | - | Internal Integration Secret of your Notion integration (see [section 2.1](#21-create-an-integration)). Set together with `NOTION_PARENT_PAGE_ID` to turn the Notion mirror on; without both the bot runs on PostgreSQL alone |
 | `NOTION_PARENT_PAGE_ID` | No | - | 32-character ID of an empty Notion page shared with the integration; the bot creates its databases under it |
 | `ADMIN_USER_IDS` | Yes | - | Comma-separated Discord user IDs of the owners: they are always admins and cannot be removed on the admin page |
+| `GUILD_ID` | No (recommended) | - | ID of the Discord server the bot works on (17 to 20 digits; right-click the server icon, **Copy Server ID**). Commands, buttons and member events from any other server are ignored. Without it the bot uses the only server it is on; on several servers it does nothing and logs a warning until `GUILD_ID` is set. A wrong value stops the start with a message |
 | `ADMIN_PAGE_PASSWORD` | No | - | Password of the admin page. While empty, the page is off. Choose a long random value |
 | `ADMIN_PAGE_PORT` | No | `8080` | Port of the admin page inside the container (1 to 65535) |
 | `LOG_LEVEL` | No | `INFO` | Log verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` |

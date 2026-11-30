@@ -25,6 +25,7 @@ from bot.db import issues, outbox
 from bot.db.announcements import AnnouncementRule
 from bot.db.issues import IssueRow
 from bot.db.outbox import OutboxStats
+from bot.guild import home_guild, home_guild_id
 from bot.notion.models import EventInfo
 from bot.policy import BookingRules, current_rules, parse_rules_form, save_rules
 from bot.results import ActionResult as ActionResult  # re-export; lives in bot.results
@@ -425,10 +426,11 @@ class AdminPageService:
         rules, errors = parse_rules_form(raw)
         if rules is None:
             return ActionResult(False, " ".join(errors))
-        if not self._bot.guilds or self._ctx.db is None:
+        guild_id = home_guild_id(self._bot)
+        if guild_id is None or self._ctx.db is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         try:
-            await save_rules(self._ctx.db, self._bot.guilds[0].id, rules)
+            await save_rules(self._ctx.db, guild_id, rules)
         except Exception:
             logger.exception("Could not save the booking rules")
             return ActionResult(False, "The booking rules could not be saved. Please try again.")
@@ -437,10 +439,11 @@ class AdminPageService:
     # --- event announcements ---
 
     def _ann_target(self) -> tuple[Any, int] | None:
-        """(db, guild id) of the first server, or None while the bot is not ready."""
-        if not self._bot.guilds or self._ctx.db is None:
+        """(db, guild id) of the bot's server, or None while the bot is not ready."""
+        guild_id = home_guild_id(self._bot)
+        if guild_id is None or self._ctx.db is None:
             return None
-        return self._ctx.db, self._bot.guilds[0].id
+        return self._ctx.db, guild_id
 
     async def _next_event(self) -> EventInfo | None:
         """The next upcoming event that is not finished, for the check and the preview."""
@@ -454,9 +457,10 @@ class AdminPageService:
             return None
 
     def _channel_name(self, channel_id: int | None) -> str | None:
-        if channel_id is None or not self._bot.guilds:
+        guild = home_guild(self._bot)
+        if channel_id is None or guild is None:
             return None
-        channel = self._bot.guilds[0].get_channel(channel_id)
+        channel = guild.get_channel(channel_id)
         name = getattr(channel, "name", None)
         return name if isinstance(name, str) else None
 
@@ -488,8 +492,8 @@ class AdminPageService:
             return ANN_CHANNEL_FORMAT
         if channel_id == stored:
             return channel_id
-        guild = self._bot.guilds[0]
-        channel = guild.get_channel(channel_id)
+        guild = home_guild(self._bot)
+        channel = guild.get_channel(channel_id) if guild is not None else None
         if not isinstance(channel, disnake.TextChannel):
             return ANN_NO_TEXT_CHANNEL
         missing = missing_permissions(channel, guild.me)
@@ -638,9 +642,9 @@ class AdminPageService:
         return await gather_facts(self._ctx, self._bot, dj_count)
 
     def server_info(self) -> ServerInfo | None:
-        if not self._bot.guilds:
+        guild = home_guild(self._bot)
+        if guild is None:
             return None
-        guild = self._bot.guilds[0]
         icon = getattr(guild, "icon", None)
         return ServerInfo(guild.id, guild.name, icon.url if icon else None)
 
@@ -659,7 +663,7 @@ class AdminPageService:
         return info
 
     async def _lookup(self, user_id: int, strict: bool = False) -> UserInfo:
-        guild = self._bot.guilds[0] if self._bot.guilds else None
+        guild = home_guild(self._bot)
         if guild is not None:
             member = guild.get_member(user_id)
             if member is None:
@@ -692,9 +696,9 @@ class AdminPageService:
             info = await self._lookup(user_id, strict=True)
         except disnake.NotFound:
             return None
-        if not info.on_server or not self._bot.guilds:
+        guild = home_guild(self._bot)
+        if not info.on_server or guild is None:
             return DiscordCheck(info, None, None)
-        guild = self._bot.guilds[0]
         channel = await self._management_channel(guild)
         member = guild.get_member(user_id)
         if member is None:

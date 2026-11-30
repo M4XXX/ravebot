@@ -27,6 +27,7 @@ from bot.db import config as db_config
 from bot.db import events as db_events
 from bot.db.djs import get_all_djs
 from bot.db.manual_events import mark_manual
+from bot.guild import NOT_HOME_TEXT, home_guild_id, is_home
 from bot.policy import load_rules, rules_summary
 from bot.services import activation, announcement_settings, poster_settings
 from bot.services.dj_admin import UNKNOWN_DJ, is_guest
@@ -89,6 +90,10 @@ class AdminCog(commands.Cog):
             # Private message: the same answer for everyone (no information leak)
             await inter.response.send_message(texts.ADMIN_SERVER_ONLY, ephemeral=True)
             return False
+        if not is_home(inter.bot, inter.guild_id):
+            # Another server (GUILD_ID, bot/guild.py): nothing is read or changed there
+            await inter.response.send_message(NOT_HOME_TEXT, ephemeral=True)
+            return False
         admins = getattr(self.ctx, "admins", None)
         if admins is not None and not admins.is_admin(inter.author.id):
             # The added admins may not be loaded yet (database hiccup at start)
@@ -108,8 +113,7 @@ class AdminCog(commands.Cog):
         # Idle: every other command gets the admin idle text (the answer is sent here)
         guild_id = inter.guild_id
         if guild_id is None:
-            guilds = getattr(inter.bot, "guilds", None)
-            guild_id = guilds[0].id if guilds else None
+            guild_id = home_guild_id(inter.bot)
         active = (
             self.ctx.db is not None
             and guild_id is not None

@@ -143,6 +143,7 @@ class _Startup:
         self.config.notion_api_key = "key"
         self.config.notion_parent_page_id = "parent"
         self.config.discord_bot_token = "token"
+        self.config.guild_id = None
         self.pool = MagicMock()
         self.pool.close = AsyncMock()
         self.bot = MagicMock()
@@ -925,3 +926,13 @@ async def test_no_signal_support_is_not_an_error() -> None:
     loop = asyncio.get_running_loop()
     with patch.object(loop, "add_signal_handler", side_effect=NotImplementedError):
         main_mod.install_stop_handlers(MagicMock())
+
+
+@pytest.mark.asyncio
+async def test_startup_sets_the_guild_id_from_the_config() -> None:
+    from bot import guild
+
+    s = _Startup()
+    s.config.guild_id = 987654321098765432
+    await s.run()
+    assert guild.configured_id() == 987654321098765432

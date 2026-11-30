@@ -8,6 +8,7 @@ from typing import Any
 
 from bot.db import config
 from bot.db import events as db_events
+from bot.guild import home_guild
 from bot.policy import BookingRules, current_rules
 from bot.services import announcement_settings as ann_settings
 from bot.services import poster_settings
@@ -149,10 +150,9 @@ def _int(raw: str | None) -> int | None:
 async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFacts:
     """Read the values of the tiles and the permission lines (empty without a server)."""
     db = ctx.db
-    guilds = getattr(bot, "guilds", None)
-    if db is None or not guilds:
+    guild = home_guild(bot)
+    if db is None or guild is None:
         return OverviewFacts(djs=dj_count)
-    guild = guilds[0]
     events = future_events(await db_events.list_events(db), local_today())
     announce = await ann_settings.load_settings(db, guild.id)
     poster = await poster_settings.load(db, guild.id, getattr(ctx, "poster_intent", False))

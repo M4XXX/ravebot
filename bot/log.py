@@ -21,6 +21,7 @@ import disnake
 from disnake.ext import commands
 
 from bot.db import config as db_config
+from bot.guild import home_guild_id
 from bot.notion.models import EventInfo
 from bot.ui import texts
 from bot.ui.embeds import (
@@ -58,16 +59,16 @@ class AdminLogService:
     async def _get_log_channel(self) -> disnake.TextChannel | None:
         """Look up the configured admin log channel.
 
-        Queries the config table for key='log_channel' using the first guild the
-        bot is in (single-server bot assumption). Returns None if:
+        Queries the config table for key='log_channel' of the bot's server
+        (bot/guild.py). Returns None if:
           - bot has no guilds yet (pre-on_ready)
           - 'log_channel' key not set in config table
           - stored value is not a valid integer
           - channel not found or not a TextChannel
         """
-        if not self._bot.guilds:
+        guild_id = home_guild_id(self._bot)
+        if guild_id is None:
             return None
-        guild_id = self._bot.guilds[0].id
         try:
             raw = await db_config.get_value(self._db, guild_id, "log_channel")
         except Exception as exc:  # asyncpg errors when DB is unavailable

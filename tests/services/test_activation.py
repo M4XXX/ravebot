@@ -41,13 +41,24 @@ async def test_set_active_stores_true(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_bot_is_active_uses_first_guild(monkeypatch) -> None:
+async def test_bot_is_active_uses_the_home_server(monkeypatch) -> None:
+    from bot import guild
+
     seen = AsyncMock(return_value=True)
     monkeypatch.setattr(activation, "is_active", seen)
-    bot = MagicMock(guilds=[MagicMock(id=7), MagicMock(id=8)])
     db = MagicMock()
-    assert await activation.bot_is_active(bot, db) is True
+    assert await activation.bot_is_active(MagicMock(guilds=[MagicMock(id=7)]), db) is True
     seen.assert_awaited_once_with(db, 7)
+    # Two servers without GUILD_ID: no server is guessed
+    seen.reset_mock()
+    two = MagicMock(guilds=[MagicMock(id=7), MagicMock(id=8)])
+    assert await activation.bot_is_active(two, db) is False
+    seen.assert_not_awaited()
+    # With GUILD_ID the configured server is used
+    guild.configure(8)
+    two.get_guild = MagicMock(side_effect=lambda gid: two.guilds[1] if gid == 8 else None)
+    assert await activation.bot_is_active(two, db) is True
+    seen.assert_awaited_once_with(db, 8)
 
 
 @pytest.mark.asyncio

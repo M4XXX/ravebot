@@ -16,6 +16,7 @@ import disnake
 from bot.db import events as db_events
 from bot.db.config import get_value, set_value
 from bot.db.dj_channel_posts import get_last_post, set_last_post
+from bot.guild import home_guild_id
 from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.services import activation
 from bot.timezone import local_today
@@ -95,10 +96,10 @@ class LineupService:
         self._tasks: set[asyncio.Task[None]] = set()
 
     def _get_guild_id(self) -> int | None:
-        if not self.bot.guilds:
-            logger.warning("LineupService: no guilds, skipping")
-            return None
-        return self.bot.guilds[0].id
+        guild_id = home_guild_id(self.bot)
+        if guild_id is None:
+            logger.warning("LineupService: no server to work on, skipping")
+        return guild_id
 
     def notify_changed(self) -> None:
         """Schedule one debounced refresh; calls while one is waiting are merged."""

@@ -19,6 +19,7 @@ from bot.db import events as db_events
 from bot.db.bookings import get_slot_locks_for_events, release_slot_lock
 from bot.db.config import get_value
 from bot.db.djs import get_dj_row
+from bot.guild import home_guild_id
 from bot.notion.models import STATUS_CANCELED, EventInfo
 from bot.services.dm import dm_user
 from bot.services.lineup import future_events
@@ -291,10 +292,10 @@ class EventCancelService:
     async def _announce(self, event: EventInfo) -> None:
         """Post the cancel notice in the DJ channel; a failure goes to the log channel."""
         try:
-            guilds = self._bot.guilds
+            guild_id = home_guild_id(self._bot)
             raw = (
-                await get_value(self._ctx.db, guilds[0].id, DJ_CHANNEL_KEY)  # type: ignore[arg-type]
-                if guilds
+                await get_value(self._ctx.db, guild_id, DJ_CHANNEL_KEY)  # type: ignore[arg-type]
+                if guild_id is not None
                 else None
             )
             channel = self._bot.get_channel(int(raw)) if raw else None

@@ -13,6 +13,7 @@ from typing import Any
 import disnake
 
 from bot.context import BotContext
+from bot.guild import home_guild
 from bot.services.activation import bot_is_active
 from bot.services.admin_registry import AdminRegistry
 
@@ -114,7 +115,7 @@ class AdminManagementService:
         """Cached member or user first, then a Discord lookup; None when unknown."""
         try:
             bot = self._bot
-            guild = bot.guilds[0] if bot.guilds else None
+            guild = home_guild(bot)
             member = guild.get_member(user_id) if guild is not None else None
             if member is not None:
                 return clean_name(member.display_name)

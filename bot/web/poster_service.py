@@ -14,6 +14,7 @@ from bot.context import BotContext
 from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
+from bot.guild import home_guild
 from bot.notion.models import EventInfo
 from bot.poster.data import PosterData, sample_data, sample_data_with_dj
 from bot.poster.dim import render_dimmed
@@ -87,10 +88,11 @@ class PosterPageService:
         self._preview_lock = asyncio.Lock()  # one preview renders at a time
 
     def _target(self) -> tuple[Any, Any] | None:
-        """(db, guild) of the first server, or None while the bot is not ready."""
-        if not self._bot.guilds or self._ctx.db is None:
+        """(db, guild) of the bot's server, or None while the bot is not ready."""
+        guild = home_guild(self._bot)
+        if guild is None or self._ctx.db is None:
             return None
-        return self._ctx.db, self._bot.guilds[0]
+        return self._ctx.db, guild
 
     async def _template_json(self, db: Any, guild_id: int) -> str:
         raw = await db_posters.get_template(db, guild_id)

@@ -47,6 +47,8 @@ from bot.config import Config
 from bot.context import BotContext
 from bot.db.config import GLOBAL_GUILD_ID, set_value
 from bot.db.pool import create_pool, run_migrations
+from bot.guild import configure as configure_guild
+from bot.guild import home_guild_id
 from bot.notion.api import NotionApi, NotionWriteError
 from bot.notion.client import NotionClient
 from bot.notion.schema import (
@@ -234,6 +236,7 @@ async def main() -> None:
     """Async entry point — configure, run migrations, open pool, start bot."""
     config = Config.from_env()
     _setup_logging(config.log_level)
+    configure_guild(config.guild_id)
 
     ctx = BotContext(config=config)
 
@@ -471,9 +474,10 @@ async def main() -> None:
         nonlocal startup_dm_sent
         logger.info("Bot ready")
         # The time zone is a guild-level setting, so it can only load once guilds are known.
-        if bot.guilds:
+        home_id = home_guild_id(bot)  # also logs a warning when there is no clear server
+        if home_id is not None:
             try:
-                await load_stored_timezone(ctx.db, bot.guilds[0].id)
+                await load_stored_timezone(ctx.db, home_id)
             except Exception:
                 logger.warning("Could not load the stored time zone", exc_info=True)
         # on_ready fires again on every reconnect: the admin DM goes out once per process

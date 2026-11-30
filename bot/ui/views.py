@@ -21,6 +21,7 @@ import disnake
 
 from bot.db import events as db_events
 from bot.db.djs import get_dj_by_discord_id, update_active_booking
+from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES
 from bot.services.roles import get_dj_role, set_invites_role
 from bot.ui import texts
@@ -45,11 +46,10 @@ EXPIRY_EDIT_MARGIN = 30
 async def _set_invites_role_anywhere(
     db: Any, inter: disnake.MessageInteraction, *, add: bool, reason: str
 ) -> None:
-    """Change the invites role on the first server the user is a member of."""
-    for guild in inter.client.guilds:
-        if guild.get_member(inter.author.id) is not None:
-            await set_invites_role(db, guild, inter.author.id, add=add, reason=reason)
-            return
+    """Change the invites role on the bot's server when the user is a member there."""
+    guild = home_guild(inter.client)
+    if guild is not None and guild.get_member(inter.author.id) is not None:
+        await set_invites_role(db, guild, inter.author.id, add=add, reason=reason)
 
 
 class FlowView(GatedView):
@@ -587,10 +587,10 @@ async def _has_dj_role(db: object, guild: disnake.Guild, user_id: int) -> bool:
 async def _guild_with_dj_role(
     db: object, inter: disnake.MessageInteraction
 ) -> disnake.Guild | None:
-    """First guild where the user is a member and has the configured DJ role."""
-    for guild in inter.client.guilds:
-        if await _has_dj_role(db, guild, inter.author.id):
-            return guild
+    """The bot's server when the user is a member there and has the configured DJ role."""
+    guild = home_guild(inter.client)
+    if guild is not None and await _has_dj_role(db, guild, inter.author.id):
+        return guild
     return None
 
 

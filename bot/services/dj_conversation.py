@@ -30,6 +30,7 @@ from bot.db.djs import (
     update_active_booking,
     update_dj_fields,
 )
+from bot.guild import home_guild, is_home
 from bot.services.dj_sync import sync_dj
 from bot.services.dj_validation import (
     MAX_LINK_LENGTH,
@@ -576,11 +577,12 @@ class DjConversationService:
         client = self._client
         if client is None:
             return []
-        if guild_id:
+        if guild_id and is_home(client, guild_id):
             guild = client.get_guild(guild_id)
             if guild is not None:
                 return [guild]
-        return list(client.guilds)
+        home = home_guild(client)
+        return [] if home is None else [home]
 
     def _member(self, user_id: int, guild_id: int | None) -> tuple[Any, Any]:
         for guild in self._guilds(guild_id):

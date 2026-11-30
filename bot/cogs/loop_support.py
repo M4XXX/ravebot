@@ -10,6 +10,7 @@ from typing import Any
 
 import asyncpg
 
+from bot.guild import home_guild_id
 from bot.timezone import load_stored_timezone_for_bot
 from bot.ui.embeds import ErrorCode
 
@@ -57,10 +58,10 @@ async def _post_unavailable(ctx: Any, trigger: str) -> None:
 
 def first_guild_id(bot: Any) -> int | None:
     """The id of the server the bot works on, or None before it joined one."""
-    if not bot.guilds:
-        logger.warning("The bot has no guilds yet — skipping cycle")
-        return None
-    return bot.guilds[0].id
+    guild_id = home_guild_id(bot)
+    if guild_id is None:
+        logger.warning("The bot has no server to work on yet — skipping cycle")
+    return guild_id
 
 
 async def prepare_loop(bot: Any, db: Any) -> None:

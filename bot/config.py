@@ -27,6 +27,7 @@ class Config:
     db_pool_max: int
     admin_page_password: str = field(default="", repr=False)
     admin_page_port: str = "8080"
+    guild_id: int | None = None  # GUILD_ID: the one server the bot works on (bot/guild.py)
 
     @property
     def notion_enabled(self) -> bool:
@@ -70,6 +71,15 @@ class Config:
         if not admin_ids:
             sys.exit("ADMIN_USER_IDS must contain at least one valid integer Discord user ID")
 
+        raw_guild_id = os.getenv("GUILD_ID", "").strip()
+        if raw_guild_id and not (
+            raw_guild_id.isascii() and raw_guild_id.isdigit() and 17 <= len(raw_guild_id) <= 20
+        ):
+            sys.exit(
+                "GUILD_ID must be the ID of your Discord server (17 to 20 digits; in Discord: "
+                "right-click the server icon, Copy Server ID), or empty"
+            )
+
         return cls(
             discord_bot_token=discord_bot_token,
             postgres_url=postgres_url,
@@ -81,4 +91,5 @@ class Config:
             db_pool_max=int(os.getenv("DB_POOL_MAX", "20")),
             admin_page_password=os.getenv("ADMIN_PAGE_PASSWORD", "").strip(),
             admin_page_port=os.getenv("ADMIN_PAGE_PORT", "").strip() or "8080",
+            guild_id=int(raw_guild_id) if raw_guild_id else None,
         )
