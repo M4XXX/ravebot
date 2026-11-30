@@ -1274,10 +1274,12 @@ async def test_real_channel_problem_with_a_poster_is_still_reported(env: Env) ->
 
 
 @pytest.mark.asyncio
-async def test_failed_poster_settings_skip_new_claims_for_the_tick(env: Env, monkeypatch) -> None:
+async def test_failed_poster_settings_post_on_time_without_a_picture(
+    env: Env, monkeypatch
+) -> None:
     posters = env.use_posters()
     posters.add(votes={1: "accept"})
-    env.store.add_rule(3)
+    r1 = env.store.add_rule(3)
     env.events(_event())
 
     async def broken(db, guild_id, intent):
@@ -1288,11 +1290,15 @@ async def test_failed_poster_settings_skip_new_claims_for_the_tick(env: Env, mon
     loader = module.poster_settings.load
     monkeypatch.setattr(good, broken)
     await env.service.tick(DUE)
-    assert env.store.posts == {}
-    monkeypatch.setattr(good, loader)
-    await env.service.tick(LATER)
     post = _post(env)
-    assert post.with_poster is True and post.poster_id is not None
+    assert (post.state, post.with_poster, post.poster_id) == ("posted", False, None)
+    assert _pictures(env) == [None]
+    monkeypatch.setattr(good, loader)
+    r2 = env.store.add_rule(2)
+    await env.service.tick(datetime.datetime(2026, 12, 3, 18, 5, tzinfo=ZONE))
+    assert _post(env, r1.id).poster_id is None  # claimed without the poster
+    later = _post(env, r2.id)
+    assert later.with_poster is True and later.poster_id is not None
 
 
 def _server_error() -> disnake.HTTPException:

@@ -159,7 +159,6 @@ class AnnouncementService:
         self._poster_settings: PosterSettings | None = None
         self._states: dict[tuple[str, int | None], PosterState | None] = {}
         self._poster_logged: set[tuple[Any, ...]] = set()
-        self._poster_settings_failed = False
         # (post, version) -> when Discord refused to attach that version to that post
         self._attach_failed: dict[tuple[int, int], datetime.datetime] = {}
         self._lock = asyncio.Lock()
@@ -269,8 +268,7 @@ class AnnouncementService:
         templates = self._templates(settings)
         if event.status not in FINISHED_STATUSES:
             for plan in self._new_plans(event, settings, rules, now):
-                if self._poster_settings_failed:
-                    break  # with_poster is stored at claim: claim once it is known
+                # Unreadable poster settings: claimed without the poster, on time
                 if settings.channel_id is not None and (plan.kind, plan.rule_id) not in existing:
                     await self._claim_and_post(
                         event, plan, settings.channel_id, now, settings.publish
@@ -647,9 +645,7 @@ class AnnouncementService:
             settings = await poster_settings.load(self.db, guild_id, False)
         except Exception:
             self._poster_problem(("settings",), "loading the poster settings")
-            self._poster_settings_failed = True
             return None
-        self._poster_settings_failed = False
         self._poster_logged.discard(("settings",))
         return settings
 
