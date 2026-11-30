@@ -119,6 +119,14 @@ def _template_hash(template: str) -> str:
     return digest(template)[:16]
 
 
+def _file_refused(exc: Exception) -> bool:
+    """Discord refused the file itself (no Attach Files, too large, bad upload): the
+    text can go out alone. A server error may have gone through: no text fallback."""
+    if isinstance(exc, disnake.NotFound):
+        return False
+    return isinstance(exc, disnake.Forbidden) or getattr(exc, "status", None) in (400, 413)
+
+
 def post_digest(text: str, poster_id: int | None) -> str:
     """Digest of a post's message: the text, plus the poster version while one is shown
     (so posts without a poster keep the digest they had before posters existed)."""
@@ -177,6 +185,10 @@ class AnnouncementService:
             if post.state == CLAIMED:  # ticks are serialised: a leftover claim is stale
                 await ann_db.release_claim(self.db, post.id)
         settings = await load_settings(self.db, guild_id)
+        live_ids = {p.id for p in posts if p.state == POSTED}
+        self._attach_failed = {
+            key: when for key, when in self._attach_failed.items() if key[0] in live_ids
+        }
         self._states = {}
         self._poster_settings = await self._load_poster_settings(guild_id)
         # Existing posts are kept current (edited, canceled) in their stored channel
@@ -342,6 +354,8 @@ class AnnouncementService:
             message = await self._send_to(channel_id, text, file, drop_poster)
             if dropped:
                 poster_id = None
+            elif poster_id is not None:
+                self._forget_refusals(post.id)
             if message is None:  # the release drops the stored version, too
                 await ann_db.release_claim(self.db, post.id)
                 return
@@ -374,9 +388,10 @@ class AnnouncementService:
     ) -> Any:
         """The sent message, or None (reported once where it helps).
 
-        A send with a file that Discord refuses (no Attach Files, too large) is a
-        poster problem: logged once, `without_file` is awaited and the text is sent
-        alone. Only a failure of that text send counts as a channel problem.
+        A send with a file that Discord refuses (Forbidden, 400, 413; not a server
+        error, which may have gone through) is a poster problem: logged once,
+        `without_file` is awaited and the text is sent alone. Only a failure of that
+        text send counts as a channel problem.
         """
         state, channel = await self._resolve_channel(channel_id)
         if state == _CHANNEL_GONE:
@@ -388,7 +403,9 @@ class AnnouncementService:
             if file is not None:
                 try:
                     return await self._send(channel, text, file)
-                except disnake.HTTPException:
+                except disnake.HTTPException as exc:
+                    if not _file_refused(exc):
+                        raise
                     self._poster_problem(
                         ("attach", channel_id), f"attaching the poster in channel {channel_id}"
                     )
@@ -451,35 +468,38 @@ class AnnouncementService:
         text = await self._render(event, plan, now)
         if text is None:
             return False
-        wanted = await self._picture_for_post(event, post)
+        wanted, fallback = await self._picture_for_post(event, post)
         if wanted is not None and wanted != post.poster_id and self._attach_refused(
             post.id, wanted, now
         ):
-            wanted = post.poster_id  # refused lately: keep the picture it has
+            wanted = fallback  # refused lately
         if post_digest(text, wanted) == post.digest:
             return True
         attach: dict[str, Any] = {}
-        if wanted != post.poster_id:
-            if wanted is None:
-                attach = {"attachments": []}
+        if wanted is not None and wanted != post.poster_id:
+            file = await self._checked_file(event, wanted)
+            if file is None:
+                wanted = fallback
             else:
-                file = await self._checked_file(event, wanted)
-                if file is None:  # keep the picture it has; the text still goes out
-                    wanted = post.poster_id
-                    if post_digest(text, wanted) == post.digest:
-                        return True
-                else:
-                    attach = {"attachments": [], "file": file}
+                attach = {"attachments": [], "file": file}
+        if wanted != post.poster_id and not attach:  # wanted is None: remove the picture
+            attach = {"attachments": []}
+        if post_digest(text, wanted) == post.digest:
+            return True
         new = wanted
 
-        async def keep_picture() -> None:
+        async def use_fallback() -> dict[str, Any]:
+            """The file was refused: remember it and keep or remove the current picture."""
             nonlocal wanted
             if new is not None:
                 self._attach_failed[(post.id, new)] = now
-            wanted = post.poster_id
+            wanted = fallback
+            return {} if fallback == post.poster_id else {"attachments": []}
 
-        if not await self._edit(post, text, keep_picture, **attach):
+        if not await self._edit(post, text, use_fallback, **attach):
             return False
+        if "file" in attach and wanted == new:
+            self._forget_refusals(post.id)
         # Stored right after Discord confirmed: until then the old version is still
         # shown and stays recorded (blockable); the new one is the newest version,
         # whose review stays open anyway.
@@ -501,15 +521,16 @@ class AnnouncementService:
         self,
         post: AnnouncementPost,
         text: str,
-        without_file: Callable[[], Awaitable[None]] | None = None,
+        without_file: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         **attach: Any,
     ) -> bool:
         """Edit the post's message in its own channel. True when edited.
 
         `attach` is passed on: attachments=[] removes the picture, with file= it is
         replaced; without either the attachment stays as it is. An edit with a file
-        that Discord refuses (other than NotFound) is a poster problem: logged once,
-        `without_file` is awaited and the text is edited alone, keeping the picture.
+        that Discord refuses (Forbidden, 400, 413) is a poster problem: logged once,
+        and the text is edited again with the attach arguments `without_file` returns
+        (keeping or removing the current picture). A server error is no refusal.
         A message or channel that no longer exists marks the post `gone`; other
         failures keep it `posted` for the next tick.
         """
@@ -527,16 +548,14 @@ class AnnouncementService:
                 try:
                     await message.edit(content=text, allowed_mentions=ALLOWED_MENTIONS, **attach)
                     return True
-                except disnake.NotFound:
-                    raise
-                except disnake.HTTPException:
+                except disnake.HTTPException as exc:
+                    if not _file_refused(exc):
+                        raise
                     self._poster_problem(
                         ("attach", post.channel_id),
                         f"attaching the poster in channel {post.channel_id}",
                     )
-                    if without_file is not None:
-                        await without_file()
-                attach = {}
+                attach = {} if without_file is None else await without_file()
             await message.edit(content=text, allowed_mentions=ALLOWED_MENTIONS, **attach)
         except disnake.NotFound:
             await ann_db.set_state(self.db, post.id, GONE)  # deleted by hand
@@ -585,18 +604,23 @@ class AnnouncementService:
             self._states[key] = await self.posters.state_for(event, poster_id)
         return self._states[key]
 
-    async def _picture_for_post(self, event: EventInfo, post: AnnouncementPost) -> int | None:
-        """The version the posted message should show now."""
+    async def _picture_for_post(
+        self, event: EventInfo, post: AnnouncementPost
+    ) -> tuple[int | None, int | None]:
+        """(wanted, fallback): the version the posted message should show now, and the
+        one it shows if a new wanted version cannot be attached: the current picture
+        while it is still approved, else none (a blocked picture never stays)."""
         if not post.with_poster or not self._posters_on():
-            return post.poster_id  # unchanged while the feature is off
+            return post.poster_id, post.poster_id  # unchanged while the feature is off
         try:
             latest = await self._state(event)
             shown = None if post.poster_id is None else await self._state(event, post.poster_id)
         except Exception:
             self._poster_problem(("state", event.page_id), f"poster state of {event.page_id}")
-            return post.poster_id
+            return post.poster_id, post.poster_id
         self._poster_logged.discard(("state", event.page_id))
-        return picture_for_edit(latest, shown)
+        fallback = post.poster_id if shown is not None and shown.approved else None
+        return picture_for_edit(latest, shown), fallback
 
     async def _checked_file(self, event: EventInfo, poster_id: int) -> disnake.File | None:
         """The image of a version that may be attached now: asked again right before the
@@ -622,6 +646,11 @@ class AnnouncementService:
             return True
         del self._attach_failed[(post_id, poster_id)]
         return False
+
+    def _forget_refusals(self, post_id: int) -> None:
+        """A picture was attached to the post: earlier refusals no longer apply."""
+        for key in [k for k in self._attach_failed if k[0] == post_id]:
+            del self._attach_failed[key]
 
     async def _attach_new(
         self, event: EventInfo, post: AnnouncementPost, now: datetime.datetime

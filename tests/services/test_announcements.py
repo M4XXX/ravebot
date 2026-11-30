@@ -209,6 +209,7 @@ class FakePosters:
         self.calls = 0
         self.error: Exception | None = None
         self.file_error: Exception | None = None
+        self.no_file = False  # file_for finds no image (purged)
         self._next = itertools.count(1)
 
     def add(self, event_id: str = "ev-1", votes: dict | None = None, fresh: bool = True,
@@ -246,6 +247,8 @@ class FakePosters:
     async def file_for(self, poster_id: int):
         if self.file_error is not None:
             raise self.file_error
+        if self.no_file:
+            return None
         return disnake.File(io.BytesIO(b"jpeg"), filename=f"poster-{poster_id}.jpg")
 
 
@@ -1292,3 +1295,107 @@ async def test_failed_poster_settings_skip_new_claims_for_the_tick(env: Env, mon
     await env.service.tick(LATER)
     post = _post(env)
     assert post.with_poster is True and post.poster_id is not None
+
+
+def _server_error() -> disnake.HTTPException:
+    return disnake.HTTPException(MagicMock(status=500, reason="oops"), "Internal")
+
+
+async def _shown_then_newer(env: Env) -> tuple[FakePosters, int, int]:
+    """A post showing version A, then a newer approved version B."""
+    posters = env.use_posters()
+    old = posters.add(votes={1: "accept"})
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    new = posters.add(votes={1: "accept"})
+    return posters, old, new
+
+
+def _assert_removed(env: Env) -> None:
+    assert _pictures(env) == [None]
+    post = _post(env)
+    assert post.poster_id is None
+    assert post.digest == digest(env.channel.sent[0].content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_forbidden, _too_large])
+async def test_refused_newer_version_removes_a_blocked_shown_picture(env: Env, error) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    posters.vote(old, 2, "block")
+    env.channel.file_error = error()
+    await env.service.tick(LATER)
+    (_, kwargs), = env.channel.edit_calls
+    assert kwargs["attachments"] == [] and "file" not in kwargs
+    _assert_removed(env)
+
+
+@pytest.mark.asyncio
+async def test_remembered_refusal_removes_a_picture_blocked_later(env: Env) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    env.channel.file_error = _too_large()
+    await env.service.tick(LATER)  # refused: the approved old picture stays
+    assert _pictures(env) == [f"poster-{old}.jpg"]
+    posters.vote(old, 2, "block")
+    await env.service.tick(LATER2)  # the refusal is remembered, the old one is blocked
+    assert env.channel.failed_file_calls == 1
+    assert env.channel.edit_calls[-1][1]["attachments"] == []
+    _assert_removed(env)
+
+
+@pytest.mark.asyncio
+async def test_missing_image_of_newer_version_removes_a_blocked_shown_picture(env: Env) -> None:
+    posters, old, _new = await _shown_then_newer(env)
+    posters.vote(old, 2, "block")
+    posters.no_file = True
+    await env.service.tick(LATER)
+    _assert_removed(env)
+
+
+@pytest.mark.asyncio
+async def test_server_error_on_a_send_with_file_is_no_text_fallback(env: Env) -> None:
+    posters = env.use_posters()
+    posters.add(votes={1: "accept"})
+    env.channel.file_error = _server_error()
+    env.store.add_rule(3)
+    env.events(_event())
+    await env.service.tick(DUE)
+    assert env.channel.sent == []  # may have gone out: no second copy
+    assert env.store.posts == {}
+    env.channel.file_error = None
+    await env.service.tick(LATER)  # retried with the picture
+    assert _pictures(env) == ["poster-1.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_server_error_on_an_edit_with_file_is_no_text_fallback(env: Env) -> None:
+    _posters, old, new = await _shown_then_newer(env)
+    env.channel.file_error = _server_error()
+    await env.service.tick(LATER)
+    assert env.channel.edit_calls == []
+    assert _post(env).poster_id == old
+    env.channel.file_error = None
+    await env.service.tick(LATER2)  # no refusal remembered: tried again at once
+    assert _post(env).poster_id == new
+
+
+@pytest.mark.asyncio
+async def test_refusal_memory_is_cleared_after_success_and_when_the_post_ends(env: Env) -> None:
+    _posters, old, new = await _shown_then_newer(env)
+    env.channel.file_error = _too_large()
+    await env.service.tick(LATER)
+    assert env.service._attach_failed
+    env.channel.file_error = None
+    await env.service.tick(DUE + datetime.timedelta(hours=2))
+    assert _post(env).poster_id == new
+    assert env.service._attach_failed == {}
+    newest = _posters.add(votes={1: "accept"})
+    env.channel.file_error = _too_large()
+    await env.service.tick(DUE + datetime.timedelta(hours=3))
+    assert (_post(env).id, newest) in env.service._attach_failed
+    env.events(_event(status="Canceled"))
+    await env.service.tick(DUE + datetime.timedelta(hours=4))
+    await env.service.tick(DUE + datetime.timedelta(hours=5))
+    assert env.service._attach_failed == {}
+    assert old != new
