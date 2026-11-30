@@ -395,8 +395,10 @@ Run `/setup` in the channel where you want to set up (admins only). The bot post
    - **Time zone** (default `Europe/Berlin`).
 6. **Automatic invites.** Turn invites on or off, how many days before an event the bot starts asking, and the hours it waits between two invites to the same DJ.
 7. **DJ Management channel (optional).** Pick a channel for the lineup of each fully booked event. Use a staff-only channel. Skip it or press **Clear** to keep the feature off. If fully booked events already exist, the wizard asks whether to post all of them or only new ones, see [7.9](#79-dj-management-lineup-message).
-8. **Booking rules.** Two switches and two numbers: the slot limit per DJ and event, and the cancellation cutoff. Press a toggle button to switch a rule on or off and **Change** to set the numbers. See [7.10](#710-booking-rules).
-9. **Summary.** Lists everything (including the DJ Management channel and the booking rules). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
+8. **Announcement channel (optional).** Pick the channel for event announcements. Skip it or press **Clear** to keep announcements off. See [7.11](#711-event-announcements).
+9. **Event posters (optional).** Pick the poster image channel (text or announcement channel) and switch posters on with the **Posters** button. The step lists what is still missing (DJ Management channel, image channel, Message Content Intent, channel permissions); **Next** always works, and posters start once everything is met. When you set the channel or switch posters on, the bot starts reading the image channel at once. See [7.12](#712-event-posters).
+10. **Booking rules.** Two switches and two numbers: the slot limit per DJ and event, and the cancellation cutoff. Press a toggle button to switch a rule on or off and **Change** to set the numbers. See [7.10](#710-booking-rules).
+11. **Summary.** Lists everything (including the DJ Management channel, the announcement and poster settings and the booking rules). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
 
 Nothing is stored until Activate. Defaults: 6 slots, 20:00, 60 minutes, scheduling on, every 7 days, first event as soon as the interval allows, 6 events ahead, invites on, 14 days before, 12 hours wait, booking rules on (2 slots per DJ and event, cancellation closes 60 minutes before the start).
 
@@ -430,6 +432,8 @@ All commands are for admins: the user IDs in `ADMIN_USER_IDS` plus the admins ad
 | `/dj remove dj:<name>` | Deletes a DJ after you confirm. Their bookings in upcoming events are cancelled. Past bookings stay. |
 | `/list all djs` | Lists all registered DJs and whether they get automatic invites. Guests are marked. |
 | `/automatic dj booking dj:<member> enabled:<on/off>` | Adds a DJ to or removes a DJ from the automatic booking pool and syncs the invites role. |
+| `/poster show`, `/poster enable`, `/poster disable`, `/poster channel [channel]` | Event posters: show the settings and what is missing, switch posters on or off, set or clear the poster image channel. See [7.12](#712-event-posters). |
+| `/announcements poster kind:<general/start> state:<on/off>` | Attach the approved poster to general or start announcements or not. See [7.12](#712-event-posters). |
 | `/admins add user:<user>`, `/admins remove user:<user>`, `/admins list` | Adds an admin, removes an added admin, or lists all admins. Owners only (see below). |
 
 **Managing admins with `/admins`.** Only the owners (the Discord IDs in `ADMIN_USER_IDS`) can use `/admins add`, `/admins remove` and `/admins list`. The answers are visible only to you. Owners cannot be removed with the command, and bot accounts cannot be added. An admin who is not an owner is told that only owners can manage the admin list; everyone else gets the normal permission message. Like the other admin commands, they work on the server only and need the bot to be set up (not idle). Any Discord user can be chosen; the person does not have to be on the server. While the bot is active, adding and removing are written to the admin log channel with the name of the owner who did it, the same as on the admin page.
@@ -601,6 +605,49 @@ An unknown placeholder stays visible as typed, so a typo is noticed. A line whos
 
 Templates are edited on the admin page only.
 
+### 7.12 Event posters
+
+The bot can make a poster for every fully booked event: your background image with the title, date, genre and the lineup on top. The poster is reviewed by the admins in the DJ management channel and, once approved, attached to the announcements. It is off by default.
+
+**What you need.**
+
+1. **Message Content Intent.** The bot reads the images in the poster image channel, so the intent must be on: Discord Developer Portal, your application, **Bot**, **Privileged Gateway Intents**, switch on **Message Content Intent**, save, then restart the bot. The bot asks Discord at start-up and only requests the intent when it is on. Without it posters stay off and `/poster show` says so.
+2. **DJ Management channel.** Reviews are posted there (see [7.9](#79-dj-management-lineup-message)). The bot needs View Channel, Send Messages, Embed Links and Attach Files in it.
+3. **Poster image channel.** A channel where you post background pictures. The bot needs View Channel and Read Message History in it.
+4. **Announcement channel** (only if you use it for posters): Send Messages and Attach Files.
+
+Set it up in the **Event posters** step of `/setup`, or with `/poster channel` and `/poster enable`. `/poster show` lists the settings and every missing requirement.
+
+**Background images.** Post PNG or JPEG pictures in the poster image channel. The bot reads the whole history once after a start and when the channel changes, and then every new message. For each poster it takes the newest image that was never used first; when all were used, the one used longest ago. Pictures posted by the bot itself are ignored, so the poster reviews never become backgrounds. Limits per image: 20 MB, 36 megapixels, at most 12000 pixels on a side; larger or unreadable files are skipped and written to the admin log with what to do. The image is cropped to the poster format (1080 x 1920). Deleting the message removes the image from the list.
+
+**One poster per fully booked event.** Nothing is made while a slot is open. When the last slot is booked, the bot renders the poster with the next background and posts a review in the DJ management channel. There is no poster for canceled events or events in the past.
+
+**Review.** The review message shows the poster and three buttons:
+
+- **Accept** and **Block**: each admin has one vote and can change it. A poster is **approved** when at least one admin accepted it and no admin blocked it. Only people who are admins now count; votes of removed admins are ignored.
+- **New background**: makes a new version with another image from the channel. The old version is closed ("outdated") and the new one starts without votes.
+
+Only admins can press the buttons; others get a private refusal.
+
+**Re-review.** The poster follows the event. If the lineup, the event data (title, date, genre, location, notes) or the poster template changes, the bot makes a new version and posts a new review; votes do not carry over. An announcement that already shows an older approved poster keeps it until the new version is approved, and such an old version still has its buttons so it can be blocked.
+
+**Announcements.** Announcements get only approved posters. A new announcement gets the poster only if the newest version is approved and up to date. When a posted announcement is edited, its picture is replaced by the newer approved version, or removed when a version is blocked. If there is no approved poster, if Discord refuses the file (for example, Attach Files is missing), or if posters are switched off, the announcement goes out as text only. Switching posters off keeps pictures that are already posted and attaches none to new posts. Two switches decide per kind, both on by default and only used while posters are enabled: `/announcements poster kind:general state:on|off` and `/announcements poster kind:start state:on|off`.
+
+**Fonts.** The poster text uses fonts shipped with the bot, all under the SIL Open Font License (licence texts are next to the files in `bot/poster/fonts`): Michroma (default), Orbitron, Audiowide and Russo One, plus Noto Sans, Noto Sans Symbols 2 and Noto Sans JP as fallbacks for characters a font lacks (emoji usually stay missing). Ethnocentric is not included because its free licence does not allow it in this bot.
+
+**Cleanup.** The images of an event are removed 7 days after the event ended. The review messages stay in the channel.
+
+**Template.** The layout is fixed for now: the default layout is used. A template editor (positions, fonts, colors, club logo and QR code) is planned as a second part and is not built yet.
+
+**Commands** (admins only, answers are private):
+
+| Command | What it does |
+|---|---|
+| `/poster show` | Shows whether posters are on, the image channel and what is missing. |
+| `/poster enable`, `/poster disable` | Switches posters on or off. Off keeps pictures that are already posted. |
+| `/poster channel [channel]` | Sets the poster image channel and starts reading it; no value clears it. |
+| `/announcements poster kind state` | Switches the poster for general or start announcements. |
+
 ---
 
 ## 8. Troubleshooting
@@ -650,6 +697,10 @@ The one-time import from Notion failed, or the bot could not find its Notion dat
 ### The bot does not answer
 
 The bot is probably idle. Run `/config show`: it shows the `Bot status` row (followed by a blank line and `To change a setting, run /setup again.`). If it says `idle`, run `/setup` and press Activate on the last step. While idle, DJs get "I can't answer right now. Please try again later." and admins get "The bot is not active yet. Run /setup to finish the setup." for every command except `/setup` and `/config show`. If the bot does not respond to any command, check that it is online, the container log shows `Bot ready`, and your user ID is in `ADMIN_USER_IDS`.
+
+### Posters are not made
+
+Run `/poster show`: it lists what is missing. The usual causes are the Message Content Intent (switch it on in the Discord Developer Portal and restart the bot, see [7.12](#712-event-posters)), no poster image channel, no DJ Management channel, missing channel permissions, or no usable image in the image channel (the admin log names skipped images). Posters are made only for fully booked events.
 
 ### Admin log channel shows no messages
 

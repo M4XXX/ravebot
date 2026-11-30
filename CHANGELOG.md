@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Event posters, part 1: the bot makes a poster for every fully booked event from a background image in a poster image channel, with the title, date, genre and lineup. Admins review it in the DJ management channel with Accept, Block and New background (approved: at least one accept and no block, current admins only); a changed lineup, event or template needs a new review. Announcements get only approved posters (replaced or removed as the poster changes) and fall back to text. New commands `/poster show|enable|disable|channel` and `/announcements poster`, an **Event posters** step in `/setup`, and the poster settings in `/config show`. Needs the Message Content Intent (Discord Developer Portal, then restart). Images of ended events are removed after 7 days. Off by default; the template editor is part 2 and the default layout is used for now. Fonts are shipped under the OFL; Ethnocentric is not included for licence reasons.
+
 - Option to publish new event announcements to following servers when the announcement channel is a Discord announcement channel: `/announcements publish on|off` or the Announcements page. Off by default.
 
 ### Fixed
