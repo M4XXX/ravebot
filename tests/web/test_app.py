@@ -883,3 +883,164 @@ async def test_new_routes_redirect_without_login(path) -> None:
             if resp.status == 303:
                 assert resp.headers["Location"] == "/login"
     assert [c for c in service.calls if c[0] != "server_info"] == []
+
+
+# --- admins, data and sync pages (admin page reorganisation, Task 3) ---
+
+BACK = '<a class="back" href="/">← Back to the overview</a>'
+
+
+@pytest.mark.parametrize("path", ["/admins", "/data", "/sync"])
+async def test_new_pages_need_a_login(path) -> None:
+    async with make_client(SyncFakeService()) as client:
+        resp = await client.get(path, allow_redirects=False)
+        assert resp.status == 303 and resp.headers["Location"] == "/login"
+
+
+async def test_admins_page_add_form_before_list() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    async with make_client(SyncFakeService(), sessions) as client:
+        resp = await client.get("/admins", headers=headers)
+        assert resp.status == 200
+        text = await resp.text()
+        _assert_headers(resp)
+    assert text.count(BACK) == 1
+    assert text.index("Add an admin") < text.index('action="/admins/add"')
+    assert text.index('action="/admins/add"') < text.index("Admins with bot commands")
+    assert "ADMIN_USER_IDS" in text and "Luna" in text and "Boss" in text
+    assert f'name="csrf" value="{csrf}"' in text
+
+
+async def test_admin_actions_show_the_admins_page() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    async with make_client(SyncFakeService(), sessions) as client:
+        resp = await client.post("/admins/add", data={"id": "333", "csrf": csrf}, headers=headers)
+        text = await resp.text()
+        assert "Added Nova." in text and "Admins with bot commands" in text and BACK in text
+        resp = await client.post(
+            "/admins/remove", data={"id": str(ADDED), "csrf": csrf}, headers=headers
+        )
+        text = await resp.text()
+        assert "Removed Luna." in text and "Admins with bot commands" in text
+        resp = await client.get("/admins/remove?id=abc", headers=headers)
+        assert resp.status == 400 and "Admins with bot commands" in await resp.text()
+        confirm = await (await client.get(f"/admins/remove?id={ADDED + 1}", headers=headers)).text()
+        assert "Admins with bot commands" in confirm
+
+
+async def test_remove_confirm_cancel_goes_to_admins() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(SyncFakeService(), sessions) as client:
+        text = await (await client.get(f"/admins/remove?id={ADDED}", headers=headers)).text()
+    assert 'class="btn g" href="/admins"' in text
+
+
+async def test_data_page_cards_and_cancel_links() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    async with make_client(SyncFakeService(enabled=False), sessions) as client:
+        resp = await client.get("/data", headers=headers)
+        assert resp.status == 200
+        text = await resp.text()
+        _assert_headers(resp)
+        assert text.count(BACK) == 1
+        assert 'href="/backup/export"' in text and 'href="/backup/import"' in text
+        assert "What a backup holds" in text and "environment keys" in text
+        assert text.index("What a backup holds") < text.index("Download a backup")
+        assert text.index("Download a backup") < text.index("Restore a backup")
+        restore = await (await client.get("/backup/import", headers=headers)).text()
+        assert 'class="btn g" href="/data"' in restore
+        form = aiohttp.FormData()
+        form.add_field("csrf", csrf)
+        form.add_field("backup", b"data", filename="b.ravebot.json.gz")
+        done = await (await client.post("/backup/import", headers=headers, data=form)).text()
+        assert "The backup was restored." in done and "What a backup holds" in done
+        bad = aiohttp.FormData()
+        bad.add_field("csrf", csrf)
+        bad.add_field("backup", b"", filename="")
+        resp = await client.post("/backup/import", headers=headers, data=bad)
+        assert resp.status == 400 and "What a backup holds" in await resp.text()
+
+
+async def test_sync_page_explanation_first_then_card() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    async with make_client(SyncFakeService(), sessions) as client:
+        resp = await client.get("/sync", headers=headers)
+        assert resp.status == 200
+        text = await resp.text()
+        _assert_headers(resp)
+    assert text.count(BACK) == 1
+    assert "How the sync works" in text and "a conflict" in text.lower()
+    assert text.index("How the sync works") < text.index("Notion sync</h3>")
+    assert 'href="/sync/issues/7?choice=notion"' in text and 'href="/sync/resync"' in text
+
+
+async def test_sync_actions_land_on_the_sync_page() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = SyncFakeService()
+    async with make_client(service, sessions) as client:
+        for path, data in (
+            ("/sync/issues/7", {"csrf": csrf, "choice": "notion"}),
+            ("/sync/resync", {"csrf": csrf}),
+            ("/sync/rebuild", {"csrf": csrf}),
+            ("/sync/retry-import", {"csrf": csrf}),
+        ):
+            text = await (await client.post(path, headers=headers, data=data)).text()
+            assert "How the sync works" in text, path
+        bad = await client.get("/sync/issues/99?choice=notion", headers=headers)
+        assert bad.status == 404 and "How the sync works" in await bad.text()
+        for path in ("/sync/rebuild", "/sync/resync", "/sync/issues/7?choice=notion"):
+            confirm = await (await client.get(path, headers=headers)).text()
+            assert 'class="btn g" href="/sync"' in confirm, path
+        service.problem = "x"
+        service.can_retry = True
+        confirm = await (await client.get("/sync/retry-import", headers=headers)).text()
+        assert 'class="btn g" href="/sync"' in confirm
+    async with make_client(SyncFakeService(enabled=False), sessions) as client:
+        for path in ("/sync/rebuild", "/sync/resync", "/sync/retry-import"):
+            resp = await client.get(path, headers=headers, allow_redirects=False)
+            assert resp.status == 303 and resp.headers["Location"] == "/sync", path
+
+
+async def test_sync_page_renders_without_notion_and_offers_retry() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    service = SyncFakeService(enabled=False)
+    async with make_client(service, sessions) as client:
+        resp = await client.get("/sync", headers=headers, allow_redirects=False)
+        assert resp.status == 200
+        text = await resp.text()
+        assert "How the sync works" in text and "not set up" in text
+        assert "/sync/retry-import" not in text and "/sync/resync" not in text
+        service.problem = "The Notion databases are missing"
+        service.can_retry = True
+        text = await (await client.get("/sync", headers=headers)).text()
+        assert 'href="/sync/retry-import"' in text and "The Notion databases are missing" in text
+        assert 'href="/sync/resync"' not in text
+
+
+async def test_notion_recreate_lands_on_sync() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+
+    class Recreate(SyncFakeService):
+        async def recreate_notion(self):
+            return ActionResult(True, "Created.")
+
+        def notion_problem(self):
+            return "missing"
+
+    async with make_client(Recreate(), sessions) as client:
+        page = await (await client.get("/notion/recreate", headers=headers)).text()
+        assert 'class="btn g" href="/sync"' in page
+        text = await (await client.post("/notion/recreate", headers=headers,
+                                        data={"csrf": csrf})).text()
+        assert "Created." in text and "How the sync works" in text
+    async with make_client(SyncFakeService(), sessions) as client:
+        resp = await client.get("/notion/recreate", headers=headers, allow_redirects=False)
+        assert resp.status == 303 and resp.headers["Location"] == "/sync"

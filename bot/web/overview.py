@@ -16,14 +16,16 @@ from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.timezone import local_today
 from bot.web.pages import (
     _BRAND,
+    _admin_row,
     _csrf_field,
     _e,
     _image,
     _message,
     _page,
+    _sync_card,
     _time,
 )
-from bot.web.service import ActionResult, ServerInfo, SyncStatus
+from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus
 
 logger = logging.getLogger(__name__)
 
@@ -314,3 +316,98 @@ def render_overview(
         f'<section class="card"><h3>Server</h3>{server_html}</section>'
         f'<div class="tiles">{"".join(_tile_html(t) for t in tiles)}</div>'
     )
+
+
+_BACK = '<a class="back" href="/">\u2190 Back to the overview</a>'
+
+
+def _sub_page(csrf: str, message: ActionResult | None, *cards: str) -> str:
+    """A sub page: brand and log out, back link, an optional message, then the cards."""
+    return _page(
+        f'<div class="top"><div class="brand">{_BRAND}</div>'
+        f'<form method="post" action="/logout">{_csrf_field(csrf)}'
+        '<button class="btn g" type="submit">Log out</button></form></div>'
+        f"{_BACK}{_message(message)}{''.join(cards)}"
+    )
+
+
+def render_admins(rows: list[AdminRow], csrf: str, message: ActionResult | None = None) -> str:
+    items = "".join(_admin_row(row, i) for i, row in enumerate(rows))
+    if not rows:
+        items = '<p class="muted">No admins yet.</p>'
+    add = (
+        '<section class="card"><h3>Add an admin</h3>'
+        f'<form method="post" action="/admins/add">{_csrf_field(csrf)}'
+        '<label class="fld"><span>Discord user ID</span>'
+        '<input class="in" type="text" name="id" inputmode="numeric" maxlength="25" '
+        'autocomplete="off" required><small>Only digits, 17 to 20 long</small></label>'
+        '<div class="actions"><button class="btn" type="submit">Add</button></div></form>'
+        '<p class="muted">Admins can use the admin commands and log in here. Owners are set '
+        "with ADMIN_USER_IDS in the environment and cannot be changed on this page. Name and "
+        "picture are shown when the person is on the server.</p></section>"
+    )
+    return _sub_page(
+        csrf,
+        message,
+        add,
+        f'<section class="card"><h3>Admins with bot commands ({len(rows)})</h3>{items}</section>',
+    )
+
+
+def render_data(sync: SyncStatus | None, csrf: str, message: ActionResult | None = None) -> str:
+    holds = (
+        '<section class="card"><h3>What a backup holds</h3>'
+        "<p>Events, slots, DJs with their logos, settings, announcement and poster setup, "
+        "and the admins added here.</p>"
+        '<p class="muted">It does not hold the environment keys (tokens, passwords, '
+        "ADMIN_USER_IDS) or anything that lives in Discord itself: messages, channels, "
+        "roles and members.</p></section>"
+    )
+    download = (
+        '<section class="card"><h3>Download a backup</h3>'
+        "<p>Saves the whole database as one file. Nothing changes on the server.</p>"
+        '<div class="actions"><a class="btn" href="/backup/export">Download a backup</a>'
+        "</div></section>"
+    )
+    busy = sync.maintenance if sync is not None else None
+    busy_html = f'<p class="msg err">{_e(busy)}</p>' if busy else ""
+    restore = (
+        '<section class="card"><h3>Restore a backup</h3>'
+        f"{busy_html}"
+        "<p>A restore replaces the whole database with the file. Changes made since the "
+        "backup are lost.</p>"
+        '<p class="muted">The bot saves a safety backup of the current data first. You '
+        "confirm on the next page before anything is replaced.</p>"
+        '<div class="actions"><a class="btn red" href="/backup/import">Restore a backup</a>'
+        "</div></section>"
+    )
+    return _sub_page(csrf, message, holds, download, restore)
+
+
+_SYNC_EXPLAIN = (
+    '<section class="card"><h3>How the sync works</h3>'
+    "<p>PostgreSQL is the bot's own database. For bookings it always wins. Notion is an "
+    "optional mirror of it.</p>"
+    "<p>Hand edits in Notion are picked up on the next sync. A slow Notion never delays a "
+    "booking.</p>"
+    '<p class="muted"><b>A conflict</b> is something changed in both places: choose which '
+    "side to keep. <b>A warning</b> means Notion holds something the bot cannot use, for "
+    "example a deleted row: fix it in Notion or resync.</p></section>"
+)
+
+
+def render_sync(sync: SyncStatus | None, csrf: str, message: ActionResult | None = None) -> str:
+    card = _sync_card(sync)
+    if not card:
+        # Notion is off (or its status is unreadable): say so, and show the problem the
+        # warning bar pointed here for.
+        problem = (
+            f'<p class="msg err">{_e(sync.problem)}</p>' if sync is not None and sync.problem
+            else ""
+        )
+        card = (
+            '<section class="card"><h3>Notion sync</h3>'
+            f'{problem}<p class="muted">Notion sync is not set up, so there is nothing to '
+            "sync or resolve.</p></section>"
+        )
+    return _sub_page(csrf, message, _SYNC_EXPLAIN, card)

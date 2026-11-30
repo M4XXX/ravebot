@@ -68,6 +68,8 @@ color:#cfc6ff;white-space:nowrap}
 .btn{display:inline-block;padding:6px 14px;border:0;border-radius:6px;background:#7c5cff;
 color:#fff;font:inherit;font-size:12.5px;text-decoration:none;cursor:pointer}
 .btn.red{background:#c2415a}
+.back{display:inline-block;margin:4px 0 8px;color:#cfc6ff;font-size:12.5px;text-decoration:none}
+.back:hover{text-decoration:underline}
 .btn.g{background:#ffffff1f}
 .btn:focus-visible,.in:focus-visible{outline:2px solid #2ad4ff;outline-offset:2px}
 .in{display:inline-block;width:230px;max-width:100%;padding:6px 10px;border:1px solid #ffffff33;
@@ -232,7 +234,7 @@ def render_confirm_recreate(problem: str, csrf: str, import_pending: bool = Fals
         f"{warning}"
         '<div class="actions"><form method="post" action="/notion/recreate">'
         f'{_csrf_field(csrf)}<button class="btn red" type="submit">Create new databases'
-        '</button></form><a class="btn g" href="/">Cancel</a></div></section>'
+        '</button></form><a class="btn g" href="/sync">Cancel</a></div></section>'
     )
 
 
@@ -329,13 +331,16 @@ def _sync_card(sync: SyncStatus | None) -> str:
     )
 
 
-def _confirm(title: str, body: str, action: str, button: str, csrf: str, extra: str = "") -> str:
+def _confirm(
+    title: str, body: str, action: str, button: str, csrf: str, extra: str = "",
+    cancel: str = "/sync",
+) -> str:
     return _page(
         f"{_TOP}"
         f'<section class="card"><h3>{_e(title)}</h3>{body}'
         f'<div class="actions"><form method="post" action="{_e(action)}">'
         f'{_csrf_field(csrf)}{extra}<button class="btn red" type="submit">{_e(button)}'
-        '</button></form><a class="btn g" href="/">Cancel</a></div></section>'
+        f'</button></form><a class="btn g" href="{_e(cancel)}">Cancel</a></div></section>'
     )
 
 
@@ -353,7 +358,7 @@ def render_backup_import(csrf: str) -> str:
         '<input class="in" type="file" name="backup" accept=".gz,application/gzip" '
         'aria-label="Backup file" required>'
         '<div class="actions"><button class="btn red" type="submit">Replace the database'
-        '</button><a class="btn g" href="/">Cancel</a></div></form></section>'
+        '</button><a class="btn g" href="/data">Cancel</a></div></form></section>'
     )
 
 
@@ -440,7 +445,7 @@ def render_confirm_remove(row: AdminRow, csrf: str) -> str:
         '<div class="actions"><form method="post" action="/admins/remove">'
         f'{_csrf_field(csrf)}<input type="hidden" name="id" value="{_e(row.info.user_id)}">'
         '<button class="btn red" type="submit">Remove</button></form>'
-        '<a class="btn g" href="/">Cancel</a></div></section>'
+        '<a class="btn g" href="/admins">Cancel</a></div></section>'
     )
 
 

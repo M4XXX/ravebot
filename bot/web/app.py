@@ -34,7 +34,15 @@ from bot.web.auth import (
     SessionManager,
     check_password,
 )
-from bot.web.overview import OverviewFacts, build_alerts, build_tiles, render_overview
+from bot.web.overview import (
+    OverviewFacts,
+    build_alerts,
+    build_tiles,
+    render_admins,
+    render_data,
+    render_overview,
+    render_sync,
+)
 from bot.web.pages import (
     issue_choice_ok,
     render_announcements,
@@ -389,13 +397,40 @@ def create_app(
     async def get_index(request: web.Request) -> web.Response:
         return await dashboard(request)
 
+    async def admins_page(
+        request: web.Request, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        rows = await service.list_admins()
+        return _html(render_admins(rows, request["session"].csrf, message), status)
+
+    async def get_admins(request: web.Request) -> web.Response:
+        return await admins_page(request)
+
+    async def data_page(
+        request: web.Request, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        sync = await _sync_status(service)
+        return _html(render_data(sync, request["session"].csrf, message), status)
+
+    async def get_data(request: web.Request) -> web.Response:
+        return await data_page(request)
+
+    async def sync_page(
+        request: web.Request, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        sync = await _sync_status(service)
+        return _html(render_sync(sync, request["session"].csrf, message), status)
+
+    async def get_sync(request: web.Request) -> web.Response:
+        return await sync_page(request)
+
     async def get_remove(request: web.Request) -> web.Response:
         raw = request.query.get("id", "")
         row = await service.admin_row(raw)
         if row is None:
-            return await dashboard(request, ActionResult(False, NOT_ADDED_MESSAGE), 400)
+            return await admins_page(request, ActionResult(False, NOT_ADDED_MESSAGE), 400)
         if row.is_owner:
-            return await dashboard(request, ActionResult(False, OWNER_MESSAGE), 400)
+            return await admins_page(request, ActionResult(False, OWNER_MESSAGE), 400)
         return _html(render_confirm_remove(row, request["session"].csrf))
 
     async def post_action(
@@ -403,9 +438,9 @@ def create_app(
     ) -> web.Response:
         raw = _field(await _read_form(request), "id")
         if raw is None:
-            return await dashboard(request, ActionResult(False, FORMAT_MESSAGE), 400)
+            return await admins_page(request, ActionResult(False, FORMAT_MESSAGE), 400)
         result = await action(raw)
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await admins_page(request, result, 200 if result.ok else 400)
 
     async def post_add(request: web.Request) -> web.Response:
         return await post_action(request, service.add_admin)
@@ -840,7 +875,7 @@ def create_app(
     async def get_notion_recreate(request: web.Request) -> web.Response:
         problem = _notion_problem(service)
         if not problem:
-            return _redirect("/")
+            return _redirect("/sync")
         pending = getattr(service, "notion_import_pending", None)
         import_pending = bool(await pending()) if callable(pending) else False
         return _html(
@@ -849,7 +884,7 @@ def create_app(
 
     async def post_notion_recreate(request: web.Request) -> web.Response:
         result = await service.recreate_notion()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     # --- data and backup ---
 
@@ -858,7 +893,7 @@ def create_app(
             data = await service.export_backup()
         except Exception:
             logger.exception("The backup export for the admin page failed")
-            return await dashboard(request, ActionResult(False, EXPORT_FAILED), 500)
+            return await data_page(request, ActionResult(False, EXPORT_FAILED), 500)
         return web.Response(
             body=data,
             content_type="application/gzip",
@@ -873,10 +908,10 @@ def create_app(
     async def post_backup_import(request: web.Request) -> web.Response:
         data = await _upload_bytes(await _read_form(request), "backup")
         if data is None:
-            return await dashboard(request, ActionResult(False, NO_BACKUP_FILE), 400)
+            return await data_page(request, ActionResult(False, NO_BACKUP_FILE), 400)
         result = await service.import_backup(data)
         del data
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await data_page(request, result, 200 if result.ok else 400)
 
     # --- Notion sync (hidden without Notion, decision 10) ---
 
@@ -886,47 +921,47 @@ def create_app(
 
     async def get_sync_rebuild(request: web.Request) -> web.Response:
         if not await _sync_enabled():
-            return _redirect("/")
+            return _redirect("/sync")
         return _html(render_confirm_rebuild(request["session"].csrf))
 
     async def post_sync_rebuild(request: web.Request) -> web.Response:
         result = await service.rebuild_from_notion()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_resync(request: web.Request) -> web.Response:
         if not await _sync_enabled():
-            return _redirect("/")
+            return _redirect("/sync")
         return _html(render_confirm_resync(request["session"].csrf))
 
     async def post_sync_resync(request: web.Request) -> web.Response:
         result = await service.resync_all()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_retry(request: web.Request) -> web.Response:
         sync = await _sync_status(service)
         if sync is None or not sync.problem or not (sync.enabled or sync.can_retry):
-            return _redirect("/")
+            return _redirect("/sync")
         return _html(render_confirm_retry_import(sync.problem, request["session"].csrf))
 
     async def post_sync_retry(request: web.Request) -> web.Response:
         result = await service.retry_import()
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_issue(request: web.Request) -> web.Response:
         if not await _sync_enabled():
-            return _redirect("/")
+            return _redirect("/sync")
         issue = await service.open_issue(request.match_info["id"])
         if issue is None:
-            return await dashboard(request, ActionResult(False, NO_ISSUE_MESSAGE), 404)
+            return await sync_page(request, ActionResult(False, NO_ISSUE_MESSAGE), 404)
         choice = request.query.get("choice", "")
         if not issue_choice_ok(issue, choice):
-            return await dashboard(request, ActionResult(False, WRONG_CHOICE_MESSAGE), 400)
+            return await sync_page(request, ActionResult(False, WRONG_CHOICE_MESSAGE), 400)
         return _html(render_confirm_issue(issue, choice, request["session"].csrf))
 
     async def post_sync_issue(request: web.Request) -> web.Response:
         choice = _field(await _read_form(request), "choice") or ""
         result = await service.resolve_issue(request.match_info["id"], choice)
-        return await dashboard(request, result, 200 if result.ok else 400)
+        return await sync_page(request, result, 200 if result.ok else 400)
 
     app = web.Application(
         middlewares=[security_middleware, session_middleware], client_max_size=MAX_BACKUP
@@ -935,6 +970,9 @@ def create_app(
     app.router.add_post("/login", post_login)
     app.router.add_post("/logout", post_logout)
     app.router.add_get("/", get_index)
+    app.router.add_get("/admins", get_admins)
+    app.router.add_get("/data", get_data)
+    app.router.add_get("/sync", get_sync)
     app.router.add_get("/admins/remove", get_remove)
     app.router.add_post("/admins/remove", post_remove)
     app.router.add_post("/admins/add", post_add)

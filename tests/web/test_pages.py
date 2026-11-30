@@ -115,7 +115,7 @@ def test_confirm_page() -> None:
     assert 'action="/admins/remove"' in page
     assert 'name="id" value="222222222222222222"' in page
     assert 'name="csrf" value="tok"' in page
-    assert 'href="/"' in page and "Cancel" in page
+    assert 'href="/admins"' in page and "Cancel" in page
     unknown = render_confirm_remove(_row(7, None, on_server=False), "tok")
     assert "Remove Unknown user (7)?" in unknown
     assert "<b>Unknown user</b>" in unknown and "not on the server" in unknown
