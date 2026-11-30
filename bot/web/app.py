@@ -265,11 +265,12 @@ async def _sync_status(service: Any) -> Any:
 
 async def _overview_facts(service: Any) -> OverviewFacts:
     """The landing page values, or empty ones (test fakes, failed read)."""
-    getter: Any = getattr(service, "overview", None)
+    getter = getattr(service, "overview", None)
     if not callable(getter):
         return OverviewFacts()
     try:
-        return await getter()
+        facts: OverviewFacts = await getter()  # pyright: ignore[reportGeneralTypeIssues]
+        return facts
     except Exception:
         logger.warning("Could not read the landing page values", exc_info=True)
         return OverviewFacts()

@@ -34,7 +34,7 @@ Before deploying RaveBot you need:
 
 PostgreSQL is the source of truth: the bot reads and writes events, slots, DJs and settings only there. Notion is an optional mirror and backup. When you give the bot a Notion integration, it writes every change to Notion in the background and picks up hand edits from there. A slow or unreachable Notion never delays a booking or any other reply.
 
-**Without Notion:** leave `NOTION_API_KEY` and `NOTION_PARENT_PAGE_ID` empty. The bot then makes no Notion calls, starts normally, and the admin page hides the Notion cards. Backup and restore on the admin page still work. If you add both variables later, the bot creates the Notion databases and fills them from PostgreSQL.
+**Without Notion:** leave `NOTION_API_KEY` and `NOTION_PARENT_PAGE_ID` empty. The bot then makes no Notion calls, starts normally, and the admin page has no Notion sync tile. Backup and restore on the admin page still work. If you add both variables later, the bot creates the Notion databases and fills them from PostgreSQL.
 
 You do not build the databases yourself: you give the bot one empty page, and on its first start the bot creates the databases and views under that page.
 
@@ -156,7 +156,7 @@ All start times are local wall-clock times, not UTC. The default zone is `Europe
 
 ### 2.9 Conflicts and Warnings
 
-The bot never applies a risky hand edit silently. It posts an entry in the log channel and lists the case on the [admin page](#77-the-admin-page) in the **Notion sync** card.
+The bot never applies a risky hand edit silently. It posts an entry in the log channel and lists the case on the **Notion sync** page of the [admin page](#77-the-admin-page).
 
 **Conflict** (`Changed in the bot and in Notion`): you edited something in Notion while the bot had its own change to the same booking, DJ or event that Notion did not have yet. The entry shows both versions. On the admin page choose:
 
@@ -476,7 +476,7 @@ DJs that joined before this change keep their stored profile and stream links. T
 
 ### 7.7 The admin page
 
-A small web page to manage the admin list and the DJ list. It is off until you set `ADMIN_PAGE_PASSWORD`.
+A small web page to manage admins, DJs, the schedule, booking rules, announcements, posters, backups and the Notion sync. It is off until you set `ADMIN_PAGE_PASSWORD`.
 
 **Warning:** the page has no HTTPS. Use it only on your local network and never expose it to the internet (no port forwarding, no public reverse proxy).
 
@@ -484,19 +484,30 @@ A small web page to manage the admin list and the DJ list. It is off until you s
 2. Map the container port to a host port. The container port must equal `ADMIN_PAGE_PORT` (`8080` unless you changed it); the host port is any free port. In Unraid, add a **Port** with that container port. With Docker Compose use `ports: ["8080:8080"]` (host port first, container port second). If you changed `ADMIN_PAGE_PORT`, use that value as the container port, for example `"8095:9000"` for `ADMIN_PAGE_PORT=9000`.
 3. Open `http://SERVER_IP:HOST_PORT/` in a browser and log in with the password. If the port is wrong or already in use, the container log shows an `Admin page not started` error and the bot keeps running without the page.
 
-What the page shows: the server name, the owners from `ADMIN_USER_IDS` (they cannot be removed), the added admins with their Discord name when it can be found, and the cards **Data and backup** and (only with Notion set up) **Notion sync**.
+**The landing page.** It shows, from top to bottom:
+- **Warning bars** (only when something needs you): the Notion databases were not found (**Create new databases**, see 2.7), the one-time Notion import has not run, open conflicts or warnings, or the last sync failed (these three link to **Notion sync**).
+- **The server panel** with the server icon, name and ID, and a checklist of what the bot may do. Each line is green when the bot has the permission in every channel that needs it and red when not; hover over a red line to see the channel that lacks it. The lines are: View channels, Send messages, Embed links, Attach files (only while posters are on), Read history, Manage messages (deletes duplicated messages) and Members access (needed to find DJs; see 7.1). A line whose channels are not set yet is left out.
+- **Tiles**, each a link to its page with a status line: **Admins**, **DJs**, **Schedule**, **Booking rules**, **Announcements**, **Poster**, **Notion sync** (only with Notion set up) and **Data & backup**. On a phone, tiles and the checklist become one column.
 
-What you can do:
-- When the bot cannot find its Notion databases, the page shows a red card with **Create new databases** (see 2.7). This is the only way the bot replaces its Notion databases.
-- Open **Schedule** to see the schedule settings, set the defaults, manage rules and edit genre, location and note of upcoming events (see 7.8).
-- Open **Manage DJs** to add, edit and delete DJs, with an optional logo upload. The same works with the `/dj` commands.
-- Add an admin by Discord user ID (17 to 20 digits). The ID does not have to be a server member. Bot accounts are refused ("Bots cannot be admins."). An added admin can use every admin command, including `/setup`. While the bot is active, adding or removing an admin writes an entry to the admin log channel. The entry names who did it; for changes made on the page it says "the admin page". The owners from `ADMIN_USER_IDS` are the only ones who can manage admins with the `/admins` commands (see 7.3).
-- Remove an added admin (also written to the admin log channel).
-- **Download a backup** and **Restore a backup** (the whole database in one file, see 2.11). While a restore or rebuild runs, the page shows that the bot is busy and bookings are refused.
-- In the **Notion sync** card (only with Notion): see when the last sync ran, how many changes wait for Notion and since when, the last error, and the open conflicts and warnings. Per conflict choose **Keep Postgres** or **Keep Notion**; per warning choose **Resync Postgres to Notion** (see 2.9). **Resync all to Notion** and **Rebuild from Notion** are at the bottom of the card (see 2.11). **Retry the import from Notion** appears there when the import after an update failed.
-- Log out. This clears the cookie in your browser only.
+**Admins** (`/admins`): add an admin by Discord user ID (17 to 20 digits) at the top, then the list. The ID does not have to be a server member. Bot accounts are refused ("Bots cannot be admins."). An added admin can use every admin command, including `/setup`. The owners from `ADMIN_USER_IDS` cannot be removed here, and they are the only ones who can manage admins with the `/admins` commands (see 7.3). While the bot is active, adding or removing an admin writes an entry to the admin log channel; for changes made on the page it says "the admin page".
+
+**Data & backup** (`/data`): what a backup holds, **Download a backup** and **Restore a backup** (the whole database in one file, see 2.11). While a restore or rebuild runs, the page shows that the bot is busy and bookings are refused.
+
+**Notion sync** (`/sync`, always reachable): an explanation of the sync, when the last sync ran, how many changes wait for Notion and since when, the last error, and the open conflicts and warnings. Per conflict choose **Keep Postgres** or **Keep Notion**; per warning choose **Resync Postgres to Notion** (see 2.9). **Resync all to Notion** and **Rebuild from Notion** are at the bottom (see 2.11). **Retry the import from Notion** appears when the import after an update failed, also on a bot without Notion. The result of each action is shown on the page where you pressed it.
+
+**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11) and **Poster** (7.12) have their own pages. **Log out** clears the cookie in your browser only.
+
+**DJs** (`/djs`): the list with Edit and Delete per DJ, a **+ Add a DJ** tile, and a search box that filters the list while you type (without JavaScript, press Enter: the page then filters with `?q=`). The same works with the `/dj` commands.
+
+**Adding a DJ** (`/djs/add`) is a page of its own with labelled fields (DJ name, stream link, backup link, VRChat name, Discord user ID, logo). Next to the Discord user ID:
+- **Check** asks Discord about the ID and answers: member of the server (and, when a DJ Management channel is set, whether they can see it), found on Discord but not on the server, no Discord user with this ID, a guest (field empty) or not a valid ID. It also says what the DJ will be: **Discord DJ** or **Guest**. If Discord cannot be asked right now, the answer says so and the DJ can still be added. Check changes nothing.
+- The **poster lineup preview** shows the new DJ with the typed name and logo between two dimmed sample DJs, drawn with the current poster template, and a **Discord lineup** mock shows the same sample lineup as the lineup post. Both need JavaScript and send nothing anywhere.
 
 A DJ added without a Discord user ID is a **guest**. Admins can book guests and they appear in the lineup, but the bot never sends them anything (no invites, reminders or booking notices) and they are not part of the automatic invites.
+
+**Checks in the fields.** Every field has its label above and a helper line below with the limit ("max. 80 characters"). While you type, the field shows a green check when it is fine, a red `!` when the entry would be refused (empty required field, too long, wrong digits count) and an amber `!` for a warning. A **x** clears the field, long texts show a counter, the password field has a show and hide button, and a file pick (logo, backup file, font) is checked for type and size right away. The server checks everything again when you save; without JavaScript every page still works.
+
+**Stream links never block you.** Only an empty link and one over 500 characters are refused. Anything else only gets an amber warning and the link is saved as typed: "Not a Twitch, YouTube or VRCDN link." or "This does not look like a link (spaces or nothing after the scheme)." A link typed without `https://` gets it added (the field shows "Saved as ..."). This holds on the admin page, in the `/dj` commands (the reply lists the warnings) and for DJs added in Notion. The DJ conversation in Discord is unchanged and still offers `Use it as it is`.
 
 Sessions end when the bot restarts; you log in again. Every wrong password is answered after a short delay (0.5 seconds), and after 5 wrong attempts from one address within 5 minutes, that address is blocked for 5 minutes.
 
@@ -696,7 +707,7 @@ Someone changed the type of a property the bot needs (e.g. `Slots` from Number t
 
 ### A slot I edited in Notion went back to the old DJ
 
-The bot changed that slot too before it saw your edit (a conflict), or your edit was not applied (a warning). Open the admin page, look in the **Notion sync** card and choose **Keep Notion** or **Keep Postgres**; without a decision the bot's version wins after 24 hours (see [section 2.9](#29-conflicts-and-warnings)).
+The bot changed that slot too before it saw your edit (a conflict), or your edit was not applied (a warning). Open the admin page, open **Notion sync** and choose **Keep Notion** or **Keep Postgres**; without a decision the bot's version wins after 24 hours (see [section 2.9](#29-conflicts-and-warnings)).
 
 ### A hand edit in Notion did nothing
 

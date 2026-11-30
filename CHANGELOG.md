@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Admin page reorganisation: the landing page now shows warning bars (Notion databases not found, import not run, open conflicts or warnings, sync errors), a server panel with icon, name, ID and a permission checklist for the configured channels, and clickable tiles with a status line. Admins, Data & backup and Notion sync have pages of their own (`/admins`, `/data`, `/sync`); every action shows its result on its page. `/sync` also works without Notion and offers the retry import.
+- DJs: a search that filters while typing, and a separate **Add a DJ** page with labelled fields, a **Check** button for the Discord user ID (member, not on the server, unknown, guest) and previews of the poster lineup and the Discord lineup with the new DJ between sample DJs.
+- Fields on all admin pages have labels above and helpers below ("max. N characters"), live checks with green, red and amber icons, clear buttons, counters, a password show/hide button and a type and size check when a file is picked. Everything still works without JavaScript.
+
 - Poster editor improvements: frosted glass behind any element (blur strength and tone), snapping guides while dragging and resizing (once per guide and drag), a live preview that refreshes about half a second after each change, one font for all elements with **Apply to all**, an option to show time and genre above the DJ name, and generated sample logos in the test preview. Posters of existing templates keep their content and need no new review.
 - Event posters, part 2: a **Poster** page on the admin page with the template editor. Drag and drop the elements on a 9:16 canvas, add up to 10 own text boxes, set font, colour, size and position, tune the lineup, darken the background and outline the text, preview with 1 to 100 test DJs, an event or a real background, and save (applies to all events, with a confirmation that shows how many upcoming events get a new poster) or reset to the default layout. Upload a club logo, a QR code and fonts (TTF/OTF up to 5 MB, at most 10; you are responsible for the font licence; a removed font in use falls back to Michroma). The page also holds the poster settings and missing requirements.
 - Event posters, part 1: the bot makes a poster for every fully booked event from a background image in a poster image channel, with the title, date, genre and lineup. Admins review it in the DJ management channel with Accept, Block and New background (approved: at least one accept and no block, current admins only); a changed lineup, event or template needs a new review. Announcements get only approved posters (replaced or removed as the poster changes) and fall back to text. New commands `/poster show|enable|disable|channel` and `/announcements poster`, an **Event posters** step in `/setup`, and the poster settings in `/config show`. Needs the Message Content Intent (Discord Developer Portal, then restart). Images of ended events are removed after 7 days. Off by default. Fonts are shipped under the OFL; Ethnocentric is not included for licence reasons.
@@ -20,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Stream links no longer block you: only an empty link and one over 500 characters are refused. Other problems (not a Twitch, YouTube or VRCDN link, spaces) are warnings and the link is saved as typed, on the admin page, in the `/dj` commands (the reply lists the warnings) and for DJs added in Notion. The DJ conversation in Discord is unchanged.
+- All admin pages use one content security policy.
 - A DJ with a profile whose DMs are closed can now book from the lineup post: the booking steps appear in the lineup channel, visible only to that DJ. They get no reminders and contact a staff member to cancel.
 
 ## [1.3.0-rc2] - 2026-11-23
