@@ -171,3 +171,22 @@ Still enforced: the stream link is required (empty is refused) and at most 500 c
 ## Testing
 
 Unit tests for the new template fields (load old templates, validation, digest unchanged when unused), frosted glass rendering (area changes, tone direction), time-above layout, sample logos present in the sample preview. Route tests for the new pages and moved forms (redirects, CSRF, maintenance). Unit tests for the relaxed link check (warnings returned, value saved as typed, empty and over-long still refused). A Playwright check of snapping (snap once, no re-snap after pulling away, snaps again after re-grab), live preview after a change, font for all, the landing page tiles, DJ search while typing, the Check button and both DJ previews, and the field states (✓, red, amber, ×).
+
+## Addendum (2026-12-01, owner review on the test server)
+
+### B9. Edit a DJ uses the Add a DJ page
+
+Owner request: editing a DJ looks the same as adding one, with both previews, and the form is not duplicated.
+
+- One form renderer `render_dj_form(csrf, *, row=None, message=None, values=None, checks=None)` in `bot/web/pages.py` replaces `render_dj_add` and `render_edit_dj`; `row=None` is add mode, a DJ row is edit mode. Routes stay: `GET/POST /djs/add`, `GET/POST /djs/edit` (hidden `id`).
+- Add mode: unchanged (Discord user ID field, Check button, "Add DJ").
+- Edit mode: title "Edit a DJ", fields prefilled from the row, Discord user ID shown read-only (not editable, as today) with its status box loaded on page open through `POST /djs/check` (a guest shows "Guest"); no Check button; logo note "A logo is saved. Choose a file to replace it." when one exists; buttons "Save" and "Cancel"; back link "← Back to the DJ list".
+- One page script for both modes (rename `dj-add.js` to `dj-form.js`). Previews start with the saved name and logo: `POST /djs/preview/poster` accepts an optional `id`; with no picked file and a valid DJ id, the server uses that DJ's stored logo.
+- Tests: edit page has the previews and labelled fields; the edit form still saves through the existing route; preview with `id` uses the stored logo; add page unchanged.
+
+### B10. Announcements sub pages
+
+- `/announcements` keeps the settings card (channel, general and start switches, publish) and shows two tiles: "General announcement" → `/announcements/general` (posting rules list/add/edit/remove and the general template editor) and "Start announcement" → `/announcements/start` (start template editor). Tile status lines: "On · N rules" / "Off" for general, "On" / "Off" for start.
+- Both sub pages start with "← Back to announcements" (link to `/announcements`) and the shared top bar.
+- Existing POST routes keep their addresses; after a rule or template action the result shows on the sub page it belongs to (rules and general template → general; start template → start; settings → `/announcements`). Edit/remove rule confirmation Cancel links go to `/announcements/general`.
+- New GET routes in `tests/test_security_guard.py`.
