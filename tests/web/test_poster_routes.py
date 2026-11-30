@@ -943,3 +943,47 @@ async def test_refused_save_marks_the_page_edited(store) -> None:
         template=_edited_template(), confirm="1",
     )
     assert 'data-edited="1"' in body.decode()
+
+
+def _frost_template(**element_changes) -> dict:
+    template = json.loads(TEMPLATE)
+    template["lineup"]["detail_above"] = True
+    for element in template["elements"]:
+        if element["type"] == "qr":
+            element.update(frost=True, frost_blur=20, frost_tone=-40)
+            element.update(element_changes)
+    return template
+
+
+async def test_page_embeds_the_frost_and_detail_keys(store) -> None:
+    store.template = json.dumps(_frost_template())
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    _assert_no_inline_code(page)
+    embedded = json.loads(_embedded_template(page))
+    qr = next(e for e in embedded["elements"] if e["type"] == "qr")
+    assert (qr["frost"], qr["frost_blur"], qr["frost_tone"]) == (True, 20, -40)
+    assert embedded["lineup"]["detail_above"] is True
+    for element_id in ("pe-font-all", "pe-font-all-apply"):
+        assert f'id="{element_id}"' in page
+
+
+async def test_preview_with_frost_and_detail_above_is_a_jpeg(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf,
+        template=json.dumps(_frost_template()),
+    )
+    assert resp.status == 200 and resp.content_type == "image/jpeg"
+    assert Image.open(io.BytesIO(body)).size == (1080, 1920)
+
+
+async def test_preview_out_of_range_blur_names_the_element(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf,
+        template=json.dumps(_frost_template(frost_blur=41)),
+    )
+    assert resp.status == 400 and resp.content_type == "text/plain"
+    assert b"qr" in body

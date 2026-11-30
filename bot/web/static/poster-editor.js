@@ -13,6 +13,10 @@
   var MIN_SIZE = 8;
   var MAX_SIZE = 300;
   var MAX_DARKEN = 90;
+  var MAX_FROST_BLUR = 40;
+  var MIN_FROST_TONE = -100;
+  var MAX_FROST_TONE = 100;
+  var DETAIL_POSITIONS = [[false, "below the name"], [true, "above the name"]];
   var MAX_TWO_COLUMN_ABOVE = 100;
   var MAX_TEXT_BOXES = 10;
   var MAX_TEXT_LENGTH = 200;
@@ -51,6 +55,8 @@
   var addButton = document.getElementById("pe-add");
   var darken = document.getElementById("pe-darken");
   var outline = document.getElementById("pe-outline");
+  var fontAll = document.getElementById("pe-font-all");
+  var fontAllApply = document.getElementById("pe-font-all-apply");
   var background = document.getElementById("pe-bg");
   var status = document.getElementById("pe-status");
   var heading = document.getElementById("pe-selected");
@@ -309,7 +315,10 @@
       text: "Own text",
       font: fonts.length ? fonts[0].id : "michroma",
       color: "#FFFFFF",
-      size: 43
+      size: 43,
+      frost: false,
+      frost_blur: 16,
+      frost_tone: 30
     };
     template.elements.push(element);
     changed();
@@ -371,15 +380,16 @@
     var known = options.some(function (option) {
       return option[0] === value;
     });
+    var asBool = typeof value === "boolean";
     if (!known) {
       options = options.concat([[value, "Removed font (default is used)"]]);
     }
     options.forEach(function (option) {
-      input.appendChild(node("option", { value: option[0] }, option[1]));
+      input.appendChild(node("option", { value: String(option[0]) }, option[1]));
     });
-    input.value = value;
+    input.value = String(value);
     input.addEventListener("change", function () {
-      apply(input.value);
+      apply(asBool ? input.value === "true" : input.value);
       changed();
     });
     return input;
@@ -399,6 +409,39 @@
     return fonts.map(function (font) {
       return [font.id, font.name];
     });
+  }
+
+  function frostFields(element) {
+    field("Frosted glass behind the box", checkbox(element.frost, function (v) {
+      element.frost = v;
+      drawProps();
+    }));
+    if (!element.frost) {
+      return;
+    }
+    field("Blur strength", numberInput(element.frost_blur, 0, MAX_FROST_BLUR, function (v) {
+      element.frost_blur = v;
+      return v;
+    }));
+    var tone = node("input", {
+      "class": "in",
+      type: "range",
+      min: String(MIN_FROST_TONE),
+      max: String(MAX_FROST_TONE),
+      step: "1",
+      "aria-label": "Tone, from darker to brighter"
+    });
+    tone.value = String(element.frost_tone);
+    tone.addEventListener("input", function () {
+      element.frost_tone = clamp(parseInt(tone.value, 10) || 0, MIN_FROST_TONE, MAX_FROST_TONE);
+      changed();
+    });
+    field("Tone", tone);
+    var scale = node("p", { "class": "muted" });
+    scale.appendChild(node("span", {}, "Darker"));
+    scale.appendChild(node("span", {}, " … "));
+    scale.appendChild(node("span", {}, "Brighter"));
+    props.appendChild(scale);
   }
 
   function colorInput(element) {
@@ -491,6 +534,9 @@
     field("Logo side", selectInput(LOGO_SIDES, style.logo_side, function (v) {
       style.logo_side = v;
     }));
+    field("Time and genre", selectInput(DETAIL_POSITIONS, style.detail_above, function (v) {
+      style.detail_above = v;
+    }));
     field("Two columns above (DJs)", numberInput(style.two_column_above, 1,
       MAX_TWO_COLUMN_ABOVE, function (v) {
         style.two_column_above = v;
@@ -516,6 +562,7 @@
     positionField(element, "y", "Y");
     positionField(element, "w", "Width");
     positionField(element, "h", "Height");
+    frostFields(element);
   }
 
   function refresh() {
@@ -547,6 +594,25 @@
   outline.addEventListener("change", function () {
     template.outline = outline.checked;
     changed();
+  });
+
+  fontOptions().forEach(function (option) {
+    fontAll.appendChild(node("option", { value: option[0] }, option[1]));
+  });
+  fontAllApply.disabled = !fonts.length;
+  fontAllApply.addEventListener("click", function () {
+    if (!fontAll.value) {
+      return;
+    }
+    template.elements.forEach(function (element) {
+      if ("font" in element) {
+        element.font = fontAll.value;
+      }
+    });
+    template.lineup.name_font = fontAll.value;
+    template.lineup.detail_font = fontAll.value;
+    changed();
+    drawProps();
   });
 
   // ---- preview ----
