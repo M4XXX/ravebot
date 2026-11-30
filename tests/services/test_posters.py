@@ -291,6 +291,10 @@ class Env:
         self.now = datetime.datetime(2026, 11, 29, 12, 0, tzinfo=get_timezone())
         monkeypatch.setattr(svc, "_today", lambda: self.today)
         monkeypatch.setattr(svc, "_now", lambda: self.now)
+        # Renders at once unless a test switches the settle time on
+        self.clock = 0.0
+        monkeypatch.setattr(svc, "_clock", lambda: self.clock)
+        monkeypatch.setattr(svc, "POSTER_SETTLE_SECONDS", 0)
 
         self.ctx = make_real_ctx(db=MagicMock())
         self.ctx.is_admin = lambda uid: uid in self.admins
@@ -1239,3 +1243,49 @@ async def test_caches_keyed_by_row_ids_are_dropped_after_a_backup_import(env) ->
     assert len(env.sent) == 2  # the imported row gets its own review
     assert env.repo.versions("ev1")[0].review_message_id == env.sent[1].id
     assert env.service._verified == {env.sent[1].id}
+
+
+async def test_the_first_poster_waits_until_the_lineup_is_settled(env, monkeypatch) -> None:
+    monkeypatch.setattr(svc, "POSTER_SETTLE_SECONDS", 30)
+    env.add_event()  # just became fully booked
+    await env.service.reconcile()
+    env.clock = 29
+    await env.service.reconcile()
+    assert env.repo.posters == {}
+    env.clock = 30
+    await env.service.reconcile()
+    assert len(env.repo.posters) == 1 and len(env.sent) == 1
+
+
+async def test_quick_successive_changes_render_one_new_version(env, monkeypatch) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    monkeypatch.setattr(svc, "POSTER_SETTLE_SECONDS", 30)
+    env.clock = 100
+    env.rename_dj("ev1", "First")
+    await env.service.reconcile()
+    env.clock = 110
+    env.rename_dj("ev1", "Second")  # the settle time starts again
+    await env.service.reconcile()
+    env.clock = 135
+    await env.service.reconcile()
+    assert len(env.repo.versions("ev1")) == 1
+    env.clock = 140
+    await env.service.reconcile()
+    await env.service.reconcile()
+    versions = env.repo.versions("ev1")
+    assert len(versions) == 2 and len(env.renders) == 2
+
+
+async def test_a_change_undone_before_it_settled_renders_nothing(env, monkeypatch) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    monkeypatch.setattr(svc, "POSTER_SETTLE_SECONDS", 30)
+    env.rename_dj("ev1", "Typo")
+    await env.service.reconcile()
+    env.rename_dj("ev1", "DJ 1")  # back as it was
+    env.clock = 100
+    await env.service.reconcile()
+    env.rename_dj("ev1", "Typo")  # a new change waits its own settle time
+    await env.service.reconcile()
+    assert len(env.repo.versions("ev1")) == 1

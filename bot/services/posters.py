@@ -3,7 +3,9 @@
 `reconcile` compares the content digest of every upcoming fully booked event with
 its newest stored poster version. No version: a background is taken and the first
 version rendered. Digest changed: a new version is rendered with the stored copy
-of the same background and starts without votes. Every open version without a
+of the same background and starts without votes. Both wait until the content has
+stayed the same for POSTER_SETTLE_SECONDS (quick successive changes give one
+version); New background renders at once. Every open version without a
 review message (new, deleted by hand, bot restarted before posting) gets one in
 the configured management channel.
 
@@ -22,6 +24,7 @@ import datetime
 import hashlib
 import io
 import logging
+import time
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -51,6 +54,9 @@ from bot.ui import texts
 logger = logging.getLogger(__name__)
 
 POSTER_DEBOUNCE_SECONDS = 10
+# A changed poster content is rendered once it stayed the same this long, so quick
+# successive changes (a lineup being filled, a typo fixed) give one new version.
+POSTER_SETTLE_SECONDS = 30
 PURGE_AFTER_DAYS = 7
 # Reviews of events older than this are not looked at again (votes there are refused).
 CLOSE_WINDOW_DAYS = 30
@@ -79,6 +85,10 @@ def _today() -> datetime.date:
 
 def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
+
+
+def _clock() -> float:
+    return time.monotonic()
 
 
 def _ended(event: EventInfo, today: datetime.date) -> bool:
@@ -138,6 +148,8 @@ class PosterService:
         self._check_failed: set[int] = set()  # messages whose failed check was logged
         # ctx.maintenance_starts when the caches above were last checked against it
         self._maintenance_seen = getattr(ctx, "maintenance_starts", 0)
+        # event -> (digest waiting to be rendered, when it was first seen)
+        self._settling: dict[str, tuple[str, float]] = {}
 
     @property
     def db(self) -> Any:
@@ -254,6 +266,8 @@ class PosterService:
             try:
                 if _eligible(event, today, now):
                     await self._renew(guild, settings, event, inputs, assigned)
+                else:
+                    self._settling.pop(event.page_id, None)
                 await self._close_reviews(event, now, posts)
                 if not _over(event, now):
                     await self._forget_lost(event, lookups)
@@ -273,7 +287,10 @@ class PosterService:
         data, digest = await self._content(event, inputs)
         latest = await db_posters.latest_poster(self.db, event.page_id)
         if latest is not None and latest.digest == digest and not latest.review_closed:
+            self._settling.pop(event.page_id, None)
             return
+        if not self._settled(event.page_id, digest):
+            return  # rendered on a later pass once the content stopped changing
         background = None
         if latest is not None:
             background_id = latest.background_id
@@ -295,7 +312,17 @@ class PosterService:
             background_id, background = taken
         poster = await self._create(event, data, digest, background_id, background, inputs)
         if poster is not None:
+            self._settling.pop(event.page_id, None)
             assigned[event.page_id] = poster.background_id
+
+    def _settled(self, event_id: str, digest: str) -> bool:
+        """True once this content was seen unchanged for POSTER_SETTLE_SECONDS."""
+        now = _clock()
+        seen = self._settling.get(event_id)
+        if seen is None or seen[0] != digest:
+            seen = (digest, now)
+            self._settling[event_id] = seen
+        return now - seen[1] >= POSTER_SETTLE_SECONDS
 
     async def _assigned(self, events: list[EventInfo], today: datetime.date) -> dict[str, int]:
         """Background of the newest version of every upcoming event, by event."""
