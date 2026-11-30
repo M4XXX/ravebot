@@ -57,6 +57,7 @@ from bot.timezone import local_today
 from bot.ui import texts
 from bot.ui.setup_options import parse_hhmm
 from bot.ui.setup_wizard import missing_permissions
+from bot.web.poster_service import PosterPageService
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +231,7 @@ class AdminPageService:
         self._bot = bot
         self._clock = clock
         self._cache: dict[int, tuple[float, UserInfo]] = {}
+        self.poster = PosterPageService(ctx, bot)
 
     def notion_problem(self) -> str | None:
         """Why the Notion databases are unusable, or None when they are fine."""

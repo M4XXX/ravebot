@@ -161,6 +161,20 @@ async def test_every_admin_page_route_needs_a_login() -> None:
 
 
 @pytest.mark.asyncio
+async def test_poster_routes_are_registered_and_need_a_login() -> None:
+    async with _web_client() as (app, client):
+        found = {
+            (route.method, route.resource.get_info().get("path"))
+            for route in app.router.routes()
+        }
+        wanted = {("GET", "/poster"), ("POST", "/poster/settings")}
+        assert wanted <= found
+        for method, path in sorted(wanted):
+            resp = await client.request(method, path, data={"csrf": "x"}, allow_redirects=False)
+            assert resp.status == 303 and resp.headers["Location"] == "/login"
+
+
+@pytest.mark.asyncio
 async def test_a_session_without_csrf_cannot_post() -> None:
     sessions = SessionManager(secret=b"k" * 32)
     app = create_app(FakeService(), PASSWORD, sessions=sessions, fail_delay=0)

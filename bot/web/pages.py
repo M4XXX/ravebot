@@ -372,6 +372,9 @@ def render_dashboard(
         '<section class="card"><h3>Announcements</h3>'
         '<p class="muted">Event announcements: channel, switches, rules and templates.</p>'
         '<a class="btn" href="/announcements">Announcements</a></section>'
+        '<section class="card"><h3>Poster</h3>'
+        '<p class="muted">Event posters: switches, image channel and layout.</p>'
+        '<a class="btn" href="/poster">Poster</a></section>'
         f"{_data_card(sync)}"
         f"{_sync_card(sync)}"
     )

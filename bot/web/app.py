@@ -942,6 +942,9 @@ def create_app(
     ann_template = "/announcements/templates/{kind:" + "|".join(ANN_KINDS) + "}"
     app.router.add_post(f"{ann_template}/check", post_template_check)
     app.router.add_post(f"{ann_template}/save", post_template_save)
+    from bot.web import poster_routes  # after this module: the routes use its helpers
+
+    poster_routes.register(app, service)
     app.router.add_get("/schedule", get_schedule)
     app.router.add_post("/schedule/defaults", post_schedule_defaults)
     app.router.add_post("/schedule/rules/add", post_rule_add)
