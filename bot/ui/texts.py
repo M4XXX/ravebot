@@ -1781,6 +1781,13 @@ LOG_POSTER_UNBLOCKABLE_TODO = (
 LOG_POSTER_TEMPLATE_TITLE = "Poster layout unreadable"
 LOG_POSTER_TEMPLATE_TEXT = "The stored poster layout cannot be read, so the default layout is used."
 LOG_POSTER_TEMPLATE_TODO = "Save the layout again on the admin page."
+LOG_POSTER_INACTIVE_TITLE = "Posters not working"
+LOG_POSTER_INACTIVE_TODO = "Fix the points above. /poster show lists what is still missing."
+
+
+def log_poster_inactive_text(missing: list[str]) -> str:
+    lines = "\n".join(f"- {m}" for m in missing)
+    return f"Posters are switched on but cannot work yet:\n{lines}"
 
 
 def log_poster_no_background_text(event: EventInfo) -> str:

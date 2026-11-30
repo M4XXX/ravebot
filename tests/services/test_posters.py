@@ -1201,3 +1201,29 @@ async def test_a_vote_never_creates_a_version(env) -> None:
     await env.service.vote(msg.id, ADMIN, "accept")
     await env.service.vote(msg.id, ADMIN, "block")
     assert len(env.repo.posters) == 1 and len(env.sent) == 1
+
+
+async def test_missing_requirements_are_logged_once_per_distinct_list(env) -> None:
+    env.add_event()
+    env.missing = ["no channel"]
+    await env.service.reconcile()
+    await env.service.reconcile()
+    log = env.ctx.log_service.log_attention
+    assert log.await_count == 1
+    assert log.await_args.args[0] == texts.LOG_POSTER_INACTIVE_TITLE
+    assert "no channel" in log.await_args.args[1]
+    env.missing = ["no channel", "no intent"]
+    await env.service.reconcile()
+    assert log.await_count == 2
+    env.missing = []
+    await env.service.reconcile()
+    env.missing = ["no channel"]  # missing again after it worked: logged again
+    await env.service.reconcile()
+    assert log.await_count == 3
+
+
+async def test_missing_requirements_are_not_logged_while_posters_are_off(env) -> None:
+    env.settings = dataclasses.replace(env.settings, enabled=False)
+    env.missing = ["no channel"]
+    await env.service.reconcile()
+    env.ctx.log_service.log_attention.assert_not_awaited()

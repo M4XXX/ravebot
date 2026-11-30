@@ -184,11 +184,26 @@ class PosterService:
         if not await activation.is_active(self.db, guild.id):
             return None
         settings = await poster_settings.load(self.db, guild.id, self.ctx.poster_intent)
-        if not settings.enabled or settings.channel_id is None:
+        if not settings.enabled:
+            self._forget_inactive()
             return None
-        if await poster_settings.missing_requirements(self.db, guild, settings):
+        missing = await poster_settings.missing_requirements(self.db, guild, settings)
+        if missing:  # switched on but stopped: told once per distinct list
+            await self._report(
+                ("inactive", *missing),
+                texts.LOG_POSTER_INACTIVE_TITLE,
+                texts.log_poster_inactive_text(missing),
+                texts.LOG_POSTER_INACTIVE_TODO,
+            )
+            return None
+        self._forget_inactive()
+        if settings.channel_id is None:
             return None
         return settings
+
+    def _forget_inactive(self) -> None:
+        """Requirements met or posters off: a later stop is logged again."""
+        self._reported = {k for k in self._reported if k[:1] != ("inactive",)}
 
     # --- reconcile ----------------------------------------------------------
 
