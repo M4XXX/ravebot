@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Admin page reorganisation: the landing page now shows warning bars (Notion databases not found, import not run, open conflicts or warnings, sync errors), a server panel with icon, name, ID and a permission checklist for the configured channels, and clickable tiles with a status line. Admins, Data & backup and Notion sync have pages of their own (`/admins`, `/data`, `/sync`); every action shows its result on its page. `/sync` also works without Notion and offers the retry import.
+- Admin page reorganisation: the landing page now shows warning bars (Notion databases not found, import not run, open conflicts or warnings, sync errors), a server panel with icon, name, ID and a permission checklist for the configured channels, and clickable tiles with a status line. Admins, Data & backup and Notion sync have pages of their own (`/admins`, `/data`, `/sync`); every action shows its result on its page. `/sync` also opens while Notion is off or its databases cannot be reached, and then offers the retry import.
 - DJs: a search that filters while typing, and a separate **Add a DJ** page with labelled fields, a **Check** button for the Discord user ID (member, not on the server, unknown, guest) and previews of the poster lineup and the Discord lineup with the new DJ between sample DJs.
 - Fields on all admin pages have labels above and helpers below ("max. N characters"), live checks with green, red and amber icons, clear buttons, counters, a password show/hide button and a type and size check when a file is picked. Everything still works without JavaScript.
 
