@@ -79,6 +79,8 @@ def register(app: web.Application, service: Any) -> None:
                 dj_id = int(_field(form, "id") or "")
             except ValueError:
                 dj_id = None
+            if dj_id is not None and not -(2**63) <= dj_id < 2**63:
+                dj_id = None  # outside the database range: no stored logo
             if dj_id is not None:
                 logo = await service.djs.get_dj_logo(dj_id)
         try:

@@ -391,7 +391,7 @@ async def test_preview_picked_file_wins_over_the_stored_logo(store) -> None:
     assert resp.status == 200 and service.djs.asked == []
 
 
-@pytest.mark.parametrize("raw", ["abc", ""])
+@pytest.mark.parametrize("raw", ["abc", "", "9" * 30, "-" + "9" * 30])
 async def test_preview_with_a_bad_id_has_no_stored_logo(store, raw) -> None:
     service = CheckFake()
     service.djs = _Djs(_png())

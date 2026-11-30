@@ -168,6 +168,22 @@ async def test_edit_form_and_save() -> None:
     assert kwargs["fields"] == {"name": "Moon", "link": "https://a.b", "alt_link": "", "vrchat": ""}
 
 
+async def test_edit_ignores_a_tampered_discord_id_field() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/edit", headers=headers,
+            data=_form(csrf, id="-1", discord_id="999", name="Moon", link="https://a.b",
+                       alt_link="", vrchat=""),
+        )
+        assert resp.status == 200
+    kind, kwargs = service.djs.calls[0]
+    assert kind == "edit" and kwargs["dj_id"] == -1
+    assert "discord_id" not in kwargs["fields"]
+
+
 async def test_edit_failure_shows_the_form_again() -> None:
     sessions = SessionManager(secret=b"k" * 32)
     headers, csrf = _auth(sessions)
