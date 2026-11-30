@@ -65,6 +65,9 @@ uv run pytest -v
 uv run pytest tests/cogs/
 uv run pytest tests/services/
 
+# Coverage (line and branch) of the bot package; add the real-SQL tests for the full picture
+uv run pytest --cov=bot --cov-branch --cov-report=term-missing:skip-covered
+
 # Real-SQL tests (tests/pg): need a throwaway PostgreSQL database whose name ends in
 # _test, the suite drops and recreates the schema. Without the variable they are skipped.
 podman run -d --name ravebot-pg-test -e POSTGRES_USER=ravebot \
@@ -86,11 +89,11 @@ uv run ruff check .
 # Auto-fix safe linting issues
 uv run ruff check . --fix
 
-# Type checking (pyright, basic mode, Python 3.13)
+# Type checking (pyright, basic mode, Python 3.13); bot/ has no errors, keep it that way
 uv run pyright bot/
 ```
 
-All checks should pass before opening a PR or building a release image.
+All checks should pass before opening a PR or building a release image. CI runs ruff and pyright (job "Lint and type check"), the tests with a coverage summary, the real-SQL tests and the container smoke test.
 
 ---
 
