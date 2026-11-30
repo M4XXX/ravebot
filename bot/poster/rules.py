@@ -51,4 +51,5 @@ def choose_background(
     unused = [b for b in candidates if b.last_used_at is None]
     if unused:
         return max(unused, key=lambda b: b.posted_at)
-    return min(candidates, key=lambda b: b.last_used_at)
+    used = [(b.last_used_at, b) for b in candidates if b.last_used_at is not None]
+    return min(used, key=lambda pair: pair[0])[1]

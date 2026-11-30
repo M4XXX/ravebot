@@ -297,10 +297,13 @@ class PosterService:
             background_id = latest.background_id
             background = await db_posters.get_background_copy(self.db, latest.id)
         if background is None:
+            channel_id = settings.channel_id
+            if channel_id is None:  # _settings returns settings with a channel only
+                return
             others = {b for e, b in assigned.items() if e != event.page_id}
-            taken = await self.backgrounds.take(guild.id, settings.channel_id, set(), others)
+            taken = await self.backgrounds.take(guild.id, channel_id, set(), others)
             if taken is None:
-                if self.backgrounds.scanning(settings.channel_id):
+                if self.backgrounds.scanning(channel_id):
                     return  # the history is still being read
                 await self._report(
                     ("no_background",),
@@ -760,9 +763,12 @@ class PosterService:
 
     async def _new_background(self, message_id: int) -> str:
         guild = self._guild()
-        settings = None if guild is None else await self._settings(guild)
-        if settings is None:
+        if guild is None:
             return texts.POSTER_REVIEW_OFF
+        settings = await self._settings(guild)
+        if settings is None or settings.channel_id is None:
+            return texts.POSTER_REVIEW_OFF
+        channel_id = settings.channel_id
         found = await self._reviewable(message_id)
         if isinstance(found, str):
             return found
@@ -780,10 +786,10 @@ class PosterService:
             b for e, b in (await self._assigned(events, today)).items() if e != event.page_id
         }
         tried = {p.background_id for p in await db_posters.list_posters(self.db, event.page_id)}
-        taken = await self.backgrounds.take(guild.id, settings.channel_id, tried, others)
+        taken = await self.backgrounds.take(guild.id, channel_id, tried, others)
         if taken is None:  # every image was tried: any other than the current one
             taken = await self.backgrounds.take(
-                guild.id, settings.channel_id, {poster.background_id}, others
+                guild.id, channel_id, {poster.background_id}, others
             )
         if taken is None:
             return texts.POSTER_NO_OTHER_BACKGROUND

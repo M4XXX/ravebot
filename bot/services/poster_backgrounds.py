@@ -56,7 +56,7 @@ def prepare_background(data: bytes) -> bytes:
             if image.format != "PNG":  # JPEG or MPO: decode at a reduced scale
                 # EXIF orientations 5 to 8 swap width and height.
                 turned = image.getexif().get(0x0112) in (5, 6, 7, 8)
-                image.draft("RGB", CANVAS[::-1] if turned else CANVAS)
+                image.draft("RGB", (CANVAS[1], CANVAS[0]) if turned else CANVAS)
             image.load()
             upright = ImageOps.exif_transpose(image).convert("RGB")
             fitted = ImageOps.fit(upright, CANVAS, Image.Resampling.LANCZOS)

@@ -13,6 +13,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+import asyncpg
 import disnake
 from disnake.ext import commands, tasks
 
@@ -210,15 +211,21 @@ class PosterCog(commands.Cog):
             return False
         return True
 
+    def _pool(self) -> asyncpg.Pool:
+        """The database; only called after _ready found it set."""
+        db = self.ctx.db
+        assert db is not None
+        return db
+
     async def _status(
         self, inter: disnake.ApplicationCommandInteraction
     ) -> tuple[PosterSettings, list[str]]:
         """The settings and the unmet requirements."""
         assert inter.guild_id is not None
         current = await poster_settings.load(
-            self.ctx.db, inter.guild_id, self.ctx.poster_intent
+            self._pool(), inter.guild_id, self.ctx.poster_intent
         )
-        missing = await poster_settings.missing_requirements(self.ctx.db, inter.guild, current)
+        missing = await poster_settings.missing_requirements(self._pool(), inter.guild, current)
         return current, missing
 
     def _changed(self) -> None:
@@ -252,7 +259,7 @@ class PosterCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
-        await poster_settings.set_enabled(self.ctx.db, inter.guild_id, True)
+        await poster_settings.set_enabled(self._pool(), inter.guild_id, True)
         _current, missing = await self._status(inter)
         self._changed()
         await inter.followup.send(texts.poster_enabled(missing), ephemeral=True)
@@ -263,7 +270,7 @@ class PosterCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
-        await poster_settings.set_enabled(self.ctx.db, inter.guild_id, False)
+        await poster_settings.set_enabled(self._pool(), inter.guild_id, False)
         await inter.followup.send(texts.POSTER_DISABLED, ephemeral=True)
 
     @poster_base.sub_command(
@@ -281,7 +288,7 @@ class PosterCog(commands.Cog):
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
         await poster_settings.set_channel(
-            self.ctx.db, inter.guild_id, None if channel is None else channel.id
+            self._pool(), inter.guild_id, None if channel is None else channel.id
         )
         # Started before the reconcile, which reports no missing background during a scan
         await self._try_scan(force=True)

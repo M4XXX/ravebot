@@ -31,10 +31,11 @@ released if the send fails), and after an edit right when Discord confirmed it
 (the old version stays recorded while it is still shown). Each version is checked
 again right before it is attached, so a closed review is never attached. With the
 feature disabled no picture is added or replaced and new posts get none, but a shown
-picture that is no longer approved is removed; a canceled post loses its picture. Final (`ended`) posts keep their text and never get a picture
-added or replaced, but lose it when the event is canceled or deleted or the picture
-is no longer approved (an `attachments=[]` edit). The digest gains "|poster:<id>" only while a poster is shown.
-Poster states are asked once per event and version per tick. A poster failure is
+picture that is no longer approved is removed; a canceled post loses its picture.
+Final (`ended`) posts keep their text and never get a picture added or replaced,
+but lose it when the event is canceled or deleted or the picture is no longer
+approved (an `attachments=[]` edit). The digest gains "|poster:<id>" only while a
+poster is shown. Poster states are asked once per event and version per tick. A poster failure is
 logged once and the text goes out alone.
 """
 import asyncio
@@ -363,7 +364,8 @@ class AnnouncementService:
 
             async def drop_poster() -> None:
                 nonlocal dropped
-                self._attach_failed[(post.id, poster_id)] = now
+                if poster_id is not None:  # only called for a send with a file
+                    self._attach_failed[(post.id, poster_id)] = now
                 await ann_db.set_poster(self.db, post.id, None)
                 dropped = True
 

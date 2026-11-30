@@ -7,7 +7,10 @@ import json
 import re
 from collections import Counter
 from dataclasses import MISSING, asdict, dataclass, fields
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 CANVAS = (1080, 1920)
 
@@ -105,7 +108,7 @@ def from_json(raw: str) -> Template:
     return template
 
 
-def _build[T](cls: type[T], data: Any, where: str) -> T:
+def _build[T: DataclassInstance](cls: type[T], data: Any, where: str) -> T:
     """Create a dataclass from a JSON object with exact keys and scalar types.
 
     Strings must be storable: valid UTF-8 without NUL.
