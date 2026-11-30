@@ -646,11 +646,15 @@ def _logo_field() -> str:
     )
 
 
-def _sub_top(csrf: str) -> str:
+def _sub_head(
+    csrf: str, href: str = "/", text: str = "Back to the overview"
+) -> str:
+    """The top of every sub page: brand and Log out, then the back link."""
     return (
         f'<div class="top"><div class="brand">{_BRAND}</div>'
         f'<form method="post" action="/logout">{_csrf_field(csrf)}'
         '<button class="btn g" type="submit">Log out</button></form></div>'
+        f'<a class="back" href="{_e(href)}">\u2190 {_e(text)}</a>'
     )
 
 
@@ -690,7 +694,7 @@ def render_djs(
         + '<noscript><button class="btn g" type="submit">Search</button></noscript></form>'
     )
     return _page(
-        f'{_sub_top(csrf)}<a class="back" href="/">\u2190 Back to the overview</a>'
+        f"{_sub_head(csrf)}"
         f"{_message(message)}"
         '<a class="tile" href="/djs/add"><div class="t">+ Add a DJ <i>\u2192</i></div>'
         '<div class="s">Name, stream links, logo, Discord user ID</div></a>'
@@ -722,7 +726,7 @@ def render_dj_add(
         extra=' inputmode="numeric"',
     )
     return _page(
-        f'{_sub_top(csrf)}<a class="back" href="/djs">\u2190 Back to the DJ list</a>'
+        f'{_sub_head(csrf, "/djs", "Back to the DJ list")}'
         f"{_message(message)}{notes}"
         '<section class="card"><h3>Add a DJ</h3>'
         '<p class="muted">DJs with a Discord user ID get booking messages from the bot. '
@@ -936,8 +940,7 @@ def render_schedule(
     )
     events = "".join(_event_row(d) for d in overview.dates) or '<p class="muted">None.</p>'
     return _page(
-        f'<div class="top"><div class="brand">{_BRAND}</div>'
-        '<a class="btn g" href="/">Back</a></div>'
+        f"{_sub_head(csrf)}"
         f"{_message(message)}{banner}{summary}{defaults}{rules}"
         f'<section class="card"><h3>Next events</h3>{events}</section>'
     )
@@ -1001,8 +1004,7 @@ def render_booking_rules(
         + "</section>"
     )
     return _page(
-        f'<div class="top"><div class="brand">{_BRAND}</div>'
-        '<a class="btn g" href="/">Back</a></div>'
+        f"{_sub_head(csrf)}"
         f"{_message(message)}"
         f'<form method="post" action="/booking-rules">{_csrf_field(csrf)}'
         f"{slot_card}{cutoff_card}"
@@ -1343,8 +1345,7 @@ def render_announcements(
         for kind in (GENERAL, START)
     )
     return _page(
-        f'<div class="top"><div class="brand">{_BRAND}</div>'
-        '<a class="btn g" href="/">Back</a></div>'
+        f"{_sub_head(csrf)}"
         f"{_message(message)}"
         f"{_ann_settings_card(data, csrf, settings_values)}"
         f"{_ann_rules_card(data, csrf, rule_values)}"

@@ -910,7 +910,8 @@ async def test_admins_page_add_form_before_list() -> None:
     assert text.count(BACK) == 1
     assert text.index("Add an admin") < text.index('action="/admins/add"')
     assert text.index('action="/admins/add"') < text.index("Admins with bot commands")
-    assert "ADMIN_USER_IDS" in text and "Luna" in text and "Boss" in text
+    assert "cannot be removed here" in text and "Add admin</button>" in text
+    assert "Luna" in text and "Boss" in text
     assert f'name="csrf" value="{csrf}"' in text
 
 
@@ -950,7 +951,8 @@ async def test_data_page_cards_and_cancel_links() -> None:
         _assert_headers(resp)
         assert text.count(BACK) == 1
         assert 'href="/backup/export"' in text and 'href="/backup/import"' in text
-        assert "What a backup holds" in text and "environment keys" in text
+        assert "What a backup holds" in text and "Not in the file" in text
+        assert "Restore a backup\u2026" in text
         assert text.index("What a backup holds") < text.index("Download a backup")
         assert text.index("Download a backup") < text.index("Restore a backup")
         restore = await (await client.get("/backup/import", headers=headers)).text()
@@ -976,8 +978,8 @@ async def test_sync_page_explanation_first_then_card() -> None:
         text = await resp.text()
         _assert_headers(resp)
     assert text.count(BACK) == 1
-    assert "How the sync works" in text and "a conflict" in text.lower()
-    assert text.index("How the sync works") < text.index("Notion sync</h3>")
+    assert "What the sync does" in text and "written to Notion in the background" in text
+    assert text.index("What the sync does") < text.index("Notion sync</h3>")
     assert 'href="/sync/issues/7?choice=notion"' in text and 'href="/sync/resync"' in text
 
 
@@ -993,9 +995,9 @@ async def test_sync_actions_land_on_the_sync_page() -> None:
             ("/sync/retry-import", {"csrf": csrf}),
         ):
             text = await (await client.post(path, headers=headers, data=data)).text()
-            assert "How the sync works" in text, path
+            assert "What the sync does" in text, path
         bad = await client.get("/sync/issues/99?choice=notion", headers=headers)
-        assert bad.status == 404 and "How the sync works" in await bad.text()
+        assert bad.status == 404 and "What the sync does" in await bad.text()
         for path in ("/sync/rebuild", "/sync/resync", "/sync/issues/7?choice=notion"):
             confirm = await (await client.get(path, headers=headers)).text()
             assert 'class="btn g" href="/sync"' in confirm, path
@@ -1017,7 +1019,7 @@ async def test_sync_page_renders_without_notion_and_offers_retry() -> None:
         resp = await client.get("/sync", headers=headers, allow_redirects=False)
         assert resp.status == 200
         text = await resp.text()
-        assert "How the sync works" in text and "not set up" in text
+        assert "What the sync does" in text and "not set up" in text
         assert "/sync/retry-import" not in text and "/sync/resync" not in text
         service.problem = "The Notion databases are missing"
         service.can_retry = True
@@ -1042,7 +1044,7 @@ async def test_notion_recreate_lands_on_sync() -> None:
         assert 'class="btn g" href="/sync"' in page
         text = await (await client.post("/notion/recreate", headers=headers,
                                         data={"csrf": csrf})).text()
-        assert "Created." in text and "How the sync works" in text
+        assert "Created." in text and "What the sync does" in text
     async with make_client(SyncFakeService(), sessions) as client:
         resp = await client.get("/notion/recreate", headers=headers, allow_redirects=False)
         assert resp.status == 303 and resp.headers["Location"] == "/sync"
@@ -1078,3 +1080,30 @@ async def test_login_script_is_public_and_only_the_password_toggle() -> None:
     assert "fetch(" not in text
     assert '<script src="/static/login.js" defer></script>' in page
     assert post.status in (303, 405)
+
+
+async def test_every_sub_page_has_the_top_bar_and_back_link() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(SyncFakeService(), sessions) as client:
+        for path in ("/admins", "/data", "/sync", "/schedule", "/booking-rules",
+                     "/announcements", "/poster", "/djs"):
+            resp = await client.get(path, headers=headers)
+            if resp.status != 200:  # the fake service has no schedule/poster data
+                continue
+            text = await resp.text()
+            assert BACK in text and 'action="/logout"' in text, path
+            assert '<a class="btn g" href="/">Back</a>' not in text, path
+
+
+async def test_sync_page_says_when_the_status_cannot_be_read() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+
+    class Broken(SyncFakeService):
+        async def sync_status(self):
+            raise RuntimeError("boom")
+
+    async with make_client(Broken(), sessions) as client:
+        text = await (await client.get("/sync", headers=headers)).text()
+    assert "could not be read" in text and "not set up" not in text

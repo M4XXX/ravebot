@@ -501,3 +501,20 @@ def test_hidden_rows_stay_hidden_without_javascript() -> None:
     from bot.web.pages import CSS
 
     assert "[hidden]{display:none!important}" in CSS
+
+
+def test_sub_pages_share_one_top_bar() -> None:
+    from bot.web.pages import _sub_head
+
+    head = _sub_head("tok")
+    assert 'action="/logout"' in head and 'name="csrf" value="tok"' in head
+    assert '<a class="back" href="/">\u2190 Back to the overview</a>' in head
+    dj_head = _sub_head("tok", "/djs", "Back to the DJ list")
+    assert 'href="/djs">\u2190 Back to the DJ list' in dj_head
+
+
+def test_digits_rule_refuses_ids_from_2_pow_63() -> None:
+    from pathlib import Path
+
+    js = Path("bot/web/static/admin-forms.js").read_text()
+    assert '"9223372036854775807"' in js

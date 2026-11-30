@@ -17,6 +17,7 @@ from bot.web.pages import (
     _labeled,
     _message,
     _page,
+    _sub_head,
     labeled_input,
 )
 from bot.web.poster_service import PosterPageData
@@ -231,8 +232,7 @@ def render_poster(
     """The Poster page. ``settings_values`` keep the typed settings and ``template_json``
     (a valid template) the edited layout after a refused save."""
     return _page(
-        f'<div class="top"><div class="brand">{_BRAND}</div>'
-        '<a class="btn g" href="/">Back</a></div>'
+        f"{_sub_head(csrf)}"
         f"{_message(message)}"
         f"{_settings_card(data, csrf, settings_values)}"
         f"{_editor_card(data, csrf, template_json)}"

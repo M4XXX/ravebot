@@ -167,6 +167,10 @@
         return ["bad", "Only digits, " + range[1] + " to " + range[2] + " long (now " +
           value.length + ")"];
       }
+      // The server refuses ids from 2^63 on (19 digits above this, or 20 digits).
+      if (range && (value.length === 20 || (value.length === 19 && value > "9223372036854775807"))) {
+        return ["bad", "Not a valid Discord user ID"];
+      }
       return ["ok", ""];
     }
     range = /^int:(\d+)-(\d+)$/.exec(rule);

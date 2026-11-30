@@ -442,7 +442,9 @@ def create_app(
         request: web.Request, message: ActionResult | None = None, status: int = 200
     ) -> web.Response:
         sync = await _sync_status(service)
-        return _html(render_sync(sync, request["session"].csrf, message), status)
+        unreadable = sync is None and callable(getattr(service, "sync_status", None))
+        page = render_sync(sync, request["session"].csrf, message, unreadable)
+        return _html(page, status)
 
     async def get_sync(request: web.Request) -> web.Response:
         return await sync_page(request)
