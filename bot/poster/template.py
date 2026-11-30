@@ -25,6 +25,8 @@ MIN_SIZE, MAX_SIZE = 8, 300
 MIN_BOX = 20
 MAX_DARKEN = 90
 MAX_TWO_COLUMN_ABOVE = 100
+MAX_FROST_BLUR = 40
+MIN_FROST_TONE, MAX_FROST_TONE = -100, 100
 
 _COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
 
@@ -46,6 +48,9 @@ class Element:
     font: str = "michroma"
     color: str = "#FFFFFF"
     size: int = 43
+    frost: bool = False
+    frost_blur: int = 16
+    frost_tone: int = 30
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,7 @@ class LineupStyle:
     show_logos: bool = True
     logo_side: str = "right"
     two_column_above: int = 8
+    detail_above: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,7 +93,25 @@ def default_template() -> Template:
 
 
 def to_json(t: Template) -> str:
-    return json.dumps(asdict(t), ensure_ascii=False)
+    """Serialize; keys added later are left out at their default so old digests hold."""
+    data = asdict(t)
+    for element in data["elements"]:
+        _drop_defaults(element, Element)
+    _drop_defaults(data["lineup"], LineupStyle)
+    return json.dumps(data, ensure_ascii=False)
+
+
+_OPTIONAL_KEYS = {
+    Element: ("frost", "frost_blur", "frost_tone"),
+    LineupStyle: ("detail_above",),
+}
+
+
+def _drop_defaults(stored: dict[str, Any], cls: type) -> None:
+    defaults = {f.name: f.default for f in fields(cls)}
+    for key in _OPTIONAL_KEYS[cls]:
+        if stored[key] == defaults[key]:
+            del stored[key]
 
 
 def from_json(raw: str) -> Template:
@@ -172,6 +196,11 @@ def _validate_element(e: Element) -> None:
     )
     _require(MIN_SIZE <= e.size <= MAX_SIZE, f"{e.id}: size must be {MIN_SIZE} to {MAX_SIZE}.")
     _require(_COLOR.fullmatch(e.color) is not None, f"{e.id}: colour must be #RRGGBB.")
+    _require(0 <= e.frost_blur <= MAX_FROST_BLUR, f"{e.id}: blur must be 0 to {MAX_FROST_BLUR}.")
+    _require(
+        MIN_FROST_TONE <= e.frost_tone <= MAX_FROST_TONE,
+        f"{e.id}: tone must be {MIN_FROST_TONE} to {MAX_FROST_TONE}.",
+    )
     _require(
         len(e.text) <= MAX_TEXT_LENGTH,
         f"{e.id}: text is longer than {MAX_TEXT_LENGTH} characters.",

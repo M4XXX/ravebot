@@ -201,3 +201,69 @@ def test_unknown_key_is_escaped_in_error(target, key):
     assert message.encode("utf-8")
     assert "\x00" not in message
     assert ascii(key) in message
+
+
+def test_old_template_json_round_trips_unchanged():
+    raw = to_json(default_template())
+    assert "frost" not in raw and "detail_above" not in raw
+    assert to_json(from_json(raw)) == raw
+
+
+def test_frost_fields_are_stored_when_used():
+    t = default_template()
+    qr = next(e for e in t.elements if e.type == "qr")
+    t2 = replace(
+        t,
+        elements=tuple(
+            replace(e, frost=True, frost_tone=-40) if e is qr else e for e in t.elements
+        ),
+    )
+    data = json.loads(to_json(t2))
+    stored = next(e for e in data["elements"] if e["type"] == "qr")
+    assert stored["frost"] is True and stored["frost_tone"] == -40
+    assert "frost_blur" not in stored
+    assert from_json(to_json(t2)) == t2
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("frost_blur", -1), ("frost_blur", 41), ("frost_tone", -101), ("frost_tone", 101)],
+)
+def test_frost_ranges_refused(field, value):
+    data = _data()
+    _element(data, "qr")[field] = value
+    with pytest.raises(TemplateError):
+        from_json(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("frost_blur", 0), ("frost_blur", 40), ("frost_tone", -100), ("frost_tone", 100)],
+)
+def test_frost_range_limits_accepted(field, value):
+    data = _data()
+    _element(data, "qr")[field] = value
+    qr = next(e for e in from_json(json.dumps(data)).elements if e.id == "qr")
+    assert getattr(qr, field) == value
+
+
+def test_frost_wrong_type_refused():
+    data = _data()
+    _element(data, "qr")["frost"] = 1
+    with pytest.raises(TemplateError):
+        from_json(json.dumps(data))
+
+
+def test_detail_above_stored_only_when_true():
+    t = default_template()
+    assert "detail_above" not in json.loads(to_json(t))["lineup"]
+    t2 = replace(t, lineup=replace(t.lineup, detail_above=True))
+    assert json.loads(to_json(t2))["lineup"]["detail_above"] is True
+    assert from_json(to_json(t2)) == t2
+
+
+def test_old_stored_json_still_parses():
+    old_raw = (
+        '{"elements": [{"id": "title", "type": "title", "x": 32, "y": 116, "w": 1016, "h": 90, "enabled": true, "text": "{title}", "font": "michroma", "color": "#FFFFFF", "size": 75}, {"id": "date", "type": "date", "x": 32, "y": 234, "w": 1016, "h": 52, "enabled": true, "text": "{date} · {timezone}", "font": "michroma", "color": "#FFFFFF", "size": 43}, {"id": "subtitle", "type": "subtitle", "x": 32, "y": 314, "w": 1016, "h": 52, "enabled": true, "text": "{location}", "font": "michroma", "color": "#FFFFFF", "size": 43}, {"id": "lineup", "type": "lineup", "x": 32, "y": 422, "w": 1016, "h": 1018, "enabled": true, "text": "", "font": "michroma", "color": "#FFFFFF", "size": 43}, {"id": "club_logo", "type": "club_logo", "x": 32, "y": 1628, "w": 194, "h": 194, "enabled": true, "text": "", "font": "michroma", "color": "#FFFFFF", "size": 43}, {"id": "qr", "type": "qr", "x": 854, "y": 1628, "w": 194, "h": 194, "enabled": true, "text": "", "font": "michroma", "color": "#FFFFFF", "size": 43}, {"id": "footer", "type": "footer", "x": 32, "y": 1854, "w": 1016, "h": 50, "enabled": true, "text": "Please use an optimized Avatar", "font": "michroma", "color": "#FFFFFF", "size": 36}], "lineup": {"name_font": "michroma", "detail_font": "michroma", "max_name_size": 100, "show_genre": true, "show_logos": true, "logo_side": "right", "two_column_above": 8}, "darken": 20, "outline": true, "date_format": "weekday_dmy", "time_format": "24h"}'  # noqa: E501
+    )
+    assert to_json(from_json(old_raw)) == old_raw
