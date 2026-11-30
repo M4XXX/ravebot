@@ -23,7 +23,7 @@ While a box is dragged on the canvas, guide lines appear when the box lines up w
 
 Snapping rule (the owner's words): when the box comes close to a line it snaps to it the first time. If the user pulls it away from that line, the same line does not snap again during that drag. After releasing the mouse and grabbing again, every line can snap once more. So someone who does not want to align is only caught once.
 
-- **(my call)** "Close" means within 8 canvas pixels (of 1080x1920). Guides show while snapped; a released box keeps its snapped position.
+- **(my call)** "Close" means within 8 screen pixels, converted to canvas pixels (of 1080x1920) by the current display scale. (Owner-facing correction 2026-11-30: this first said 8 canvas pixels, which is under 3 screen pixels at the default canvas size and too hard to hit.) Guides show while snapped; a released box keeps its snapped position.
 - **(my call)** Resizing by the corner handle uses the same guides and rule for the moved edges.
 - **(my call)** Arrow keys and the number fields never snap; they are for exact placement.
 
