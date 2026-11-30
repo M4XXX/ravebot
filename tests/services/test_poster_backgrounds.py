@@ -371,7 +371,7 @@ async def test_scan_never_raises(repo):
     channel = Channel()
     channel.history_error = OSError("down")
     svc, _ = service(channel)
-    assert await svc.scan(G, C) == 0
+    assert await svc.scan(G, C) is None  # failed: the caller tries again
     missing, log = service(None)
     assert await missing.scan(G, C) == 0
     log.log_attention.assert_awaited_once()
@@ -698,3 +698,18 @@ async def test_scan_told_to_stop_at_once_writes_nothing(repo):
     assert await svc.scan(G, C, lambda: True) == 0
     assert repo == {}
     log.log_attention.assert_not_awaited()
+
+
+async def test_a_failed_scan_returns_none_and_is_logged_once(repo, caplog) -> None:
+    channel = Channel(message(100, attachment(1)))
+    channel.history_error = RuntimeError("network")
+    svc, _ = service(channel)
+    with caplog.at_level("WARNING", logger="bot.services.poster_backgrounds"):
+        assert await svc.scan(G, C) is None
+        assert await svc.scan(G, C) is None
+        channel.history_error = None
+        assert await svc.scan(G, C) == 0  # image 1 is stored already
+        channel.history_error = RuntimeError("network")
+        assert await svc.scan(G, C) is None
+    failed = [r for r in caplog.records if "failed" in r.getMessage()]
+    assert len(failed) == 2  # once, and again after a scan worked in between

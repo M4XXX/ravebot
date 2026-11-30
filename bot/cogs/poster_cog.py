@@ -2,8 +2,9 @@
 
 The loop reconciles the poster reviews every minute and reads the whole history of
 the image channel when that is due: once after the start, after the channel changed
-and after it became readable. Scans run in their own task, so neither a command nor
-the loop waits for them. Only one scan runs: a new one cancels older ones.
+and after it became readable; a failed scan is repeated on the next pass. Scans run
+in their own task, so neither a command nor the loop waits for them. Only one scan
+runs: a new one cancels older ones.
 A scan stops writing once maintenance starts, and the channel is read again after
 every maintenance, also one that no loop pass saw. New and deleted messages are
 passed to the background service for the image channel only. Admin only.
@@ -146,10 +147,18 @@ class PosterCog(commands.Cog):
         self, service: Any, guild_id: int, channel_id: int, stop: Callable[[], bool]
     ) -> None:
         try:
-            await service.backgrounds.scan(guild_id, channel_id, stop)
+            if await service.backgrounds.scan(guild_id, channel_id, stop) is None:
+                self._retry_scan(channel_id)
             service.notify_changed()
         except Exception:
             logger.exception("posters: scan of channel %s failed", channel_id)
+            self._retry_scan(channel_id)
+
+    def _retry_scan(self, channel_id: int) -> None:
+        """The scan failed: the next pass scans this channel again (the failure is
+        logged once by the background service)."""
+        if self._scanned is not None and self._scanned[0] == channel_id:
+            self._scanned = None
 
     # -- the image channel ------------------------------------------------------------
 

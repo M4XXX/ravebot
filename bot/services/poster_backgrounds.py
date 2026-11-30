@@ -95,6 +95,7 @@ class BackgroundService:
         # see an image as unknown. Across restarts the stored row prevents a repeat.
         self._oversized: set[int] = set()
         self._scanning: set[int] = set()  # channels whose history is being read
+        self._scan_failed: set[int] = set()  # channels whose failed scan was logged
 
     def scanning(self, channel_id: int) -> bool:
         """True while the history of this channel is being read."""
@@ -102,11 +103,13 @@ class BackgroundService:
 
     async def scan(
         self, guild_id: int, channel_id: int, stop: Callable[[], bool] | None = None
-    ) -> int:
+    ) -> int | None:
         """Read the whole channel history; return the number of new usable images.
 
         `stop` is asked before each image is stored; once True, the scan ends without
-        writing. Returns 0 at once if the channel is already being scanned. Never raises.
+        writing. Returns 0 at once if the channel is already being scanned. A channel
+        the bot may not read is reported once. Any other failure returns None, so the
+        caller scans again; it is logged once until a scan works. Never raises.
         """
         if channel_id in self._scanning:
             return 0
@@ -127,9 +130,13 @@ class BackgroundService:
         except (disnake.Forbidden, disnake.NotFound):
             await self._report_channel(channel_id)
         except Exception:
-            logger.warning("Scan of poster channel %s failed", channel_id, exc_info=True)
+            if channel_id not in self._scan_failed:
+                self._scan_failed.add(channel_id)
+                logger.warning("Scan of poster channel %s failed", channel_id, exc_info=True)
+            return None
         finally:
             self._scanning.discard(channel_id)
+        self._scan_failed.discard(channel_id)
         return new
 
     async def on_message(self, message: Any) -> None:

@@ -25,11 +25,12 @@ class Backgrounds:
         self._running: set[int] = set()
         self.on_message = AsyncMock()
         self.on_raw_message_delete = AsyncMock()
+        self.fail = 0  # scans that fail (return None) before one works
 
     def scanning(self, channel_id: int) -> bool:
         return channel_id in self._running
 
-    async def scan(self, guild_id: int, channel_id: int, stop) -> int:
+    async def scan(self, guild_id: int, channel_id: int, stop) -> int | None:
         self.scans.append((guild_id, channel_id))
         self.stops.append(stop)
         self._running.add(channel_id)
@@ -37,6 +38,9 @@ class Backgrounds:
             await self.release.wait()
         finally:
             self._running.discard(channel_id)
+        if self.fail:
+            self.fail -= 1
+            return None
         return 1
 
 
@@ -514,3 +518,11 @@ async def test_no_scan_starts_if_maintenance_began_while_preparing_it(
     await env.cog._poster_cycle()
     await env.settle()
     assert env.backgrounds.scans == [(G, CHANNEL)]
+
+
+async def test_a_failed_scan_is_retried_on_the_next_pass(env):
+    env.backgrounds.fail = 2
+    for _ in range(4):
+        await env.cog._poster_cycle()
+        await env.settle()
+    assert env.backgrounds.scans == [(G, CHANNEL)] * 3  # two failures, then it worked
