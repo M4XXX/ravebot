@@ -95,6 +95,14 @@ margin-right:auto}
 vertical-align:top}
 .fld>span{font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}
 .fld .in{width:100%;margin:0}
+.fld.wide{width:100%}
+.box{position:relative;display:block}
+.idrow{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
+.idrow .btn{margin-top:22px}
+.chk:empty{display:none}
+.previews{display:flex;gap:12px;flex-wrap:wrap}
+.previews .card{flex:1 1 280px}
+.previews img{max-width:100%;border-radius:8px}
 .fld small{opacity:.6;font-size:11.5px;margin-top:4px;line-height:1.35}
 .sub{margin-top:16px;padding:14px 14px 4px;border:1px solid #9d8cff44;border-radius:8px;
 background:#9d8cff0f}
@@ -463,59 +471,155 @@ def _dj_row(row: dict, actions: bool = True) -> str:
         if actions
         else ""
     )
+    name = _e(str(row["dj_name"] or "").lower())
     return (
-        f'<div class="row"><div class="who"><b>{_e(row["dj_name"])}</b>'
+        f'<div class="row" data-name="{name}"><div class="who"><b>{_e(row["dj_name"])}</b>'
         f"<small>{_e(link)}</small></div>{tag}{buttons}</div>"
     )
 
 
-def _dj_fields(values: dict[str, str], with_discord: bool) -> str:
-    def field(name: str, placeholder: str, required: bool = False, maxlen: int = 500) -> str:
-        req = " required" if required else ""
-        return (
-            f'<input class="in" type="text" name="{name}" maxlength="{maxlen}" '
-            f'placeholder="{_e(placeholder)}" aria-label="{_e(placeholder)}" '
-            f'value="{_e(values.get(name, ""))}" autocomplete="off"{req}>'
-        )
+def labeled_input(
+    name: str,
+    label: str,
+    value: str,
+    *,
+    helper: str = "",
+    required: bool = False,
+    maxlength: int | None = None,
+    kind: str = "text",
+    check: str | None = None,
+    clear: bool = False,
+) -> str:
+    """A text input with its label above and a helper line below.
 
-    html = (
-        field("name", "DJ name (required)", True, 80)
-        + field("link", "Stream link (required)", True)
-        + field("alt_link", "Backup stream link")
-        + field("vrchat", "VRChat name", False, 80)
+    ``check`` is the rule name the shared page script validates (required, maxlen,
+    digits:17-20, digits, int:LOW-HIGH, hhmm, link); ``clear`` asks it for an x button.
+    """
+    attrs = f'class="in" type="{_e(kind)}" name="{_e(name)}" value="{_e(value)}" autocomplete="off"'
+    if required:
+        attrs += " required"
+    if maxlength is not None:
+        attrs += f' maxlength="{int(maxlength)}"'
+    if check:
+        attrs += f' data-check="{_e(check)}"'
+    if clear:
+        attrs += " data-clear"
+    small = f"<small data-helper>{_e(helper)}</small>" if helper else ""
+    return (
+        f'<label class="fld"><span>{_e(label)}</span>'
+        f'<div class="box"><input {attrs}></div>{small}</label>'
     )
-    if with_discord:
-        html += field(
-            "discord_id", "Discord user ID (leave empty for a guest without Discord)", False, 25
+
+
+def _dj_fields(values: dict[str, str]) -> str:
+    def val(name: str) -> str:
+        return values.get(name, "")
+
+    return (
+        labeled_input(
+            "name", "DJ name", val("name"), helper="Required \u00b7 max. 80 characters",
+            required=True, maxlength=80, check="required", clear=True,
         )
-    return html
+        + labeled_input(
+            "link", "Stream link", val("link"), helper="Required \u00b7 max. 500 characters",
+            required=True, maxlength=500, check="link", clear=True,
+        )
+        + labeled_input(
+            "alt_link", "Backup stream link", val("alt_link"),
+            helper="Optional \u00b7 max. 500 characters", maxlength=500, check="link",
+            clear=True,
+        )
+        + labeled_input(
+            "vrchat", "VRChat name", val("vrchat"),
+            helper="Optional \u00b7 max. 80 characters", maxlength=80, clear=True,
+        )
+    )
 
 
-_LOGO_INPUT = (
-    '<p class="muted">Logo (optional, PNG or JPEG, up to 5 MB)</p>'
-    '<input class="in" type="file" name="logo" accept="image/png,image/jpeg" '
-    'aria-label="DJ logo">'
-)
+def _logo_field() -> str:
+    return (
+        '<label class="fld wide"><span>Logo</span>'
+        '<input class="in" type="file" name="logo" accept="image/png,image/jpeg">'
+        "<small data-helper>Optional \u00b7 PNG or JPEG, max. 5 MB</small></label>"
+    )
+
+
+def _sub_top(csrf: str) -> str:
+    return (
+        f'<div class="top"><div class="brand">{_BRAND}</div>'
+        f'<form method="post" action="/logout">{_csrf_field(csrf)}'
+        '<button class="btn g" type="submit">Log out</button></form></div>'
+    )
 
 
 def render_djs(
     rows: list[dict],
     csrf: str,
     message: ActionResult | None = None,
-    values: dict[str, str] | None = None,
+    query: str = "",
 ) -> str:
-    items = "".join(_dj_row(r) for r in rows) or '<p class="muted">No DJs yet.</p>'
+    needle = query.strip().lower()
+    shown = [r for r in rows if needle in str(r["dj_name"] or "").lower()]
+    items = "".join(_dj_row(r) for r in shown) or '<p class="muted">No DJs yet.</p>'
+    if rows and not shown:
+        items = '<p class="muted">No DJ matches the search.</p>'
+    search = (
+        '<form method="get" action="/djs" role="search"><label class="fld wide">'
+        "<span>Search</span>"
+        '<div class="box"><input class="in" type="search" name="q" maxlength="80" '
+        f'value="{_e(query)}" placeholder="Search by DJ name" autocomplete="off" '
+        'data-filter="dj-list" data-clear></div>'
+        f'<small data-filter-count>{len(shown)} of {len(rows)} DJs match</small></label>'
+        '<noscript><button class="btn g" type="submit">Search</button></noscript></form>'
+    )
     return _page(
-        f'<div class="top"><div class="brand">{_BRAND}</div>'
-        '<a class="btn g" href="/">Back</a></div>'
+        f'{_sub_top(csrf)}<a class="back" href="/">\u2190 Back to the overview</a>'
         f"{_message(message)}"
+        '<a class="tile" href="/djs/add"><div class="t">+ Add a DJ <i>\u2192</i></div>'
+        '<div class="s">Name, stream links, logo, Discord user ID</div></a>'
+        f'<section class="card"><h3>DJ list ({len(rows)})</h3>{search}'
+        f'<div data-list="dj-list">{items}</div></section>'
+    )
+
+
+def render_dj_add(
+    csrf: str,
+    message: ActionResult | None = None,
+    values: dict[str, str] | None = None,
+    checks: dict[str, str] | None = None,
+) -> str:
+    shown = values or {}
+    notes = "".join(
+        f'<p class="msg warn" role="status">{_e(text)}</p>' for text in (checks or {}).values()
+    )
+    discord = labeled_input(
+        "discord_id", "Discord user ID", shown.get("discord_id", ""),
+        helper="Empty = guest. In Discord: right-click the user \u2192 Copy User ID "
+        "(developer mode).",
+        maxlength=25, kind="text", check="digits", clear=True,
+    )
+    return _page(
+        f'{_sub_top(csrf)}<a class="back" href="/djs">\u2190 Back to the DJ list</a>'
+        f"{_message(message)}{notes}"
         '<section class="card"><h3>Add a DJ</h3>'
-        f'<form method="post" action="/djs/add" enctype="multipart/form-data">{_csrf_field(csrf)}'
-        f'{_dj_fields(values or {}, True)}{_LOGO_INPUT}'
-        '<button class="btn" type="submit">Add DJ</button></form>'
-        '<p class="muted">A DJ without a Discord user ID is a guest: the bot books them '
-        "but never sends them messages.</p></section>"
-        f'<section class="card"><h3>DJ list ({len(rows)})</h3>{items}</section>'
+        '<p class="muted">DJs with a Discord user ID get booking messages from the bot. '
+        "A DJ without one is a guest: the bot books them but never sends them messages.</p>"
+        '<form method="post" action="/djs/add" enctype="multipart/form-data">'
+        f"{_csrf_field(csrf)}{_dj_fields(shown)}"
+        f'<div class="idrow">{discord}'
+        '<button class="btn g" type="button" data-dj-check>Check</button></div>'
+        '<div class="chk" data-dj-result role="status" aria-live="polite"></div>'
+        f"{_logo_field()}"
+        '<div class="actions"><button class="btn" type="submit">Add DJ</button>'
+        '<a class="btn g" href="/djs">Cancel</a></div></form></section>'
+        '<div class="previews">'
+        '<section class="card"><h3>Poster lineup preview</h3>'
+        '<img data-dj-poster alt="Poster lineup preview" hidden>'
+        '<p class="muted">Drawn by the poster renderer with the current template.</p></section>'
+        '<section class="card"><h3>Discord lineup preview</h3>'
+        '<div data-dj-discord></div>'
+        '<p class="muted">A mock of the public lineup message, not sent anywhere.</p></section>'
+        "</div>"
     )
 
 
@@ -537,8 +641,8 @@ def render_edit_dj(
         '<section class="card"><h3>Edit a DJ</h3>'
         f'<form method="post" action="/djs/edit" enctype="multipart/form-data">'
         f'{_csrf_field(csrf)}<input type="hidden" name="id" value="{_e(row["discord_user_id"])}">'
-        f"{_dj_fields(shown, False)}"
-        f'{_LOGO_INPUT}<p class="muted">{_e(logo_note)}</p>'
+        f"{_dj_fields(shown)}"
+        f'{_logo_field()}<p class="muted">{_e(logo_note)}</p>'
         '<div class="actions"><button class="btn" type="submit">Save</button>'
         '<a class="btn g" href="/djs">Cancel</a></div></form></section>'
     )

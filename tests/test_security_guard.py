@@ -161,7 +161,7 @@ async def test_every_admin_page_route_needs_a_login() -> None:
         seen = {
             (r.method, r.resource.get_info().get("path")) for r in app.router.routes()
         }
-        assert {("GET", "/admins"), ("GET", "/data"), ("GET", "/sync")} <= seen
+        assert {("GET", "/admins"), ("GET", "/data"), ("GET", "/sync"), ("GET", "/djs/add")} <= seen
 
 
 @pytest.mark.asyncio

@@ -77,7 +77,8 @@ async def test_dj_list_escapes_and_marks_guests() -> None:
         text = await (await client.get("/djs", headers=headers)).text()
     assert "Moonbeat &lt;b&gt;" in text and "<b>" not in text.split("Moonbeat")[1][:12]
     assert ">Guest<" in text and ">Discord<" in text
-    assert 'type="file"' in text and 'enctype="multipart/form-data"' in text
+    assert 'href="/djs/add"' in text and 'action="/djs/add"' not in text
+    assert 'type="file"' not in text
 
 
 async def test_add_dj_with_logo_and_guest() -> None:
@@ -90,8 +91,9 @@ async def test_add_dj_with_logo_and_guest() -> None:
             headers=headers,
             data=_form(csrf, name="Moon", link="twitch.tv/m", alt_link="", vrchat="",
                        discord_id="", logo=("l.png", b"PNGDATA")),
+            allow_redirects=False,
         )
-        assert resp.status == 200 and "Done." in await resp.text()
+        assert resp.status == 303 and resp.headers["Location"] == "/djs?done=added"
     kind, kwargs = service.djs.calls[0]
     assert kind == "add" and kwargs["name"] == "Moon" and kwargs["discord_id"] is None
     assert kwargs["logo"] == b"PNGDATA"
@@ -242,7 +244,7 @@ async def test_logout_ends_the_session_for_a_copied_cookie_too() -> None:
 
 @pytest.mark.parametrize(
     "method,path",
-    [("GET", "/djs"), ("GET", "/djs/edit?id=-1"), ("GET", "/djs/delete?id=-1"),
+    [("GET", "/djs"), ("GET", "/djs/add"), ("GET", "/djs/edit?id=-1"), ("GET", "/djs/delete?id=-1"),
      ("POST", "/djs/add"), ("POST", "/djs/edit"), ("POST", "/djs/delete")],
 )
 async def test_every_dj_route_needs_login(method, path) -> None:
@@ -347,3 +349,81 @@ async def test_add_dj_warnings_show_as_amber_notice() -> None:
         )
         text = await resp.text()
     assert resp.status == 200 and 'class="msg warn"' in text and "Not a Twitch" in text
+
+
+async def test_dj_search_filters_by_name_and_counts() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    service = _service()
+    service.djs.rows = [
+        {**ROW, "discord_user_id": 1, "dj_name": "Orbit"},
+        {**ROW, "discord_user_id": 2, "dj_name": "Nova Corvus"},
+        {**ROW, "discord_user_id": 3, "dj_name": "Moonbeat"},
+    ]
+    async with make_client(service, sessions) as client:
+        text = await (await client.get("/djs?q=or", headers=headers)).text()
+    assert "Orbit" in text and "Nova Corvus" in text and "Moonbeat" not in text
+    assert "2 of 3 DJs match" in text
+    assert 'data-filter="dj-list"' in text and 'data-name="orbit"' in text
+    assert "data-filter-count" in text and 'name="q"' in text
+
+
+async def test_dj_search_query_is_escaped() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get(
+            '/djs?q=<script>alert(1)</script>"%25', headers=headers
+        )).text()
+    assert "<script>alert" not in text and "&lt;script&gt;" in text
+    assert "0 of 2 DJs match" in text
+
+
+async def test_add_page_has_labelled_fields_and_hooks() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/djs/add", headers=headers)).text()
+    assert "max. 80 characters" in text and "up to 80" not in text
+    assert "<span>DJ name</span>" in text and "<span>Discord user ID</span>" in text
+    assert "\u2190 Back to the DJ list" in text and 'href="/djs"' in text
+    for hook in ("data-dj-check", "data-dj-poster", "data-dj-discord", 'type="file"'):
+        assert hook in text
+    assert "dj-add.js" not in text and "onclick" not in text
+
+
+async def test_refused_add_rerenders_the_add_page_with_values() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.djs.result = DjResult(False, "The DJ name is required.")
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, allow_redirects=False,
+            data=_form(csrf, name="Typed", link="my stream", vrchat="V"),
+        )
+        text = await resp.text()
+    assert resp.status == 400 and "The DJ name is required." in text
+    assert 'value="Typed"' in text and 'value="my stream"' in text
+    assert "<h3>Add a DJ</h3>" in text
+
+
+async def test_link_warning_shows_as_amber_notice_on_the_list() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.djs.result = DjResult(True, "Added.", ("Not a Twitch, YouTube or VRCDN link.",))
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, allow_redirects=False,
+            data=_form(csrf, name="A", link="mixcloud.com/x"),
+        )
+        text = await resp.text()
+    assert resp.status == 200 and 'class="msg warn"' in text
+    assert "Not a Twitch, YouTube or VRCDN link." in text and "DJ list" in text
+
+
+async def test_add_route_needs_login_and_csrf_get_is_guarded() -> None:
+    async with make_client(_service()) as client:
+        resp = await client.get("/djs/add", allow_redirects=False)
+    assert resp.status == 303 and resp.headers["Location"] == "/login"

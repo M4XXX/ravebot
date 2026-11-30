@@ -58,6 +58,7 @@ from bot.web.pages import (
     render_confirm_remove_rule,
     render_confirm_resync,
     render_confirm_retry_import,
+    render_dj_add,
     render_djs,
     render_edit_announcement_rule,
     render_edit_dj,
@@ -454,25 +455,35 @@ def create_app(
         request: web.Request,
         message: ActionResult | None = None,
         status: int = 200,
-        values: dict[str, str] | None = None,
+        query: str = "",
     ) -> web.Response:
         rows = await service.djs.list_djs()
-        return _html(render_djs(rows, request["session"].csrf, message, values), status)
+        return _html(render_djs(rows, request["session"].csrf, message, query), status)
 
     async def get_djs(request: web.Request) -> web.Response:
-        return await djs_page(request)
+        done = ActionResult(True, "Added the DJ.") if request.query.get("done") == "added" else None
+        return await djs_page(request, done, query=request.query.get("q", "")[:80])
+
+    async def dj_add_page(
+        request: web.Request,
+        message: ActionResult | None = None,
+        status: int = 200,
+        values: dict[str, str] | None = None,
+    ) -> web.Response:
+        return _html(render_dj_add(request["session"].csrf, message, values), status)
+
+    async def get_dj_add(request: web.Request) -> web.Response:
+        return await dj_add_page(request)
 
     async def post_dj_add(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
-            return await djs_page(request, refused, 503)
+            return await dj_add_page(request, refused, 503)
         form = await _read_form(request)
         values = _dj_values(form)
         raw_discord = values["discord_id"].strip()
         discord_id = parse_discord_id(raw_discord) if raw_discord else None
         if raw_discord and discord_id is None:
-            return await djs_page(
-                request, ActionResult(False, FORMAT_MESSAGE), 400, values
-            )
+            return await dj_add_page(request, ActionResult(False, FORMAT_MESSAGE), 400, values)
         result = await service.djs.add_dj(
             admin_name=ADMIN_NAME,
             name=values["name"],
@@ -482,9 +493,12 @@ def create_app(
             discord_id=discord_id,
             logo=_logo_bytes(form),
         )
-        keep = None if result.ok else values
-        return await djs_page(request, ActionResult(result.ok, result.message, result.warnings),
-                              200 if result.ok else 400, keep)
+        if not result.ok:
+            return await dj_add_page(request, ActionResult(False, result.message), 400, values)
+        if result.warnings:
+            # Warnings are free text, so they are shown now instead of in a redirect URL.
+            return await djs_page(request, ActionResult(True, result.message, result.warnings))
+        return _redirect("/djs?done=added")
 
     async def _dj_or_none(raw: str | None) -> dict | None:
         try:
@@ -979,6 +993,7 @@ def create_app(
     app.router.add_get("/notion/recreate", get_notion_recreate)
     app.router.add_post("/notion/recreate", post_notion_recreate)
     app.router.add_get("/djs", get_djs)
+    app.router.add_get("/djs/add", get_dj_add)
     app.router.add_post("/djs/add", post_dj_add)
     app.router.add_get("/djs/edit", get_dj_edit)
     app.router.add_post("/djs/edit", post_dj_edit)
