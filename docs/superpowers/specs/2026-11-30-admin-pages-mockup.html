@@ -177,6 +177,71 @@ table.cat th{color:#b9c0ff;font-weight:600;border-top:none}
     </div>
   </div>
 
+  <!-- ADMINS -->
+  <div class="frame small">
+    <div class="flabel">/admins — new page</div>
+    <div class="space">
+      <div class="top"><div class="brand">Rave<span>Bot</span>&nbsp;Admin&nbsp;Page</div><a class="btn g" href="#">Log out</a></div>
+      <a class="back" href="#">← Back to the overview</a>
+      <section class="card"><h3>Add an admin</h3>
+        <p class="muted">Admins can use the bot's admin commands in Discord and log in here. Owners are set with ADMIN_USER_IDS and cannot be removed here.</p>
+        <input class="in" placeholder="Discord user ID"><a class="btn" href="#">Add admin</a>
+      </section>
+      <section class="card"><h3>Admins with bot commands (4)</h3>
+        <div class="row"><div class="av"></div><div class="who"><b>Godfather</b><small>111111111111111111</small></div><span class="tag">Owner (environment key)</span></div>
+        <div class="row"><div class="av b"></div><div class="who"><b>Kira</b><small>222222222222222222</small></div><span class="tag">Added here</span><a class="btn red" href="#">Remove</a></div>
+        <div class="row"><div class="av c"></div><div class="who"><b>Orbit</b><small>333333333333333333 · not on the server</small></div><span class="tag">Added here</span><a class="btn red" href="#">Remove</a></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- DATA -->
+  <div class="frame small">
+    <div class="flabel">/data — new page</div>
+    <div class="space">
+      <div class="top"><div class="brand">Rave<span>Bot</span>&nbsp;Admin&nbsp;Page</div><a class="btn g" href="#">Log out</a></div>
+      <a class="back" href="#">← Back to the overview</a>
+      <section class="card"><h3>What a backup holds</h3>
+        <p>One file with the whole database: events, slots, DJs with their logos, all settings, announcement rules and texts, the poster template with its uploads, and the admins added here.</p>
+        <p class="muted">Not in the file: the bot token and other environment keys, and Discord itself (channels, messages).</p>
+      </section>
+      <section class="card"><h3>Download a backup</h3>
+        <p>Saves the current state as a .gz file on your computer. Nothing changes on the server.</p>
+        <div class="actions"><a class="btn" href="#">Download a backup</a></div>
+      </section>
+      <section class="card"><h3>Restore a backup</h3>
+        <p>Replaces the whole database with the file, in one step. Changes made since the backup are lost.</p>
+        <p class="muted">The bot first saves a safety backup of the current data. Bookings and edits are refused while the restore runs. A file from a newer bot version is refused. With Notion set up, everything is written to Notion again afterwards.</p>
+        <div class="actions"><a class="btn red" href="#">Restore a backup…</a></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- NOTION -->
+  <div class="frame small">
+    <div class="flabel">/sync — new page (Notion sync)</div>
+    <div class="space">
+      <div class="top"><div class="brand">Rave<span>Bot</span>&nbsp;Admin&nbsp;Page</div><a class="btn g" href="#">Log out</a></div>
+      <a class="back" href="#">← Back to the overview</a>
+      <section class="card"><h3>What the sync does</h3>
+        <p>PostgreSQL is the bot's own database and always wins for bookings. Notion is an optional mirror: every change the bot makes is written to Notion in the background, and edits you make by hand in Notion are picked up on the next sync.</p>
+        <p class="muted">A <b>conflict</b> means the same entry was changed in both places since the last sync; choose which side to keep. A <b>warning</b> means Notion holds something the bot could not use (for example a deleted row); resync writes the bot's data to Notion again. A slow or unreachable Notion never delays a booking.</p>
+      </section>
+      <section class="card"><h3>Notion sync</h3>
+        <p class="kv">Last sync: today 14:05 · every 5 minutes</p>
+        <p class="kv">Open conflicts and warnings: 2</p>
+        <div class="actions"><a class="btn" href="#">Sync now</a></div>
+      </section>
+      <section class="card"><h3>Open conflicts and warnings</h3>
+        <div class="row"><div class="who"><b>Event Sat 05.12. · start time</b><small>Postgres 21:00 · Notion 22:00</small></div></div>
+        <div class="actions"><a class="btn" href="#">Keep Postgres</a><a class="btn g" href="#">Keep Notion</a></div>
+        <div class="row" style="margin-top:10px"><div class="who"><b>DJ "Orbit" · name</b><small>Postgres "Orbit" · Notion "0rbit"</small></div></div>
+        <div class="actions"><a class="btn" href="#">Keep Postgres</a><a class="btn g" href="#">Keep Notion</a></div>
+      </section>
+      <p class="muted">Status and conflicts are today's Notion sync card, moved as it is; the explanation on top is new.</p>
+    </div>
+  </div>
+
   <!-- FIELD CATALOG -->
   <div class="frame" style="max-width:1460px;flex-basis:100%">
     <div class="flabel">All input fields — what changes</div>
