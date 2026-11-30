@@ -87,6 +87,7 @@ margin-right:auto}
 .msg{padding:8px 12px;border-radius:8px;margin:12px 0;border:1px solid}
 .msg.ok{background:#4cd9a01f;border-color:#4cd9a066}
 .msg.err{background:#c2415a26;border-color:#c2415a88}
+.msg.warn{background:#ffb86b1f;border-color:#ffb86b}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .kv{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
 .fld{display:inline-flex;flex-direction:column;width:230px;max-width:100%;margin:0 8px 12px 0;
@@ -135,7 +136,10 @@ def _message(message: ActionResult | None) -> str:
     if message is None:
         return ""
     kind = "ok" if message.ok else "err"
-    return f'<p class="msg {kind}" role="status">{_e(message.message)}</p>'
+    html = f'<p class="msg {kind}" role="status">{_e(message.message)}</p>'
+    for warning in message.warnings:
+        html += f'<p class="msg warn" role="status">{_e(warning)}</p>'
+    return html
 
 
 def _image(url: str | None, css_class: str) -> str:

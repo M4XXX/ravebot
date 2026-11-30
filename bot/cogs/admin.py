@@ -976,7 +976,7 @@ class AdminCog(commands.Cog):
             discord_id=discord_user.id if discord_user is not None else None,
             logo=image,
         )
-        await inter.followup.send(result.message, ephemeral=True)
+        await inter.followup.send(result.reply_text(), ephemeral=True)
 
     @dj_base.sub_command(name="edit", description="Change a DJ on the DJ list")
     async def dj_edit(
@@ -1023,7 +1023,7 @@ class AdminCog(commands.Cog):
             fields=fields,
             logo=image,
         )
-        await inter.followup.send(result.message, ephemeral=True)
+        await inter.followup.send(result.reply_text(), ephemeral=True)
 
     @dj_base.sub_command(name="remove", description="Delete a DJ from the DJ list")
     async def dj_remove(

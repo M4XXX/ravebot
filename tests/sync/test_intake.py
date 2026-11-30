@@ -355,8 +355,14 @@ async def test_new_guest_dj(env) -> None:
     assert ("dj", "-1") in env.store.changed
 
 
-async def test_new_dj_bad_link_rejected(env) -> None:
+async def test_new_dj_odd_link_saved_as_typed(env) -> None:
     change = Change("new_in_notion", "dj", None, None, dj_payload(link="not a link"), "p")
+    assert await env.intake.apply(change) == "applied"
+    assert env.store.djs[A]["stream_url_primary"] == "https://not a link"
+
+
+async def test_new_dj_empty_link_rejected(env) -> None:
+    change = Change("new_in_notion", "dj", None, None, dj_payload(link=""), "p")
     assert await env.intake.apply(change) == "rejected"
     assert "link" in env.intake.last_reasons[0]
 

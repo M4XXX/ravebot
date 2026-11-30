@@ -8,3 +8,4 @@ __all__ = ["ActionResult"]
 class ActionResult:
     ok: bool
     message: str
+    warnings: tuple[str, ...] = ()

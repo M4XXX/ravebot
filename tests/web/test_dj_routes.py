@@ -334,3 +334,16 @@ async def test_dj_writes_refused_in_maintenance(path, fields) -> None:
         assert resp.status == 503
         assert texts.MAINTENANCE in await resp.text()
     assert service.djs.calls == []
+
+
+async def test_add_dj_warnings_show_as_amber_notice() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.djs.result = DjResult(True, "Added.", ("Not a Twitch, YouTube or VRCDN link.",))
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, data=_form(csrf, name="X", link="mixcloud.com/x")
+        )
+        text = await resp.text()
+    assert resp.status == 200 and 'class="msg warn"' in text and "Not a Twitch" in text

@@ -2034,3 +2034,13 @@ async def test_config_show_lists_the_poster_settings(monkeypatch: pytest.MonkeyP
     text = await _show(monkeypatch, {"poster_enabled": "true", "poster_channel": "9"})
     assert "Event posters: on" in text
     assert "Poster image channel: <#9>" in text
+
+
+async def test_dj_add_reply_appends_link_warnings() -> None:
+    from bot.services.dj_admin import DjResult
+
+    cog, ctx = _dj_cog()
+    ctx.dj_admin_service.add_dj = AsyncMock(return_value=DjResult(True, "Added.", ("Odd link.",)))
+    inter = make_mock_inter(user_id=1)
+    await cog.dj_add.callback(cog, inter, "Nova", "my stream", None, None, None, None)
+    assert assert_deferred_reply(inter)[0] == "Added.\nWarning: Odd link."

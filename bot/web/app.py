@@ -440,7 +440,7 @@ def create_app(
             logo=_logo_bytes(form),
         )
         keep = None if result.ok else values
-        return await djs_page(request, ActionResult(result.ok, result.message),
+        return await djs_page(request, ActionResult(result.ok, result.message, result.warnings),
                               200 if result.ok else 400, keep)
 
     async def _dj_or_none(raw: str | None) -> dict | None:
@@ -475,7 +475,7 @@ def create_app(
                 row, request["session"].csrf, ActionResult(False, result.message), values
             )
             return _html(page, 400)
-        return await djs_page(request, ActionResult(True, result.message))
+        return await djs_page(request, ActionResult(True, result.message, result.warnings))
 
     async def get_dj_delete(request: web.Request) -> web.Response:
         row = await _dj_or_none(request.query.get("id"))

@@ -63,10 +63,10 @@ def test_helpers() -> None:
     assert is_guest(-3) and not is_guest(123)
     assert parse_discord_id(" 123456789012345678 ") == 123456789012345678
     assert parse_discord_id("12") is None and parse_discord_id("abc") is None
-    assert check_link("twitch.tv/x", "link") == ("https://twitch.tv/x", None)
-    assert check_link("rtmp://my.server/live", "link") == ("rtmp://my.server/live", None)
-    assert "must be a link" in check_link("not a link", "stream link")[1]
-    assert check_link("https://", "link")[0] is None
+    assert check_link("twitch.tv/x", "link").value == "https://twitch.tv/x"
+    assert check_link("rtmp://my.server/live", "link").value == "rtmp://my.server/live"
+    assert check_link("not a link", "stream link").error is None
+    assert check_link("", "link").value is None
 
 
 async def test_add_guest_gets_negative_id_and_is_inactive() -> None:
@@ -103,8 +103,8 @@ async def test_add_discord_dj_is_active_and_keeps_the_id() -> None:
     [
         ({"name": "  ", "link": "https://a.b"}, "name is required"),
         ({"name": "x" * 81, "link": "https://a.b"}, "too long"),
-        ({"name": "A", "link": "two words"}, "must be a link"),
-        ({"name": "A", "link": "https://a.b", "alt_link": "1://"}, "backup link"),
+        ({"name": "A", "link": "  "}, "stream link is required"),
+        ({"name": "A", "link": "https://a.b", "alt_link": "x" * 501}, "backup link"),
         ({"name": "A", "link": "https://a.b", "vrchat": "v" * 81}, "VRChat name is too long"),
         ({"name": "A", "link": "https://a.b", "logo": b"not an image"}, "logo"),
     ],
@@ -298,3 +298,20 @@ async def test_admin_delete_lock_release_sends_no_menu() -> None:
     await lock.acquire()
     lock.release_if(lock.token, notify=False)
     lock.on_release.assert_not_called()
+
+
+async def test_add_with_odd_link_saves_as_typed_and_returns_warnings() -> None:
+    service, _ = _service()
+    with _Patched() as fns:
+        result = await service.add_dj(
+            admin_name="A", name="Nova", link="my stream", alt_link="mixcloud.com/x"
+        )
+    assert result.ok and len(result.warnings) == 2
+    assert fns["insert_dj"].call_args.kwargs["stream_url_primary"] == "https://my stream"
+
+
+async def test_add_with_known_host_has_no_warnings() -> None:
+    service, _ = _service()
+    with _Patched():
+        result = await service.add_dj(admin_name="A", name="Nova", link="twitch.tv/n")
+    assert result.ok and result.warnings == ()
