@@ -745,6 +745,14 @@ async def test_editor_script_is_served_as_javascript(store) -> None:
     assert "poster-template" in body and "innerHTML" not in body
 
 
+async def test_editor_script_has_no_dangerous_dom_calls(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        body = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    for call in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert call not in body, call
+
+
 async def test_page_embeds_the_template_safely(store) -> None:
     hostile = "</script><script>alert(1)</script><!--"
     template = json.loads(TEMPLATE)

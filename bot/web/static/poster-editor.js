@@ -40,6 +40,8 @@
   ];
   var TIME_FORMATS = [["24h", "21:00"], ["12h", "9:00 PM"]];
   var LOGO_SIDES = [["right", "right"], ["left", "left"]];
+  var SNAP_DISTANCE = 8; // canvas pixels
+  var PREVIEW_DELAY = 500; // ms after the last change
   var PLACEHOLDERS =
     "{title} {date} {start_time} {location} {genre} {notes} {timezone} {dj_count}";
 
@@ -76,7 +78,9 @@
   // A page re-rendered with kept edits (refused save, Cancel) holds unsaved changes.
   var dirty = document.getElementById("pe-editor").dataset.edited === "1";
   var leaving = false;
-  var previewPending = false;
+  var previewPending = false; // a preview request is in flight
+  var previewQueued = false; // the template changed while it was in flight
+  var previewTimer = null;
   var previewUrl = null;
   var drag = null;
 
@@ -125,6 +129,7 @@
 
   function changed() {
     dirty = true;
+    schedulePreview();
   }
 
   // Keeps the box inside the canvas and at least MIN_BOX in size, in whole pixels.
@@ -195,7 +200,11 @@
       y: element.y,
       w: element.w,
       h: element.h,
-      scale: canvas.getBoundingClientRect().width / CANVAS_W
+      scale: canvas.getBoundingClientRect().width / CANVAS_W,
+      lines: snapLines(element),
+      used: {}, // lines that snapped in this drag ("x:540"), never snapped again
+      held: { x: null, y: null }, // the snap each axis keeps while the pointer stays near
+      guides: []
     };
     box.addEventListener("pointermove", moveDrag);
     box.addEventListener("pointerup", endDrag);
@@ -212,9 +221,16 @@
     if (drag.resize) {
       e.w = clamp(Math.round(drag.w + dx), MIN_BOX, CANVAS_W - e.x);
       e.h = clamp(Math.round(drag.h + dy), MIN_BOX, CANVAS_H - e.y);
+      // Only the moved edges (right, bottom) snap.
+      e.w = clamp(Math.round(e.w + snap("x", [e.x + e.w])), MIN_BOX, CANVAS_W - e.x);
+      e.h = clamp(Math.round(e.h + snap("y", [e.y + e.h])), MIN_BOX, CANVAS_H - e.y);
     } else {
       e.x = clamp(Math.round(drag.x + dx), 0, CANVAS_W - e.w);
       e.y = clamp(Math.round(drag.y + dy), 0, CANVAS_H - e.h);
+      e.x = clamp(Math.round(e.x + snap("x", [e.x, e.x + e.w / 2, e.x + e.w])), 0,
+        CANVAS_W - e.w);
+      e.y = clamp(Math.round(e.y + snap("y", [e.y, e.y + e.h / 2, e.y + e.h])), 0,
+        CANVAS_H - e.h);
     }
     if (e.x !== drag.x || e.y !== drag.y || e.w !== drag.w || e.h !== drag.h) {
       changed();
@@ -231,7 +247,82 @@
     if (box.hasPointerCapture(event.pointerId)) {
       box.releasePointerCapture(event.pointerId);
     }
+    if (drag) {
+      drag.guides.forEach(function (guide) {
+        guide.remove();
+      });
+    }
     drag = null;
+  }
+
+  // ---- snapping (pointer drags only; keys and number fields never snap) ----
+
+  // Candidate lines in canvas pixels: the canvas centre lines and the edges and centre
+  // lines of every other shown box.
+  function snapLines(moving) {
+    var lines = { x: [CANVAS_W / 2], y: [CANVAS_H / 2] };
+    template.elements.forEach(function (other) {
+      if (other.id === moving.id || !other.enabled) {
+        return;
+      }
+      lines.x.push(other.x, other.x + other.w / 2, other.x + other.w);
+      lines.y.push(other.y, other.y + other.h / 2, other.y + other.h);
+    });
+    return lines;
+  }
+
+  // Returns how far to shift the box on one axis so that one of its own lines
+  // (`positions`, before snapping) sits on a candidate line; 0 for no snap.
+  // Each line snaps once per drag: it holds while the pointer stays within
+  // SNAP_DISTANCE and is used up once the box leaves it.
+  function snap(axis, positions) {
+    var held = drag.held[axis];
+    if (held) {
+      var shift = held.line - positions[held.index];
+      if (Math.abs(shift) <= SNAP_DISTANCE) {
+        return shift;
+      }
+      drag.held[axis] = null;
+    }
+    var best = null;
+    positions.forEach(function (position, index) {
+      drag.lines[axis].forEach(function (line) {
+        var distance = Math.abs(line - position);
+        if (distance <= SNAP_DISTANCE && !drag.used[axis + ":" + line] &&
+            (best === null || distance < best.distance)) {
+          best = { line: line, index: index, distance: distance };
+        }
+      });
+    });
+    if (best === null) {
+      return 0;
+    }
+    drag.used[axis + ":" + best.line] = true;
+    drag.held[axis] = best;
+    showGuide(axis, best.line);
+    return best.line - positions[best.index];
+  }
+
+  function showGuide(axis, line) {
+    var guide = node("div", { "class": "ed-guide", "aria-hidden": "true" });
+    var style = guide.style;
+    style.position = "absolute";
+    style.pointerEvents = "none";
+    style.zIndex = "3";
+    style.background = "#ff2ad4";
+    if (axis === "x") {
+      style.top = "0";
+      style.bottom = "0";
+      style.width = "1px";
+      style.left = (line / CANVAS_W) * 100 + "%";
+    } else {
+      style.left = "0";
+      style.right = "0";
+      style.height = "1px";
+      style.top = (line / CANVAS_H) * 100 + "%";
+    }
+    canvas.appendChild(guide);
+    drag.guides.push(guide);
   }
 
   function nudge(event) {
@@ -647,9 +738,24 @@
     status.className = ok ? "" : "msg err";
   }
 
-  // One request at a time: the server renders previews one after another.
+  // Live preview: PREVIEW_DELAY after the last template change. One request at a time
+  // (the server renders previews one after another); a change made while a request is
+  // in flight sends the newest template once that request is done.
+  function schedulePreview() {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(function () {
+      previewTimer = null;
+      if (previewPending) {
+        previewQueued = true;
+      } else {
+        preview();
+      }
+    }, PREVIEW_DELAY);
+  }
+
   function preview() {
     if (previewPending) {
+      previewQueued = true;
       return;
     }
     previewPending = true;
@@ -688,10 +794,18 @@
       .then(function () {
         previewPending = false;
         previewButton.disabled = false;
+        if (previewQueued) {
+          previewQueued = false;
+          preview();
+        }
       });
   }
 
-  previewButton.addEventListener("click", preview);
+  previewButton.addEventListener("click", function () {
+    clearTimeout(previewTimer); // this request already carries the newest template
+    previewTimer = null;
+    preview();
+  });
 
   // ---- save, reset, leaving ----
 
