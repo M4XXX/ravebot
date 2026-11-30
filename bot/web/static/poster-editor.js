@@ -40,7 +40,7 @@
   ];
   var TIME_FORMATS = [["24h", "21:00"], ["12h", "9:00 PM"]];
   var LOGO_SIDES = [["right", "right"], ["left", "left"]];
-  var SNAP_DISTANCE = 8; // canvas pixels
+  var SNAP_DISTANCE = 8; // screen pixels, converted to canvas pixels per drag
   var PREVIEW_DELAY = 500; // ms after the last change
   var PLACEHOLDERS =
     "{title} {date} {start_time} {location} {genre} {notes} {timezone} {dj_count}";
@@ -191,6 +191,7 @@
     box.focus();
     event.preventDefault();
     box.setPointerCapture(event.pointerId);
+    var scale = canvas.getBoundingClientRect().width / CANVAS_W;
     drag = {
       element: element,
       resize: event.target.classList.contains("grip"),
@@ -200,7 +201,8 @@
       y: element.y,
       w: element.w,
       h: element.h,
-      scale: canvas.getBoundingClientRect().width / CANVAS_W,
+      scale: scale,
+      snapDistance: SNAP_DISTANCE / scale, // canvas pixels
       lines: snapLines(element),
       used: {}, // lines that snapped in this drag ("x:540"), never snapped again
       held: { x: null, y: null }, // the snap each axis keeps while the pointer stays near
@@ -274,12 +276,12 @@
   // Returns how far to shift the box on one axis so that one of its own lines
   // (`positions`, before snapping) sits on a candidate line; 0 for no snap.
   // Each line snaps once per drag: it holds while the pointer stays within
-  // SNAP_DISTANCE and is used up once the box leaves it.
+  // SNAP_DISTANCE screen pixels and is used up once the box leaves it.
   function snap(axis, positions) {
     var held = drag.held[axis];
     if (held) {
       var shift = held.line - positions[held.index];
-      if (Math.abs(shift) <= SNAP_DISTANCE) {
+      if (Math.abs(shift) <= drag.snapDistance) {
         return shift;
       }
       drag.held[axis] = null;
@@ -288,7 +290,7 @@
     positions.forEach(function (position, index) {
       drag.lines[axis].forEach(function (line) {
         var distance = Math.abs(line - position);
-        if (distance <= SNAP_DISTANCE && !drag.used[axis + ":" + line] &&
+        if (distance <= drag.snapDistance && !drag.used[axis + ":" + line] &&
             (best === null || distance < best.distance)) {
           best = { line: line, index: index, distance: distance };
         }
@@ -717,20 +719,27 @@
     count.value = String(clamp(value, 1, MAX_PREVIEW_COUNT));
   }
 
+  // The test lineup and the event are not part of the template, but they change the
+  // preview: same debounced, single-flight path as template edits.
   minus.addEventListener("click", function () {
     setCount(testCount() - 1);
+    schedulePreview();
   });
   plus.addEventListener("click", function () {
     setCount(testCount() + 1);
+    schedulePreview();
   });
+  count.addEventListener("input", schedulePreview);
   count.addEventListener("change", function () {
     setCount(testCount());
+    schedulePreview();
   });
   eventPicker.addEventListener("change", function () {
     var sample = eventPicker.value === "";
     count.disabled = !sample;
     minus.disabled = !sample;
     plus.disabled = !sample;
+    schedulePreview();
   });
 
   function showStatus(text, ok) {
