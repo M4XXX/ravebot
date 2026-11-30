@@ -3,22 +3,28 @@
 The routes run against the real PosterPageService; the database layer (config values,
 templates, assets, events) is an in-memory fake.
 """
+import asyncio
+import io
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import aiohttp
 import disnake
 import pytest
+from PIL import Image
 
 from bot.context import BotContext
 from bot.db import config as db_config
 from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
+from bot.poster.template import default_template, to_json
 from bot.services import poster_settings
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
+from bot.services.posters import PosterService
 from bot.ui import texts
+from bot.web import poster_service as web_poster_service
 from bot.web.auth import SessionManager
 from bot.web.poster_service import (
     CHANNEL_FORMAT,
@@ -45,6 +51,8 @@ class Store:
         self.config: dict[str, str] = {}
         self.template: str | None = None
         self.assets: list[AssetInfo] = []
+        self.latest = None
+        self.copy: bytes | None = None
 
     async def get_value(self, db, guild_id, key):
         return self.config.get(key)
@@ -63,6 +71,18 @@ class Store:
 
     async def list_events(self, db, include_past=False):
         return []
+
+    async def save_template(self, db, guild_id, raw):
+        self.template = raw
+
+    async def load_assets(self, db, guild_id):
+        return []
+
+    async def latest_poster(self, db, event_id):
+        return self.latest
+
+    async def get_background_copy(self, db, poster_id):
+        return self.copy
 
 
 def _text_channel(channel_id: int, name: str, ok: bool = True, history: bool = True):
@@ -94,14 +114,31 @@ def _bot() -> MagicMock:
     return bot
 
 
+class FakeBackgrounds:
+    def __init__(self) -> None:
+        self.image: bytes | None = None
+        self.asked: list[tuple[int, int]] = []
+
+    async def newest(self, guild_id, channel_id):
+        self.asked.append((guild_id, channel_id))
+        return self.image
+
+
 class PosterFake(FakeService):
     """The test_app FakeService (dashboard) plus the real poster page service."""
 
     def __init__(self, bot=None, intent: bool = True) -> None:
         super().__init__()
         ctx = BotContext(config=MagicMock(), db=object(), poster_intent=intent)
+        self.backgrounds = FakeBackgrounds()
+        ctx.poster_service = PosterService(ctx, bot or _bot(), self.backgrounds)
+        self.changed = 0
+        ctx.poster_service.notify_changed = self._changed
         self.poster = PosterPageService(ctx, bot or _bot())
         self.paused: str | None = None
+
+    def _changed(self) -> None:
+        self.changed += 1
 
     def maintenance(self):
         return self.paused
@@ -112,7 +149,10 @@ def store(monkeypatch) -> Store:
     s = Store()
     for name in ("get_value", "set_value", "delete_value"):
         monkeypatch.setattr(db_config, name, getattr(s, name))
-    for name in ("get_template", "list_assets"):
+    for name in (
+        "get_template", "list_assets", "save_template", "load_assets", "latest_poster",
+        "get_background_copy",
+    ):
         monkeypatch.setattr(db_posters, name, getattr(s, name))
     monkeypatch.setattr(db_events, "list_events", s.list_events)
     return s
@@ -132,7 +172,13 @@ def _session():
     return sessions, headers, csrf
 
 
-ROUTES = [("GET", "/poster"), ("POST", "/poster/settings")]
+ROUTES = [
+    ("GET", "/poster"),
+    ("POST", "/poster/settings"),
+    ("POST", "/poster/preview"),
+    ("POST", "/poster/template/save"),
+    ("POST", "/poster/template/reset"),
+]
 
 
 @pytest.mark.parametrize(("method", "path"), ROUTES)
@@ -179,7 +225,8 @@ async def test_page_shows_switches_channel_and_missing_requirements(store) -> No
     lowered = text.lower()
     assert "<script" not in lowered and " onclick" not in lowered
     for name, value in HEADERS.items():
-        assert resp.headers.get(name) == value
+        if name != "Content-Security-Policy":
+            assert resp.headers.get(name) == value
 
 
 async def test_page_with_all_requirements_met(store) -> None:
@@ -284,3 +331,199 @@ async def test_announcement_channel_is_checked_for_requirements(store) -> None:
     data = await PosterFake().poster.page_data()
     assert data is not None
     assert any("Send Messages" in line and "#blind" in line for line in data.missing)
+
+
+# --- preview, save, reset -----------------------------------------------------------------
+
+TEMPLATE = to_json(default_template())
+
+
+async def _post(service, path, sessions, headers, csrf, **fields):
+    async with make_client(service, sessions) as client:
+        resp = await client.post(path, headers=headers, data=_form(csrf, **fields))
+        return resp, await resp.read()
+
+
+async def test_preview_default_is_a_1080x1920_jpeg(store) -> None:
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    resp, body = await _post(
+        service, "/poster/preview", sessions, headers, csrf, template=TEMPLATE
+    )
+    assert resp.status == 200 and resp.content_type == "image/jpeg"
+    image = Image.open(io.BytesIO(body))
+    assert image.format == "JPEG" and image.size == (1080, 1920)
+    assert service.backgrounds.asked == []  # no image channel set
+
+
+@pytest.mark.parametrize("count", ["1", "2", "20", "100"])
+async def test_preview_counts_work(store, count) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf, template=TEMPLATE, count=count
+    )
+    assert resp.status == 200 and Image.open(io.BytesIO(body)).size == (1080, 1920)
+
+
+@pytest.mark.parametrize("count", ["0", "101", "x", "-1"])
+async def test_preview_bad_counts_refused(store, count) -> None:
+    sessions, headers, csrf = _session()
+    resp, _ = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf, template=TEMPLATE, count=count
+    )
+    assert resp.status == 400
+
+
+async def test_preview_uses_newest_collected_image(store) -> None:
+    store.config[CHANNEL] = str(IMAGES)
+    service = PosterFake()
+    buffer = io.BytesIO()
+    Image.new("RGB", (1080, 1920), (255, 0, 0)).save(buffer, "JPEG")
+    service.backgrounds.image = buffer.getvalue()
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/preview", sessions, headers, csrf, template=TEMPLATE, count="1"
+    )
+    assert resp.status == 200 and service.backgrounds.asked == [(GUILD_ID, IMAGES)]
+    pixel = Image.open(io.BytesIO(body)).convert("RGB").getpixel((2, 2))
+    assert pixel[0] > pixel[1] + 50  # reddish: the image is the background
+
+
+async def test_preview_invalid_template_is_400_and_stores_nothing(store) -> None:
+    store.template = "stored"
+    sessions, headers, csrf = _session()
+    for raw in ("not json", "{}"):
+        resp, body = await _post(
+            PosterFake(), "/poster/preview", sessions, headers, csrf, template=raw
+        )
+        assert resp.status == 400 and resp.content_type == "text/plain" and body
+    assert store.template == "stored"
+
+
+async def test_preview_unknown_event_refused(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, _ = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf, template=TEMPLATE, event="nope"
+    )
+    assert resp.status == 400
+
+
+@pytest.mark.parametrize(
+    "path", ["/poster/preview", "/poster/template/save", "/poster/template/reset"]
+)
+async def test_oversized_body_is_413(store, path) -> None:
+    store.template = "stored"
+    sessions, headers, csrf = _session()
+    resp, _ = await _post(
+        PosterFake(), path, sessions, headers, csrf, template="x" * (65 * 1024)
+    )
+    assert resp.status == 413 and store.template == "stored"
+
+
+async def test_concurrent_previews_do_not_overlap(store, monkeypatch) -> None:
+    import time
+
+    running = 0
+    peak = 0
+
+    def slow_render(*args):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        time.sleep(0.05)
+        running -= 1
+        return b"jpeg"
+
+    monkeypatch.setattr(web_poster_service, "render", slow_render)
+    service = PosterFake()
+    results = await asyncio.gather(
+        *(service.poster.preview(TEMPLATE, "1", "") for _ in range(4))
+    )
+    assert results == [b"jpeg"] * 4 and peak == 1
+
+
+async def test_save_asks_first_and_names_the_count(store, monkeypatch) -> None:
+    service = PosterFake()
+
+    async def affected(template):
+        return 3
+
+    monkeypatch.setattr(service.poster._ctx.poster_service, "affected_events", affected)
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf, template=TEMPLATE
+    )
+    text = body.decode()
+    assert resp.status == 200 and "3 upcoming events" in text
+    assert 'name="confirm" value="1"' in text and 'name="template"' in text
+    assert 'action="/poster/template/save"' in text
+    lowered = text.lower()
+    assert "<script" not in lowered and " onclick" not in lowered
+    assert store.template is None and service.changed == 0
+
+
+async def test_save_with_confirm_stores_and_notifies(store) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/poster/template/save", headers=headers, allow_redirects=False,
+            data=_form(csrf, template=TEMPLATE, confirm="1"),
+        )
+        assert resp.status == 303 and resp.headers["Location"] == "/poster?done=template-saved"
+        page = await (await client.get("/poster?done=template-saved", headers=headers)).text()
+    assert store.template == TEMPLATE and service.changed == 1
+    assert web_poster_service.TEMPLATE_SAVED in page
+
+
+async def test_save_invalid_template_is_400_and_unchanged(store) -> None:
+    store.template = "stored"
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    for fields in ({"template": "nope", "confirm": "1"}, {"template": "nope"}, {"confirm": "1"}):
+        resp, _ = await _post(
+            service, "/poster/template/save", sessions, headers, csrf, **fields
+        )
+        assert resp.status == 400
+    assert store.template == "stored" and service.changed == 0
+
+
+async def test_reset_asks_then_stores_default(store) -> None:
+    store.template = "custom"
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    resp, body = await _post(service, "/poster/template/reset", sessions, headers, csrf)
+    assert resp.status == 200 and "upcoming" in body.decode() and store.template == "custom"
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/poster/template/reset", headers=headers, allow_redirects=False,
+            data=_form(csrf, confirm="1"),
+        )
+    assert resp.status == 303 and resp.headers["Location"] == "/poster?done=template-reset"
+    assert store.template == TEMPLATE and service.changed == 1
+
+
+async def test_template_writes_refused_during_maintenance(store) -> None:
+    service = PosterFake()
+    service.paused = "A backup is being restored."
+    sessions, headers, csrf = _session()
+    resp, _ = await _post(
+        service, "/poster/template/save", sessions, headers, csrf,
+        template=TEMPLATE, confirm="1",
+    )
+    assert resp.status == 503 and store.template is None
+
+
+async def test_csp_allows_the_editor_script_on_the_poster_page_only(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        poster = (await client.get("/poster", headers=headers)).headers
+        home = (await client.get("/", headers=headers)).headers
+        other = (await client.get("/announcements", headers=headers)).headers
+    csp = poster["Content-Security-Policy"]
+    assert "script-src 'self'" in csp and "connect-src 'self'" in csp
+    assert "img-src 'self' blob: https://cdn.discordapp.com" in csp
+    assert "default-src 'none'" in csp and "form-action 'self'" in csp
+    assert home["Content-Security-Policy"] == HEADERS["Content-Security-Policy"]
+    assert other["Content-Security-Policy"] == HEADERS["Content-Security-Policy"]
+    assert "script-src" not in home["Content-Security-Policy"]

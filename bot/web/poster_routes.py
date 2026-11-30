@@ -3,14 +3,26 @@ from typing import Any
 
 from aiohttp import web
 
+from bot.poster.template import TemplateError, default_template, to_json
 from bot.results import ActionResult
 from bot.ui import texts
 from bot.web.app import _field, _html, _maintenance, _read_form, _redirect
 from bot.web.pages import render_notice
-from bot.web.poster_page import render_poster
-from bot.web.poster_service import SETTINGS_SAVED
+from bot.web.poster_page import render_poster, render_template_confirm
+from bot.web.poster_service import (
+    SETTINGS_SAVED,
+    TEMPLATE_CHECK_FAILED,
+    TEMPLATE_RESET,
+    TEMPLATE_SAVED,
+    PreviewError,
+)
 
-_DONE = {"settings-saved": SETTINGS_SAVED}
+_DONE = {
+    "settings-saved": SETTINGS_SAVED,
+    "template-saved": TEMPLATE_SAVED,
+    "template-reset": TEMPLATE_RESET,
+}
+NO_TEMPLATE = "The template text is missing. Reload the page and try again."
 _SETTING_FIELDS = ("channel", "enabled", "general", "start")
 
 
@@ -42,5 +54,58 @@ def register(app: web.Application, service: Any) -> None:
             return _redirect("/poster?done=settings-saved")
         return await page(request, result, 200 if result.ok else 400, settings_values=values)
 
+    def _text(message: str, status: int) -> web.Response:
+        return web.Response(text=message, status=status, content_type="text/plain")
+
+    async def post_preview(request: web.Request) -> web.Response:
+        form = await _read_form(request)
+        raw = _field(form, "template")
+        if raw is None:
+            return _text(NO_TEMPLATE, 400)
+        try:
+            jpeg = await service.poster.preview(
+                raw, _field(form, "count") or "", _field(form, "event") or ""
+            )
+        except (TemplateError, PreviewError) as exc:
+            return _text(str(exc), 400)
+        return web.Response(body=jpeg, content_type="image/jpeg")
+
+    async def store(request: web.Request, action: str) -> web.Response:
+        if refused := _maintenance(service):
+            return await page(request, refused, 503)
+        form = await _read_form(request)
+        if action == "reset":
+            raw = to_json(default_template())
+        else:
+            text = _field(form, "template")
+            if text is None:
+                return await page(request, ActionResult(False, NO_TEMPLATE), 400)
+            raw = text
+        try:
+            template = service.poster.parse_template(raw)
+        except TemplateError as exc:
+            return await page(request, ActionResult(False, str(exc)), 400)
+        if _field(form, "confirm") != "1":
+            affected = await service.poster.affected(template)
+            if affected is None:
+                return await page(request, ActionResult(False, TEMPLATE_CHECK_FAILED), 500)
+            shown = None if action == "reset" else to_json(template)
+            return _html(
+                render_template_confirm(request["session"].csrf, action, affected, shown)
+            )
+        result = await service.poster.store_template(template)
+        if result.ok:
+            return _redirect(f"/poster?done=template-{'reset' if action == 'reset' else 'saved'}")
+        return await page(request, result, 500)
+
+    async def post_save(request: web.Request) -> web.Response:
+        return await store(request, "save")
+
+    async def post_reset(request: web.Request) -> web.Response:
+        return await store(request, "reset")
+
     app.router.add_get("/poster", get_poster)
+    app.router.add_post("/poster/preview", post_preview)
+    app.router.add_post("/poster/template/save", post_save)
+    app.router.add_post("/poster/template/reset", post_reset)
     app.router.add_post("/poster/settings", post_settings)

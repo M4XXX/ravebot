@@ -2,6 +2,7 @@
 
 The first server is the only one the bot serves (as for the announcements page).
 """
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -13,8 +14,10 @@ from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
 from bot.notion.models import EventInfo
+from bot.poster.data import sample_data
 from bot.poster.fonts import BUILTIN_IDS
-from bot.poster.template import TemplateError, default_template, from_json, to_json
+from bot.poster.render import render
+from bot.poster.template import Template, TemplateError, default_template, from_json, to_json
 from bot.results import ActionResult
 from bot.services import poster_settings
 from bot.services.announcement_template import GENERAL, START
@@ -31,6 +34,19 @@ NO_TEXT_CHANNEL = "There is no text channel with this ID on the server."
 CHANNEL_UNREADABLE = "I cannot read the history of this channel: {missing}"
 SETTINGS_SAVED = "Poster settings saved."
 SAVE_FAILED = "The poster settings could not be saved. Please try again."
+TEMPLATE_SAVED = "Poster template saved."
+TEMPLATE_RESET = "Poster template reset to the default."
+TEMPLATE_SAVE_FAILED = "The poster template could not be saved. Please try again."
+TEMPLATE_CHECK_FAILED = "The poster template could not be checked. Please try again."
+PREVIEW_COUNT = "The number of DJs must be a number from 1 to 100."
+PREVIEW_NO_EVENT = "This event no longer exists."
+PREVIEW_FAILED = "The preview could not be made. Please try again."
+DEFAULT_PREVIEW_COUNT = 6
+MAX_PREVIEW_COUNT = 100
+
+
+class PreviewError(ValueError):
+    """The preview input is refused; the text is shown to the admin."""
 
 
 @dataclass(frozen=True)
@@ -50,6 +66,7 @@ class PosterPageService:
     def __init__(self, ctx: BotContext, bot: Any) -> None:
         self._ctx = ctx
         self._bot = bot
+        self._preview_lock = asyncio.Lock()  # one preview renders at a time
 
     def _target(self) -> tuple[Any, Any] | None:
         """(db, guild) of the first server, or None while the bot is not ready."""
@@ -154,3 +171,99 @@ class PosterPageService:
             logger.exception("Could not save the poster settings")
             return ActionResult(False, SAVE_FAILED)
         return ActionResult(True, SETTINGS_SAVED)
+
+    # --- template -----------------------------------------------------------
+
+    @staticmethod
+    def parse_template(raw: str) -> Template:
+        """The template of the editor text; raises TemplateError."""
+        return from_json(raw)
+
+    async def affected(self, template: Template) -> int | None:
+        """How many events get a new review with this template, None on failure."""
+        poster_service = self._ctx.poster_service
+        if poster_service is None:
+            return 0
+        try:
+            return await poster_service.affected_events(template)
+        except Exception:
+            logger.exception("Could not count the events a poster template changes")
+            return None
+
+    async def store_template(self, template: Template) -> ActionResult:
+        """Store the template and schedule the posters to be checked again."""
+        target = self._target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            await db_posters.save_template(db, guild.id, to_json(template))
+        except Exception:
+            logger.exception("Could not save the poster template")
+            return ActionResult(False, TEMPLATE_SAVE_FAILED)
+        if self._ctx.poster_service is not None:
+            self._ctx.poster_service.notify_changed()
+        return ActionResult(True, TEMPLATE_SAVED)
+
+    # --- preview ------------------------------------------------------------
+
+    @staticmethod
+    def _count(raw: str) -> int | None:
+        text = raw.strip()
+        if not text:
+            return None
+        if not (text.isascii() and text.isdigit()) or not 1 <= int(text) <= MAX_PREVIEW_COUNT:
+            raise PreviewError(PREVIEW_COUNT)
+        return int(text)
+
+    async def _background(self, db: Any, guild: Any, event_id: str | None) -> bytes | None:
+        """The event's stored background, else the newest collected image, else None."""
+        try:
+            if event_id:
+                latest = await db_posters.latest_poster(db, event_id)
+                if latest is not None:
+                    copy = await db_posters.get_background_copy(db, latest.id)
+                    if copy:
+                        return copy
+            poster_service = self._ctx.poster_service
+            settings = await poster_settings.load(db, guild.id, self._ctx.poster_intent)
+            if poster_service is not None and settings.channel_id is not None:
+                return await poster_service.backgrounds.newest(guild.id, settings.channel_id)
+        except Exception:
+            logger.warning("Poster preview: no background available", exc_info=True)
+        return None
+
+    async def preview(self, raw_template: str, raw_count: str, event_id: str) -> bytes:
+        """The preview JPEG. Raises TemplateError and PreviewError for refused input.
+
+        A count shows that many sample DJs; otherwise the chosen event; with neither,
+        6 samples. Renders one at a time, outside the event loop.
+        """
+        template = from_json(raw_template)
+        count = self._count(raw_count)
+        target = self._target()
+        poster_service = self._ctx.poster_service
+        if target is None or poster_service is None:
+            raise PreviewError(texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        async with self._preview_lock:
+            event = None
+            if count is None and event_id:
+                events = await db_events.list_events(db)
+                event = next((e for e in events if e.page_id == event_id), None)
+                if event is None:
+                    raise PreviewError(PREVIEW_NO_EVENT)
+            try:
+                parts = await poster_service.preview_inputs(template, event)
+                if parts is None:
+                    raise PreviewError(texts.SCHEDULE_NOT_READY)
+                data, assets, fonts = parts
+                if data is None:
+                    data = sample_data(count or DEFAULT_PREVIEW_COUNT, template)
+                background = await self._background(db, guild, event_id if event else None)
+                return await asyncio.to_thread(render, data, template, background, assets, fonts)
+            except PreviewError:
+                raise
+            except Exception:
+                logger.exception("Poster preview failed")
+                raise PreviewError(PREVIEW_FAILED) from None

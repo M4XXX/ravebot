@@ -59,3 +59,25 @@ def render_poster(
         f"{_message(message)}"
         f"{_settings_card(data, csrf, settings_values)}"
     )
+
+
+def render_template_confirm(
+    csrf: str, action: str, affected: int, template_json: str | None
+) -> str:
+    """Ask before a template is stored: ``action`` is "save" or "reset"."""
+    noun = "event" if affected == 1 else "events"
+    verb = "Save this template" if action == "save" else "Reset the template to the default"
+    hidden = (
+        f'<input type="hidden" name="template" value="{_e(template_json)}">'
+        if template_json is not None
+        else ""
+    )
+    return _page(
+        f'<div class="top"><div class="brand">{_BRAND}</div></div>'
+        f'<section class="card"><h3>{_e(verb)}?</h3>'
+        f"<p>{affected} upcoming {noun} will get a new poster for review.</p>"
+        f'<form method="post" action="/poster/template/{_e(action)}">{_csrf_field(csrf)}'
+        f'<input type="hidden" name="confirm" value="1">{hidden}'
+        '<div class="actions"><button class="btn" type="submit">Confirm</button>'
+        '<a class="btn g" href="/poster">Cancel</a></div></form></section>'
+    )

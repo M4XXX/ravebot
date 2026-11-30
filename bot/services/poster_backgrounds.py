@@ -223,6 +223,24 @@ class BackgroundService:
                 return choice.attachment_id, data
         return None
 
+    async def newest(self, guild_id: int, channel_id: int) -> bytes | None:
+        """The newest usable image of the channel as a prepared JPEG, for previews.
+
+        Does not mark it used; None if there is none or it cannot be loaded now.
+        Database errors are raised.
+        """
+        ok = [
+            b
+            for b in await posters.list_backgrounds(self._db, guild_id)
+            if b.channel_id == channel_id and b.state == "ok"
+        ]
+        if not ok:
+            return None
+        newest = max(ok, key=lambda b: b.posted_at)
+        skip = {b.attachment_id for b in ok if b is not newest}
+        taken = await self.take(guild_id, channel_id, skip, set())
+        return None if taken is None else taken[1]
+
     async def _load(self, channel: Any, background: Background) -> bytes:
         """Fetch, download and prepare one image.
 

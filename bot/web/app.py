@@ -90,7 +90,7 @@ TEMPLATE_PATHS = frozenset(
     f"/announcements/templates/{kind}/{action}"
     for kind in ANN_KINDS
     for action in ("check", "save")
-)
+) | {"/poster/preview", "/poster/template/save", "/poster/template/reset"}
 _DONE_TEXT = {
     "defaults-saved": "The defaults are saved.",
     "rule-added": "The rule was added.",
@@ -135,6 +135,13 @@ SECURITY_HEADERS = {
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
 }
+
+# The Poster page runs its editor script (its own file) and shows previews as blob images.
+POSTER_PAGE_PATH = "/poster"
+POSTER_CSP = SECURITY_HEADERS["Content-Security-Policy"].replace(
+    "img-src https://cdn.discordapp.com;",
+    "script-src 'self'; connect-src 'self'; img-src 'self' blob: https://cdn.discordapp.com;",
+)
 
 _PUBLIC = {("GET", "/login"), ("HEAD", "/login"), ("POST", "/login")}
 _SAFE_METHODS = {"GET", "HEAD"}
@@ -196,6 +203,8 @@ async def security_middleware(request: web.Request, handler: Handler) -> web.Str
         logger.exception("Admin page request failed: %s %s", request.method, request.path)
         resp = _html(render_notice("Something went wrong. Try again."), 500)
     resp.headers.update(SECURITY_HEADERS)
+    if request.path == POSTER_PAGE_PATH:
+        resp.headers["Content-Security-Policy"] = POSTER_CSP
     return resp
 
 

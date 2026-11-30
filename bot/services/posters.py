@@ -831,6 +831,20 @@ class PosterService:
             return None
         return disnake.File(io.BytesIO(image), filename=FILENAME)
 
+    async def preview_inputs(
+        self, template: Template, event: EventInfo | None
+    ) -> tuple[PosterData | None, dict[str, bytes], FontLibrary] | None:
+        """(data of the event or None, club assets, fonts) for the editor preview.
+
+        None while there is no server. Database errors are raised.
+        """
+        guild = self._guild()
+        if guild is None:
+            return None
+        inputs = await self._inputs(guild.id, template)
+        data = None if event is None else (await self._content(event, inputs))[0]
+        return data, inputs.assets, inputs.fonts
+
     async def affected_events(self, template: Template) -> int:
         """How many upcoming fully booked events get a new review with this template."""
         guild = self._guild()
