@@ -642,8 +642,8 @@ Only admins can press the buttons; others get a private refusal.
 - **Elements.** A list of the poster elements with a switch each (title, date, lineup and so on) and up to 10 text boxes of your own. Click or drag a box on the canvas (9:16, the last real preview is the background); the settings of the selected element are text, font, colour, size and X, Y, width and height. Arrow keys move the selected box by 1 px, Shift plus arrow by 10 px.
 - **Lineup.** Name and detail fonts, the largest name size, time format, genre, logos, logo side and the DJ count from which the lineup uses two columns.
 - **Whole poster.** Darkening of the background and a text outline.
-- **Preview.** **Test with N DJs** (1 to 100) shows how a long lineup fits; pick an event to preview its data, or press **Real preview** to render with a real background.
-- **Save and reset.** **Save** asks for a confirmation that names the affected events. **Reset to the default layout** restores the default template. Leaving the page with unsaved changes asks first.
+- **Preview.** Set a number of test DJs (1 to 100, default 6) with the event picker on **Sample DJs**, or pick an event, then press **Real preview** to render with a real background. A picked event wins over the count.
+- **Save and reset.** **Save** asks for a confirmation that names the affected events. **Reset** restores the default layout; it also asks for a confirmation that names the affected events. Leaving the page with unsaved changes asks first.
 - **Uploads.** Club logo and QR code (PNG or JPEG, processed like DJ logos) and fonts (TTF or OTF, up to 5 MB each, at most 10, checked on upload). You are responsible for the licence of every font you upload; the bot does not check it. If you remove a font that the template uses, the poster falls back to Michroma.
 
 **Commands** (admins only, answers are private):
