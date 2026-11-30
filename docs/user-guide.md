@@ -643,7 +643,7 @@ Only admins can press the buttons; others get a private refusal.
 - **Lineup.** Name and detail fonts, the largest name size, time format, genre, logos, logo side and the DJ count from which the lineup uses two columns.
 - **Whole poster.** Darkening of the background and a text outline.
 - **Preview.** Set a number of test DJs (1 to 100, default 6) with the event picker on **Sample DJs**, or pick an event, then press **Real preview** to render with a real background. A picked event wins over the count.
-- **Save and reset.** **Save** asks for a confirmation that names the affected events. **Reset** restores the default layout; it also asks for a confirmation that names the affected events. Leaving the page with unsaved changes asks first.
+- **Save and reset.** **Save** asks for a confirmation that shows how many upcoming events get a new poster. **Reset** restores the default layout and asks the same way. **Cancel** on the confirmation brings you back to the editor with your changes. Leaving the page with unsaved changes asks first.
 - **Uploads.** Club logo and QR code (PNG or JPEG, processed like DJ logos) and fonts (TTF or OTF, up to 5 MB each, at most 10, checked on upload). You are responsible for the licence of every font you upload; the bot does not check it. If you remove a font that the template uses, the poster falls back to Michroma.
 
 **Commands** (admins only, answers are private):
