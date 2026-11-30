@@ -190,3 +190,22 @@ Owner request: editing a DJ looks the same as adding one, with both previews, an
 - Both sub pages start with "← Back to announcements" (link to `/announcements`) and the shared top bar.
 - Existing POST routes keep their addresses; after a rule or template action the result shows on the sub page it belongs to (rules and general template → general; start template → start; settings → `/announcements`). Edit/remove rule confirmation Cancel links go to `/announcements/general`.
 - New GET routes in `tests/test_security_guard.py`.
+
+### B11. Rule lists redesign (owner chose design A, 2026-12-01)
+
+Applies to the posting rules on `/announcements/general` and the rules on `/schedule`. Mockup: `docs/superpowers/specs/2026-12-01-rules-and-fullscreen-mockup.html` (frames "A").
+
+- Card heading with a count badge: "Posting rules · N rules" / "Rules · N rules" ("1 rule" singular).
+- Rules in one framed list (`<ol>`), one row per rule, alternating row shading: a number chip (the rule's position, 1-based), the rule in plain words as the main line, a short second line, small Edit and Remove buttons on the right (existing routes).
+  - Announcement rule: main "N days before · HH:MM" ("On the day · HH:MM" for 0, "1 day before" singular); second line **(my call, kept by the owner)** when it posts for the next upcoming event, e.g. "Rave Night 05.12. → posted Wed 02.12. 18:00", in the bot's time zone; without an upcoming event the line is "No upcoming event".
+  - Schedule rule: main "Genre → Techno" / "Location → Warehouse 9"; second line "every 2nd event · starting with <event name and date>" (ordinal: every event / every 2nd / 3rd / 4th …).
+- Empty state: a dashed box with a short sentence of what no rules means (announcements: nothing is posted before events; schedule: events keep the defaults).
+- "Add a rule" in its own box with a header (title + the existing explanation), the existing labelled fields, and a footer bar with the "Add rule" button on the right, padded like the rest of the card. Field names, routes, checks and error handling unchanged.
+- Phone width: rows wrap, buttons go below the text.
+
+### A7. Poster editor full screen
+
+- A "⛶ Full screen" button above the canvas toggles full screen for the whole editor block (element list, canvas, settings) using the browser Fullscreen API on the editor container; where the API is unavailable, the same layout is shown as a fixed overlay covering the window.
+- In full screen the canvas is sized to the available height (keeping 9:16) with both side panels visible; a top bar holds "Real preview", "Save" and "✕ Exit full screen"; Esc exits.
+- Drag, resize, snapping (8 screen px, converted with the current scale), arrow keys and live preview work the same; the scale is recomputed on entering/leaving full screen and on window resize.
+- No inline script; DOM via createElement/textContent.
