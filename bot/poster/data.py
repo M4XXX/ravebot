@@ -144,11 +144,20 @@ _SAMPLE_NAMES = (
 )
 
 
-def sample_data(count: int, template: Template) -> PosterData:
-    """Poster content with count sample DJs (1 to 100) for previews."""
+def sample_data(
+    count: int, template: Template, *, guest: tuple[int, str, bytes | None] | None = None
+) -> PosterData:
+    """Poster content with count sample DJs (1 to 100) for previews.
+
+    `guest` = (slot number, name, logo) puts that DJ into one slot instead of the sample
+    DJ; without a logo the slot shows none.
+    """
     count = max(1, min(count, 100))
     slots = tuple(
-        SlotInfo(f"sample-{n}", n, f"sample-dj-{n}", _sample_name(n), n)
+        SlotInfo(
+            f"sample-{n}", n, f"sample-dj-{n}",
+            guest[1] if guest and guest[0] == n else _sample_name(n), n,
+        )
         for n in range(1, count + 1)
     )
     event = EventInfo(
@@ -166,7 +175,16 @@ def sample_data(count: int, template: Template) -> PosterData:
     )
     zone = get_timezone().key
     logos = {n: sample_logo(n) for n in range(1, count + 1)}
+    if guest:
+        logos.pop(guest[0], None)
+        if guest[2]:
+            logos[guest[0]] = guest[2]
     return build_poster_data(event, {}, logos, template, zone)
+
+
+def sample_data_with_dj(template: Template, name: str, logo: bytes | None) -> PosterData:
+    """Three sample slots with the new DJ in slot 2 between sample DJs 1 and 3."""
+    return sample_data(3, template, guest=(2, name, logo))
 
 
 _SAMPLE_COLORS = (

@@ -91,7 +91,9 @@ MAX_BACKUP = 512 * 1024 * 1024  # a backup file for /backup/import
 BACKUP_PATH = "/backup/import"
 APPLY_PATH = "/schedule/apply"
 MAX_APPLY = 64 * 1024  # 104 changes (52 events x 2 fields) as shown and pick fields
-UPLOAD_PATHS = frozenset({"/djs/add", "/djs/edit", "/poster/assets/add", BACKUP_PATH})
+UPLOAD_PATHS = frozenset(
+    {"/djs/add", "/djs/edit", "/djs/preview/poster", "/poster/assets/add", BACKUP_PATH}
+)
 # A template of up to 6000 characters, url-encoded: a BMP character of 3 UTF-8 bytes becomes
 # 9 bytes (%XX%XX%XX), so 6000 characters need at most 54000 bytes of the 64 KiB
 MAX_TEMPLATE = 64 * 1024
@@ -1016,6 +1018,9 @@ def create_app(
     from bot.web import poster_routes  # after this module: the routes use its helpers
 
     poster_routes.register(app, service)
+    from bot.web import dj_add
+
+    dj_add.register(app, service)
     app.router.add_get("/schedule", get_schedule)
     app.router.add_post("/schedule/defaults", post_schedule_defaults)
     app.router.add_post("/schedule/rules/add", post_rule_add)

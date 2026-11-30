@@ -103,6 +103,24 @@ vertical-align:top}
 .previews{display:flex;gap:12px;flex-wrap:wrap}
 .previews .card{flex:1 1 280px}
 .previews img{max-width:100%;border-radius:8px}
+.chk .row{margin:0 0 12px;padding:10px 12px;border:1px solid #4cd9a066;background:#4cd9a01f;
+border-radius:8px}
+.chk .row.warn{border-color:#ffb86b;background:#ffb86b1f}
+.dc{background:#313338;border-radius:8px;padding:12px 14px;color:#dbdee1;
+font-family:"gg sans","Segoe UI",sans-serif}
+.dc .bot{display:flex;gap:10px}
+.dc .bav{width:40px;height:40px;border-radius:50%;flex:none;
+background:linear-gradient(135deg,#7c5cff,#2ad4ff)}
+.dc .nm{font-weight:600;color:#fff}
+.dc .nm .bt{background:#5865f2;color:#fff;font-size:10px;padding:1px 4px;border-radius:3px;
+margin:0 4px}
+.dc .nm .when{font-size:11px;color:#949ba4;font-weight:400}
+.dc .em{margin-top:6px;border-left:4px solid #9d8cff;background:#2b2d31;border-radius:4px;
+padding:10px 12px;max-width:420px}
+.dc .em b{color:#fff}
+.dc .cols{display:grid;grid-template-columns:auto 1fr;gap:2px 18px;margin-top:8px;font-size:13.5px}
+.dc .cols .h{font-weight:700;color:#fff}
+.dc .new{background:#9d8cff33;border-radius:3px;padding:0 4px;color:#fff}
 .fld small{opacity:.6;font-size:11.5px;margin-top:4px;line-height:1.35}
 .sub{margin-top:16px;padding:14px 14px 4px;border:1px solid #9d8cff44;border-radius:8px;
 background:#9d8cff0f}
@@ -619,7 +637,7 @@ def render_dj_add(
         '<section class="card"><h3>Discord lineup preview</h3>'
         '<div data-dj-discord></div>'
         '<p class="muted">A mock of the public lineup message, not sent anywhere.</p></section>'
-        "</div>"
+        '</div><script src="/static/dj-add.js" defer></script>'
     )
 
 

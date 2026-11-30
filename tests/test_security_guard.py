@@ -171,7 +171,13 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             (route.method, route.resource.get_info().get("path"))
             for route in app.router.routes()
         }
-        wanted = {("GET", "/poster"), ("POST", "/poster/settings")}
+        wanted = {
+            ("GET", "/poster"),
+            ("POST", "/poster/settings"),
+            ("POST", "/djs/check"),
+            ("POST", "/djs/preview/poster"),
+            ("GET", "/static/dj-add.js"),
+        }
         assert wanted <= found
         for method, path in sorted(wanted):
             resp = await client.request(method, path, data={"csrf": "x"}, allow_redirects=False)

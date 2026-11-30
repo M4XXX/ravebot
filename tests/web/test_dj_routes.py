@@ -389,7 +389,7 @@ async def test_add_page_has_labelled_fields_and_hooks() -> None:
     assert "\u2190 Back to the DJ list" in text and 'href="/djs"' in text
     for hook in ("data-dj-check", "data-dj-poster", "data-dj-discord", 'type="file"'):
         assert hook in text
-    assert "dj-add.js" not in text and "onclick" not in text
+    assert "onclick" not in text
 
 
 async def test_refused_add_rerenders_the_add_page_with_values() -> None:

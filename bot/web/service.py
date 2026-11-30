@@ -41,6 +41,7 @@ from bot.services.announcement_template import (
 )
 from bot.services.dj_admin import parse_discord_id
 from bot.services.lineup import upcoming_event
+from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.sync.cycle import CONFIG_GUILD_ID, LAST_ERROR_KEY, LAST_RUN_KEY
 from bot.sync.notion_import import (
     PG_TRUTH_IMPORTED_KEY,
@@ -110,6 +111,15 @@ class UserInfo:
     name: str | None
     avatar_url: str | None
     on_server: bool
+
+
+@dataclass(frozen=True)
+class DiscordCheck:
+    """A Discord user as the Add a DJ page's Check button shows them."""
+
+    info: UserInfo
+    sees_channel: bool | None  # can see the DJ management channel; None: not a member / unknown
+    channel_name: str | None
 
 
 @dataclass(frozen=True)
@@ -667,6 +677,44 @@ class AdminPageService:
         user = await self._bot.fetch_user(user_id)
         name = clean_name(getattr(user, "global_name", None)) or clean_name(user.name)
         return UserInfo(user_id, name, _avatar_url(user), False)
+
+    async def check_discord_user(self, user_id: int) -> DiscordCheck | None:
+        """Look the user up (not cached). None: no Discord user has this ID.
+
+        Other lookup errors are raised. For a member of the server, `sees_channel` says
+        whether they can view the DJ management channel (None when none is set).
+        """
+        try:
+            info = await self._lookup(user_id)
+        except disnake.NotFound:
+            return None
+        if not info.on_server or not self._bot.guilds:
+            return DiscordCheck(info, None, None)
+        guild = self._bot.guilds[0]
+        channel = await self._management_channel(guild)
+        member = guild.get_member(user_id)
+        if member is None:
+            try:
+                member = await guild.fetch_member(user_id)
+            except (disnake.NotFound, disnake.HTTPException):
+                member = None
+        if channel is None or member is None:
+            return DiscordCheck(info, None, None)
+        name = getattr(channel, "name", None)
+        seen = bool(channel.permissions_for(member).view_channel)
+        return DiscordCheck(info, seen, name if isinstance(name, str) else None)
+
+    async def _management_channel(self, guild: Any) -> Any:
+        if self._ctx.db is None:
+            return None
+        try:
+            raw = await config_db.get_value(self._ctx.db, guild.id, MANAGEMENT_CHANNEL_KEY)
+            return guild.get_channel(int(raw)) if raw else None
+        except (ValueError, TypeError):
+            return None
+        except Exception:
+            logger.warning("Could not read the DJ management channel", exc_info=True)
+            return None
 
     async def list_admins(self) -> list[AdminRow]:
         registry = self._registry

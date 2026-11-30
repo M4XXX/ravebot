@@ -54,6 +54,11 @@ _LOGO_TEXT = {
 _LOGO_DEFAULT = "The logo could not be read. Use a PNG or JPEG under 5 MB."
 
 
+def logo_error_text(exc: LogoError) -> str:
+    """The text shown to an admin for an unusable DJ logo."""
+    return _LOGO_TEXT.get(exc.reason, _LOGO_DEFAULT)
+
+
 def _duplicate_text(exc: asyncpg.UniqueViolationError, name: str) -> str:
     if getattr(exc, "constraint_name", None) == "ux_djs_dj_name_norm":
         return f'There is already a DJ called "{name}".'
@@ -130,7 +135,7 @@ class DjAdminService:
         try:
             return await process_logo_async(data), None
         except LogoError as exc:
-            return None, _LOGO_TEXT.get(exc.reason, _LOGO_DEFAULT)
+            return None, logo_error_text(exc)
 
     # --- add ---
 
