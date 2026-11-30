@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The container image runs on Python 3.15 (was 3.13); CI tests on 3.15. Python 3.13 and newer still work for a local install.
 - Dependency updates: Alembic 1.20, SQLAlchemy 2.1 (now installed with its asyncio extra: SQLAlchemy 2.1 no longer pulls in greenlet, which the migrations need), asyncpg 0.32, disnake 2.12.2, httpx 0.29, python-dotenv 1.2.4 and the development tools.
 
 ## [1.3.0] - 2026-11-30

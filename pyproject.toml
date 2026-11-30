@@ -36,7 +36,7 @@ line-length = 100
 select = ["E", "F", "I", "UP"]
 
 [tool.pyright]
-pythonVersion = "3.13"
+pythonVersion = "3.15"
 typeCheckingMode = "basic"
 venvPath = "."
 venv = ".venv"

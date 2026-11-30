@@ -7,7 +7,7 @@
   <a href="https://github.com/M4XXX/ravebot/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/M4XXX/ravebot/ci.yml?branch=main&style=flat-square&label=tests"></a>
   <a href="https://github.com/M4XXX/ravebot/pkgs/container/ravebot"><img alt="Docker image" src="https://img.shields.io/badge/ghcr.io-m4xxx%2Fravebot-2ad4ff?style=flat-square&logo=docker&logoColor=white"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blueviolet?style=flat-square"></a>
-  <img alt="Python 3.13" src="https://img.shields.io/badge/python-3.13-3776ab?style=flat-square&logo=python&logoColor=white">
+  <img alt="Python 3.15" src="https://img.shields.io/badge/python-3.15-3776ab?style=flat-square&logo=python&logoColor=white">
   <img alt="disnake" src="https://img.shields.io/badge/discord-disnake-5865f2?style=flat-square&logo=discord&logoColor=white">
   <img alt="Notion" src="https://img.shields.io/badge/notion-API-000000?style=flat-square&logo=notion&logoColor=white">
   <img alt="PostgreSQL 16" src="https://img.shields.io/badge/postgresql-16-336791?style=flat-square&logo=postgresql&logoColor=white">
