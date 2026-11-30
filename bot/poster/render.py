@@ -7,7 +7,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from bot.poster.data import PosterData, SlotData
 from bot.poster.fonts import FontCache, FontLibrary
@@ -22,6 +22,9 @@ LOGO_MAX_SHARE = 0.35
 MIN_DETAIL = 7
 MIN_TEXT = 4  # smallest size any text shrinks to before it is cut or left out
 LINE_GAP = 2
+FROST_MARGIN = 12
+FROST_RADIUS = 16
+FROST_MAX_TINT = 0.6
 ELLIPSIS = "…"
 BOLD_TYPES = ("title", "subtitle")
 TEXT_TYPES = ("title", "date", "subtitle", "footer", "text")
@@ -51,6 +54,7 @@ class LineupLayout:
     rows: tuple[Box, ...]  # one "row" box per slot, columns top to bottom, left first
     show_logos: bool = True
     logo_side: str = "right"
+    detail_above: bool = False
 
     def parts(self, row: Box) -> tuple[Box, ...]:
         """The name, detail and (with logos) logo boxes of one row, all inside the row."""
@@ -68,11 +72,18 @@ class LineupLayout:
             name_h, detail_h = int(name_h * scale), int(detail_h * scale)
             block = name_h + LINE_GAP + detail_h
         top = row.y + max(0, (row.h - block) // 2)
-        boxes = [
-            Box("name", text_x, top, text_w, name_h),
-            Box("detail", text_x, min(top + name_h + LINE_GAP, row.y + row.h - detail_h),
-                text_w, detail_h),
-        ]
+        if self.detail_above:
+            boxes = [
+                Box("detail", text_x, top, text_w, detail_h),
+                Box("name", text_x, min(top + detail_h + LINE_GAP, row.y + row.h - name_h),
+                    text_w, name_h),
+            ]
+        else:
+            boxes = [
+                Box("name", text_x, top, text_w, name_h),
+                Box("detail", text_x, min(top + name_h + LINE_GAP, row.y + row.h - detail_h),
+                    text_w, detail_h),
+            ]
         if self.show_logos:
             boxes.append(Box("logo", logo_x, row.y + (row.h - logo) // 2, logo, logo))
         return tuple(boxes)
@@ -117,6 +128,7 @@ def lineup_layout(count: int, element: Element, style: LineupStyle) -> LineupLay
         rows=rows,
         show_logos=style.show_logos,
         logo_side=style.logo_side,
+        detail_above=style.detail_above,
     )
 
 
@@ -309,6 +321,35 @@ def _paste_fitted(
     canvas.paste(image, position, image)
 
 
+def _frost(canvas: Image.Image, element: Element) -> None:
+    """Blur and tint the element's box plus margin, with rounded corners."""
+    left = max(element.x - FROST_MARGIN, 0)
+    top = max(element.y - FROST_MARGIN, 0)
+    right = min(element.x + element.w + FROST_MARGIN, canvas.width)
+    bottom = min(element.y + element.h + FROST_MARGIN, canvas.height)
+    if right <= left or bottom <= top:
+        return
+    area = canvas.crop((left, top, right, bottom))
+    area = area.filter(ImageFilter.GaussianBlur(element.frost_blur))
+    tint = (255, 255, 255) if element.frost_tone > 0 else (0, 0, 0)
+    alpha = abs(element.frost_tone) / 100 * FROST_MAX_TINT
+    if alpha:
+        area = Image.blend(area, Image.new("RGB", area.size, tint), alpha)
+    # Drawn on the unclipped box so clipped edges at the canvas border stay square.
+    mask = Image.new("L", (right - left, bottom - top), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (
+            element.x - FROST_MARGIN - left,
+            element.y - FROST_MARGIN - top,
+            element.x + element.w + FROST_MARGIN - 1 - left,
+            element.y + element.h + FROST_MARGIN - 1 - top,
+        ),
+        radius=FROST_RADIUS,
+        fill=255,
+    )
+    canvas.paste(area, (left, top), mask)
+
+
 # --- poster ---
 
 def render(
@@ -333,6 +374,9 @@ def render_image(
 ) -> Image.Image:
     """The poster as an RGB image of CANVAS size."""
     canvas = _background(background, template.darken)
+    for element in template.elements:
+        if element.enabled and element.frost:
+            _frost(canvas, element)
     draw = ImageDraw.Draw(canvas)
     text = _Text(fonts, template.outline)
     for element in template.elements:

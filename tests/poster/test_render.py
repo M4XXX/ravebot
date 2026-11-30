@@ -210,3 +210,100 @@ def test_fitting_loads_few_font_sizes(fonts: FontLibrary):
         finals.add(line.size)
     jp_sizes = {size for font_id, size in text.cache if font_id == "noto_sans_jp"}
     assert len(jp_sizes) <= len(finals) + 2, (sorted(jp_sizes), sorted(finals))
+
+
+# --- frosted glass and detail above ---
+
+def _noise_png() -> bytes:
+    import random
+
+    rng = random.Random(1)
+    image = Image.new("RGB", CANVAS)
+    image.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256))
+                   for _ in range(CANVAS[0] * CANVAS[1])])
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+def _with_element(template, element_id: str, **changes):
+    elements = tuple(
+        replace(e, **changes) if e.id == element_id else e for e in template.elements
+    )
+    return replace(template, elements=elements)
+
+
+def _frost_target(template):
+    return next(e for e in template.elements if e.type == "date")
+
+
+def _region(image: Image.Image, box: tuple[int, int, int, int]) -> Image.Image:
+    return image.crop(box)
+
+
+def test_frost_changes_only_the_frosted_area(fonts: FontLibrary):
+    base = default_template()
+    target = _frost_target(base)
+    background = _noise_png()
+    plain = render_image(sample_data(8, base), base, background, {}, fonts)
+    frosted = render_image(
+        sample_data(8, base), _with_element(base, target.id, frost=True), background, {}, fonts
+    )
+    margin = 12
+    area = (target.x - margin, target.y - margin,
+            target.x + target.w + margin, target.y + target.h + margin)
+    from PIL import ImageChops
+
+    diff = ImageChops.difference(plain, frosted)
+    assert diff.getbbox() is not None
+    left, top, right, bottom = diff.getbbox()
+    assert left >= area[0] and top >= area[1] and right <= area[2] and bottom <= area[3]
+    centre = (target.x + target.w // 2, target.y + 4, target.x + target.w // 2 + 20, target.y + 24)
+    assert _region(plain, centre).tobytes() != _region(frosted, centre).tobytes()
+
+
+def test_frost_tone_brightens_and_darkens(fonts: FontLibrary):
+    from PIL import ImageStat
+
+    base = default_template()
+    target = _frost_target(base)
+    background = _noise_png()
+    box = (target.x, target.y, target.x + target.w, target.y + target.h)
+
+    def mean(tone: int) -> float:
+        template = _with_element(base, target.id, frost=True, frost_tone=tone)
+        image = render_image(sample_data(8, base), template, background, {}, fonts)
+        return ImageStat.Stat(image.crop(box).convert("L")).mean[0]
+
+    assert mean(100) > mean(-100)
+
+
+def test_frost_at_canvas_edge_is_clipped(fonts: FontLibrary):
+    base = default_template()
+    target = _frost_target(base)
+    template = _with_element(base, target.id, frost=True, x=0, y=0, w=300, h=100)
+    image = render_image(sample_data(8, base), template, _noise_png(), {}, fonts)
+    assert image.size == CANVAS
+
+
+def test_disabled_element_has_no_frost(fonts: FontLibrary):
+    base = default_template()
+    target = _frost_target(base)
+    background = _noise_png()
+    off = _with_element(base, target.id, enabled=False)
+    off_frost = _with_element(base, target.id, enabled=False, frost=True)
+    a = render_image(sample_data(8, base), off, background, {}, fonts)
+    b = render_image(sample_data(8, base), off_frost, background, {}, fonts)
+    assert a.tobytes() == b.tobytes()
+
+
+def test_detail_above_puts_detail_box_over_name():
+    element, style = _lineup()
+    row = lineup_layout(4, element, style).rows[0]
+    default = {p.kind: p for p in lineup_layout(4, element, style).parts(row)}
+    assert default["name"].y < default["detail"].y
+    above_layout = lineup_layout(4, element, replace(style, detail_above=True))
+    above = {p.kind: p for p in above_layout.parts(row)}
+    assert above["detail"].y < above["name"].y
+    assert (above["detail"].h, above["name"].h) == (default["detail"].h, default["name"].h)
+    assert above["name"].y - (above["detail"].y + above["detail"].h) == 2
