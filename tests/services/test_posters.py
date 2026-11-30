@@ -1289,3 +1289,37 @@ async def test_a_change_undone_before_it_settled_renders_nothing(env, monkeypatc
     env.rename_dj("ev1", "Typo")  # a new change waits its own settle time
     await env.service.reconcile()
     assert len(env.repo.versions("ev1")) == 1
+
+
+async def test_a_version_on_a_final_announcement_stays_blockable_until_the_end(env) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    v1 = env.repo.versions("ev1")[0]
+    env.repo.posts = [_shown(v1.id, state="ended")]  # general post final at the start
+    env.rename_dj("ev1", "DJ Renamed")
+    await env.service.reconcile()
+    v1, v2 = env.repo.versions("ev1")
+    assert v1.review_closed is False and v2.review_closed is False
+    assert await env.service.vote(env.sent[0].id, ADMIN, "block") == texts.POSTER_VOTE_BLOCKED
+    env.repo.posts = [_shown(None, state="ended")]  # the picture was removed
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True
+
+
+async def test_a_closed_version_on_a_final_announcement_is_reopened(env) -> None:
+    v1 = await _closed_while_claimed(env)
+    env.repo.posts = [_shown(v1.id, state="ended")]
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is False
+    assert env.sent[0].edits[-1]["view"] is env.view
+
+
+async def test_a_final_announcement_does_not_keep_reviews_open_after_the_end(env) -> None:
+    env.add_event()
+    await env.service.reconcile()
+    v1 = env.repo.versions("ev1")[0]
+    env.repo.posts = [_shown(v1.id, state="ended")]
+    env.now = datetime.datetime(2026, 12, 6, 12, 0, tzinfo=get_timezone())  # after the end
+    await env.service.reconcile()
+    assert env.repo.versions("ev1")[0].review_closed is True
+    assert await env.service.vote(env.sent[0].id, ADMIN, "block") == texts.POSTER_REVIEW_CLOSED

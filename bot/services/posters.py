@@ -63,6 +63,7 @@ CLOSE_WINDOW_DAYS = 30
 VOTES = ("accept", "block")
 POSTED = "posted"
 CLAIMED = "claimed"
+ENDED = "ended"  # a final announcement: never edited again, but its picture is public
 FILENAME = "poster.jpg"
 
 _MISSING = "missing"
@@ -371,14 +372,16 @@ class PosterService:
         """Close outdated and ended reviews; reopen an outdated one that became public.
 
         A post being sent ("claimed") that carries a version shows it, too: the
-        version may become public any moment and must stay blockable.
+        version may become public any moment and must stay blockable. So does a
+        final ("ended") post, such as a general post after the event start: its
+        picture is removed on a block until the event is over.
         """
         versions = await db_posters.list_posters(self.db, event.page_id)
         if not versions:
             return
         ended = _over(event, now)
         mine = [p for p in posts if p.event_id == event.page_id and p.poster_id is not None]
-        posted = {p.poster_id for p in mine if p.state == POSTED}
+        posted = {p.poster_id for p in mine if p.state in (POSTED, ENDED)}
         shown = posted | {p.poster_id for p in mine if p.state == CLAIMED}
         latest_id = versions[-1].id
         for poster in versions:
