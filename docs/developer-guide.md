@@ -419,7 +419,7 @@ Releases are built by GitHub Actions (see [section 7](#7-automated-releases)). B
 
 The Dockerfile uses a two-stage build:
 - **`builder` stage** - installs `uv` and resolves all runtime dependencies into `.venv`
-- **`runtime` stage** - `python:3.13-slim` with `.venv` copied in, running as non-root user `ravebot`
+- **`runtime` stage** - `python:3.13.18-slim` with `.venv` copied in, running as non-root user `ravebot`. The base images and the uv image are pinned to exact versions so a release build is repeatable; Dependabot proposes updates
 - **CMD**: `python -m bot.main`
 
 ```bash
@@ -533,7 +533,7 @@ Two GitHub Actions workflows live in `.github/workflows/`:
 | `ci.yml` | push to `main`, pull requests | `uv sync --frozen` and `uv run pytest -q`; a second job runs `tests/pg` against a PostgreSQL service |
 | `release.yml` | push of a tag `vMAJOR.MINOR.PATCH` (or with a `-suffix`, a pre-release) | tests, builds the Docker image, pushes it to `ghcr.io/<owner>/ravebot`, creates the GitHub release |
 
-All third-party actions are pinned to full commit SHAs (the version is in a comment), because the release job can write packages. `.github/dependabot.yml` opens a weekly pull request when a pinned action has a new release; review it like any dependency update. The release workflow refuses a tag that is not on `main`. The image gets the tags `X.Y.Z`, `X.Y` and `latest` (and `X` from major version 1 on); a pre-release tag (`v1.2.0-rc1`) only gets its own tag and no `latest`. The image is built for `linux/amd64`. The GitHub release text is the matching `## [X.Y.Z]` section of `CHANGELOG.md` plus the image name; without such a section it falls back to a pointer to the changelog.
+All third-party actions are pinned to full commit SHAs (the version is in a comment), because the release job can write packages. `.github/dependabot.yml` opens weekly pull requests for new releases of the pinned actions, the Python packages in `uv.lock` (minor and patch updates grouped in one pull request; security fixes at once when Dependabot alerts and security updates are on in the repository settings) and the pinned images in the `Dockerfile`; review them like any dependency update. The release workflow refuses a tag that is not on `main`. The image gets the tags `X.Y.Z`, `X.Y` and `latest` (and `X` from major version 1 on); a pre-release tag (`v1.2.0-rc1`) only gets its own tag and no `latest`. The image is built for `linux/amd64`. The GitHub release text is the matching `## [X.Y.Z]` section of `CHANGELOG.md` plus the image name; without such a section it falls back to a pointer to the changelog.
 
 ### Making a release
 
