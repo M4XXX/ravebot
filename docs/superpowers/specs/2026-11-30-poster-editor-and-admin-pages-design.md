@@ -6,7 +6,7 @@ Two independent parts. Part A first, then Part B. Each gets its own plan.
 
 ## Why
 
-The owner tried the poster editor on the test server and found it slow to work with: every change needs a click on "Real preview", boxes are hard to line up by hand, sample previews never show DJ logos, and a QR code on a busy club photo is hard to scan. Separately, the admin landing page has grown into a long column of cards and forms; the owner wants a clean landing page where each area is one click away.
+The owner tried the poster editor on the test server and found it slow to work with: every change needs a click on "Real preview", boxes are hard to line up by hand, sample previews never show DJ logos, and a QR code on a busy club photo is hard to scan. Separately, the admin landing page has grown into a long column of cards and forms; the owner wants a clean landing page where each area is one click away, clearer forms with labels and live checks, and a faster way to add DJs with a preview of how they appear.
 
 ## Part A — Poster editor improvements
 
@@ -65,35 +65,102 @@ The landing page keeps, in this order:
 
 1. The top bar (brand, Log out).
 2. Warnings that need attention, as red bars at the top, each linking to the page where it is fixed. **(my call)** Covers what today appears as attention messages on the landing page: Notion databases not found, the one-time Notion import not run yet, open sync conflicts or warnings, sync errors.
-3. The server panel as today: server icon, server name, server ID ("the server the bot works on"), or "The bot is not on a server yet."
-4. A grid of tiles, one per area. The whole tile is the link (not a button inside it). Each tile shows its name and a short status line. **(my call)** Tiles and status lines:
+3. The server panel as today (server icon, server name, server ID, "the server the bot works on", or "The bot is not on a server yet"), plus a **permission checklist** below it: each permission the bot needs, with ✓ or ✗ and a short purpose that fits one line (e.g. "Attach files · posters", "Manage messages · missing in #dj-booking"). Two columns, one column on a phone. The exact list comes from what the code needs (send messages, embed links, attach files, read message history, manage messages, view channels, server members intent, …); where a permission is per channel, ✗ names the channel that lacks it.
+4. A grid of tiles, one per area. The whole tile is the link (not a button inside it), lit on hover and keyboard focus. Each tile shows its name and a short status line. **(my call)** Tiles and status lines:
    - Admins — number of admins with bot commands
    - DJs — number of DJs
    - Schedule — next event date
    - Booking rules — slot limit and cancel cutoff
    - Announcements — on/off
    - Poster — on/off
-   - Notion sync — last sync time and number of open conflicts
+   - Notion sync — last sync time and number of open conflicts (tile hidden without Notion)
    - Data & backup — "Download or restore"
+
+Every sub page starts with "← Back to the overview" (the DJ add page: "← Back to the DJ list").
 
 ### B2. Admins page (new, `/admins`)
 
-Moves here from the landing page: "Admins with bot commands" (owners from `ADMIN_USER_IDS` shown as fixed, added admins with Remove) and "Add an admin". Existing routes (`/admins/add`, remove) keep working; after an action the user returns to `/admins`.
+Order: "Add an admin" first (Discord user ID field, a short explanation that admins can use the admin commands and log in here, owners are set with `ADMIN_USER_IDS`), then "Admins with bot commands" (owners shown as fixed, added admins with Remove). Existing routes (`/admins/add`, remove) keep working; after an action the user returns to `/admins`.
 
 ### B3. Data & backup page (new, `/data`)
 
-Moves here from the landing page: download a backup and restore a backup, with an explanation of what the backup contains and what a restore replaces. The existing restore confirmation flow stays. **(my call)** The Notion recreate action stays reachable from its warning bar.
+Three cards: what a backup holds (and what it does not: environment keys, Discord itself), download a backup (nothing changes on the server), restore a backup (what it replaces, safety backup first, button to the existing restore confirmation). **(my call)** The Notion recreate action stays reachable from its warning bar.
 
-### B4. Notion sync page (new) **(my call)**
+### B4. Notion sync page (new, `/sync`)
 
-The current "Notion sync" card (status, last errors, open conflicts and warnings with their actions) moves to its own page, reached by its tile and by the warning bar.
+An explanation card first: PostgreSQL is the bot's own database and wins for bookings; Notion is an optional mirror; hand edits in Notion are picked up on the next sync; what a conflict is (changed in both places, choose a side) and what a warning is (Notion holds something unusable, resync); a slow Notion never delays a booking. Then today's Notion sync card (status, last errors, open conflicts and warnings with their actions), moved as it is.
+
+### B5. DJ pages
+
+- `/djs`: an "+ Add a DJ" tile (link to the new add page) above the DJ list. The list has a search field that filters by DJ name while typing, shows "N of M DJs match", and has × to clear. No leading icon. **(my call)** Without JavaScript the search still works as a GET form (`?q=`).
+- `/djs/add` (new page, the form moves here from `/djs`): the fields as today (DJ name, stream link, backup stream link, VRChat name, Discord user ID, logo) with labels and helpers (B6), then:
+  - **Check** button next to the Discord user ID: looks the ID up before saving and shows the result in a box: found on the server (Discord name, avatar, whether they can see the DJ channel) → "Will be: Discord DJ"; not on the server → the ID can still be saved but the bot cannot message them until they join; no Discord user with this ID; empty field → "Will be: Guest".
+  - **Poster lineup preview**: the DJ (name, logo) rendered by the poster renderer with the current template, between two dimmed sample DJs; updates when name or logo change.
+  - **Discord lineup preview**: a mock of the bot's public lineup message (event title, date, Slot | DJ columns) with the new DJ highlighted; built in the page, nothing is sent.
+  - **(my call)** Check and the previews use a small own script on the add page (fetch to new endpoints behind login and CSRF), so the picked logo file is not lost; without JavaScript the form still saves.
+- The DJ list rows keep their look (name, link, Discord/Guest tag, Edit, Delete). **(my call, from the mockup suggestion, not confirmed)** no logo thumbnails in the rows unless the owner asks.
+
+### B6. Input fields on every admin page
+
+Every input gets a visible label above it (from today's placeholder text) and a helper line below. Where it makes sense:
+
+- a trailing ✓ when the value is valid; a red ! with the helper turning red and saying what is wrong; an amber ! for a warning that does not block saving;
+- a trailing × that clears informational text fields;
+- character counters on long text areas; "max. N characters" in helpers (never "up to N").
+
+Per field (mockup table is the reference: `docs/superpowers/specs/2026-11-30-admin-pages-mockup.html`):
+
+| Page | Field | Check and helper | × | Other |
+|---|---|---|---|---|
+| Login | Admin password | — | — | show/hide toggle |
+| Admins | Discord user ID | digits, 17–20 long | ✓ | — |
+| DJs | Search | "N of M match" | ✓ | filters while typing |
+| Add/edit DJ | DJ name | required, "max. 80 characters" | ✓ | — |
+| | Stream link | see B7 | ✓ | — |
+| | Backup stream link | see B7, only when filled | ✓ | — |
+| | VRChat name | "max. 80 characters" | ✓ | — |
+| | Discord user ID | digits | ✓ | Check button (add page) |
+| | Logo | type and size on pick | — | thumbnail of the picked file |
+| Booking rules | Slots per DJ, minutes before start | whole number in range | — | — |
+| Schedule | every N weeks, value texts | range / length | on text values | selects get labels |
+| | Note | — | — | counter "n / 300" |
+| Announcements | Channel ID | digits | ✓ | — |
+| | Days before, time | range; "Use HH:MM, e.g. 18:00" | — | — |
+| | Template text | unknown placeholder named in red | — | counter |
+| Poster | Image channel ID | digits | ✓ | — |
+| | Upload file | type and size on pick | — | — |
+| Data & backup | Backup file | ".gz file" on pick | — | — |
+| Poster editor | number fields | red border when out of range | — | labels exist |
+
+**(my call)** One shared static script for all admin pages does the live checks, × buttons and the DJ search; every page loads it under a CSP that allows `script-src 'self'`. The server still validates everything, and every page works without the script.
+
+### B7. Stream links: warnings, saved as typed (behaviour change)
+
+Owner decision: link checks never block. On the admin page and in the `/dj` commands (and DJs added in Notion, which share `check_link`), a stream link is saved as typed; problems are shown as amber warnings:
+
+- not a Twitch, YouTube or VRCDN link → "Not a Twitch, YouTube or VRCDN link. It is saved as typed.";
+- contains spaces, or nothing after the scheme → warning, still saved.
+
+Still enforced: the stream link is required (empty is refused) and at most 500 characters (database limit). **(my call)** The existing rule "no scheme typed → `https://` is added in front" stays, and the helper shows the final link ("Saved as https://twitch.tv/name") so the stored value is visible before saving. The DJ's own DM conversation keeps its current "Use as is" flow.
+
+
+### B8. Details settled during review **(my calls)**
+
+1. **Permission checklist:** derived from what the bot uses, checked per configured channel: the public booking channel, the DJ management channel, the announcement channel and the poster image channel (each only when set). Lines: View channels, Send messages, Embed links, Attach files (announcement channel, when posters are on), Read message history (poster image channel), Manage messages (DJ management channel, for the tidy-up). A ✗ names the channel that lacks it. The server members intent is shown as its own line ("Members access"), from the gateway intents, not from channel permissions.
+2. **Check button outcome:** "Will be: Discord DJ" whenever a valid Discord user ID is filled in, "Guest" when empty — the same rule as saving today. The lookup is information only: member of the server or not, and whether they can see the DJ management channel; "found but cannot see the channel" still says Discord DJ, with that fact as an amber note.
+3. **Poster lineup preview on the add page:** uses the stored template and a sample event with the new DJ in the middle slot between two sample DJs (dimmed). The picked logo is sent with the preview request (multipart, same size and type limits as the logo upload, processed like a DJ logo) and goes through the same one-at-a-time render lock. It works even when the poster feature is switched off. Debounced like the editor's live preview.
+4. **Relaxed link check for every caller:** the shared link check returns the cleaned link plus warnings instead of an error for format problems; the admin page shows them as amber hints, `/dj` commands mention them in their reply, Notion intake saves the link and logs nothing extra. Existing tests that expect a refusal for spaces or a missing host are updated to expect a warning; empty and over-long stay refusals.
+5. **CSP:** every admin page gets `script-src 'self'; connect-src 'self'` and `img-src 'self' blob: https://cdn.discordapp.com` (the poster page policy) so the shared script, thumbnails and Check avatars work. Still no inline script.
+6. **Notion tile:** hidden by the same condition that hides the Notion cards today (no Notion configured).
+7. **`/sync`:** a new `GET /sync` page next to the existing `/sync/*` POST routes; their redirects go to `/sync` instead of `/`.
 
 ### Constraints for Part B
 
 - Login, CSRF and maintenance behaviour unchanged; every moved form keeps its route and protection, only the page that shows it and the redirect target change.
-- No inline script; tiles are plain links (`<a>` blocks), so they work without JavaScript and with keyboard.
+- No inline script and no on* attributes; tiles are plain links (`<a>` blocks), so they work with keyboard and without JavaScript.
+- New endpoints (DJ check, DJ previews, any search endpoint) behind login and CSRF, refused during maintenance where they write.
 - `tests/test_security_guard.py` lists any new routes.
-- Phone width: tiles wrap to one column.
+- Phone width: tiles and permission list wrap to one column.
 
 ## Out of scope
 
@@ -103,4 +170,4 @@ The current "Notion sync" card (status, last errors, open conflicts and warnings
 
 ## Testing
 
-Unit tests for the new template fields (load old templates, validation, digest unchanged when unused), frosted glass rendering (area changes, tone direction), time-above layout, sample logos present in the sample preview. Route tests for the new pages and moved forms (redirects, CSRF, maintenance). A Playwright check of snapping (snap once, no re-snap after pulling away, snaps again after re-grab), live preview after a change, font for all, and the landing page tiles.
+Unit tests for the new template fields (load old templates, validation, digest unchanged when unused), frosted glass rendering (area changes, tone direction), time-above layout, sample logos present in the sample preview. Route tests for the new pages and moved forms (redirects, CSRF, maintenance). Unit tests for the relaxed link check (warnings returned, value saved as typed, empty and over-long still refused). A Playwright check of snapping (snap once, no re-snap after pulling away, snaps again after re-grab), live preview after a change, font for all, the landing page tiles, DJ search while typing, the Check button and both DJ previews, and the field states (✓, red, amber, ×).
