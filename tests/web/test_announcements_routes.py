@@ -866,6 +866,9 @@ async def test_index_shows_settings_and_two_tiles_only(store) -> None:
     assert "Off" in text.split('href="/announcements/general"')[1].split("</a>")[0]
     assert "On" in text.split('href="/announcements/start"')[1].split("</a>")[0]
     assert "<textarea" not in text and "Add a rule" not in text
+    # The two tiles sit one below the other, as wide as the settings card.
+    assert '<div class="tiles stack">' in text
+    assert ".tiles.stack{grid-template-columns:1fr;grid-auto-rows:auto}" in text
 
 
 async def test_general_tile_status_shows_rule_count_when_on(store) -> None:
@@ -964,7 +967,7 @@ async def test_rule_cancel_links_and_not_found_use_the_general_page(store) -> No
             page = await (
                 await client.get(f"/announcements/rules/1/{tail}", headers=headers)
             ).text()
-            assert 'class="btn g" href="/announcements/general">Cancel' in page
+            assert 'class="btn g cancel" href="/announcements/general">Cancel' in page
         missing = await client.get("/announcements/rules/9/edit", headers=headers)
         body = await missing.text()
     assert missing.status == 404 and 'action="/announcements/rules/add"' in body

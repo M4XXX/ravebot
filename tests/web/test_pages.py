@@ -472,7 +472,7 @@ def test_text_fields_carry_their_checks() -> None:
     assert pages["ann_start"].count("data-count") == 1
     assert "data-placeholders=" in pages["ann_general"]
     assert "data-placeholders=" in pages["ann_start"]
-    assert 'data-file="image"' in pages["dj_add"] and 'data-file="asset"' in pages["poster"]
+    assert 'data-file="image"' in pages["dj_add"] and 'data-file="font"' in pages["poster"]
     assert 'data-file="gz"' in pages["backup"]
     assert 'type="password"' in pages["login"] and "data-reveal" in pages["login"]
     assert "max. 40 characters" in pages["schedule"]
@@ -619,3 +619,11 @@ def test_announcement_rules_without_event_and_empty() -> None:
     assert "0 rules</span>" in empty and "Nothing is posted before events" in empty
     one = _ann_rules_card(_rules_data([rule]), "t", None)
     assert "1 rule</span>" in one
+
+
+def test_action_rows_are_right_aligned_with_cancel_on_the_left() -> None:
+    from bot.web.pages import _page
+
+    page = _page("")
+    assert ".actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;" in page
+    assert ".actions .cancel{order:-1;margin-right:auto}" in page

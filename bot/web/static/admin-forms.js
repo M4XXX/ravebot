@@ -306,14 +306,11 @@
   }
 
   function bindFile(input) {
-    var select = input.dataset.kind ? document.getElementById(input.dataset.kind) : null;
     var thumb = null;
     var url = null;
     function kind() {
-      if (input.dataset.file === "gz") {
-        return "gz";
-      }
-      return select && select.value === "font" ? "font" : "image";
+      var file = input.dataset.file;
+      return file === "gz" || file === "font" ? file : "image";
     }
     function run() {
       if (url) {
@@ -347,9 +344,6 @@
       }
     }
     input.addEventListener("change", run);
-    if (select) {
-      select.addEventListener("change", run);
-    }
   }
 
   // --- the DJ list filter (data-filter) ---------------------------------------------

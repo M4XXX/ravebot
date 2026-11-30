@@ -783,7 +783,7 @@ async def test_page_has_the_editor_and_its_forms(store) -> None:
     fonts = page.split('id="poster-fonts">')[1].split("</script>")[0]
     assert "<" not in fonts
     assert {"id": "upload:5", "name": "My <b>Font</b>.ttf"} in json.loads(fonts)
-    for element_id in ("pe-canvas", "pe-elements", "pe-props", "pe-count", "pe-preview"):
+    for element_id in ("pe-canvas", "pe-elements", "pe-props", "pe-count"):
         assert f'id="{element_id}"' in page
 
 
@@ -797,7 +797,7 @@ async def test_page_has_the_full_screen_controls(store) -> None:
     assert wrap.index('id="pe-fs"') < wrap.index('id="pe-editor"')
     assert '\u26f6 Full screen</button>' in page
     bar = page.split('id="pe-fs-bar"')[1].split("</div>")[0]
-    assert 'id="pe-fs-preview"' in bar and "Real preview" in bar
+    assert "Real preview" not in page and "pe-preview" not in page  # the preview is live
     # Save in the bar submits the existing save form (template written by its handler).
     assert '<button class="btn sm" type="submit" form="pe-save">Save</button>' in bar
     assert 'id="pe-fs-exit"' in bar and "\u2715 Exit full screen" in bar
@@ -1024,3 +1024,29 @@ async def test_preview_out_of_range_blur_names_the_element(store) -> None:
     )
     assert resp.status == 400 and resp.content_type == "text/plain"
     assert b"qr" in body
+
+
+async def test_assets_have_one_card_each_without_a_type_picker(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    assert 'id="f-kind"' not in page and "Logo, QR code and fonts" not in page
+    grid = page.split('<div class="agrid">')[1]
+    cards = grid.split('<section class="card">')[1:]
+    assert [c.split("<h3>")[1].split("</h3>")[0] for c in cards] == [
+        "Club logo", "QR code", "Fonts"
+    ]
+    for card, kind, check in zip(
+        cards, ("club_logo", "qr", "font"), ("image", "image", "font"), strict=True
+    ):
+        assert f'<input type="hidden" name="kind" value="{kind}">' in card
+        assert f'data-file="{check}"' in card and 'action="/poster/assets/add"' in card
+    assert "licence" in cards[2] and "licence" not in cards[0] + cards[1]
+
+
+def test_confirm_page_has_cancel_left_and_confirm_right() -> None:
+    from bot.web.poster_page import render_template_confirm
+
+    page = render_template_confirm("tok", "save", 2, "{}", back_json="{}")
+    row = page.split('<div class="actions">')[1]
+    assert row.index("Confirm</button>") < row.index('<form class="cancel"')

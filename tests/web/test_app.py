@@ -938,7 +938,7 @@ async def test_remove_confirm_cancel_goes_to_admins() -> None:
     headers, _ = _auth(sessions)
     async with make_client(SyncFakeService(), sessions) as client:
         text = await (await client.get(f"/admins/remove?id={ADDED}", headers=headers)).text()
-    assert 'class="btn g" href="/admins"' in text
+    assert 'class="btn g cancel" href="/admins"' in text
 
 
 async def test_data_page_cards_and_cancel_links() -> None:
@@ -956,7 +956,7 @@ async def test_data_page_cards_and_cancel_links() -> None:
         assert text.index("What a backup holds") < text.index("Download a backup")
         assert text.index("Download a backup") < text.index("Restore a backup")
         restore = await (await client.get("/backup/import", headers=headers)).text()
-        assert 'class="btn g" href="/data"' in restore
+        assert 'class="btn g cancel" href="/data"' in restore
         form = aiohttp.FormData()
         form.add_field("csrf", csrf)
         form.add_field("backup", b"data", filename="b.ravebot.json.gz")
@@ -1000,11 +1000,11 @@ async def test_sync_actions_land_on_the_sync_page() -> None:
         assert bad.status == 404 and "What the sync does" in await bad.text()
         for path in ("/sync/rebuild", "/sync/resync", "/sync/issues/7?choice=notion"):
             confirm = await (await client.get(path, headers=headers)).text()
-            assert 'class="btn g" href="/sync"' in confirm, path
+            assert 'class="btn g cancel" href="/sync"' in confirm, path
         service.problem = "x"
         service.can_retry = True
         confirm = await (await client.get("/sync/retry-import", headers=headers)).text()
-        assert 'class="btn g" href="/sync"' in confirm
+        assert 'class="btn g cancel" href="/sync"' in confirm
     async with make_client(SyncFakeService(enabled=False), sessions) as client:
         for path in ("/sync/rebuild", "/sync/resync", "/sync/retry-import"):
             resp = await client.get(path, headers=headers, allow_redirects=False)
@@ -1041,7 +1041,7 @@ async def test_notion_recreate_lands_on_sync() -> None:
 
     async with make_client(Recreate(), sessions) as client:
         page = await (await client.get("/notion/recreate", headers=headers)).text()
-        assert 'class="btn g" href="/sync"' in page
+        assert 'class="btn g cancel" href="/sync"' in page
         text = await (await client.post("/notion/recreate", headers=headers,
                                         data={"csrf": csrf})).text()
         assert "Created." in text and "What the sync does" in text

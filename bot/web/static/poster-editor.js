@@ -67,12 +67,10 @@
   var minus = document.getElementById("pe-minus");
   var plus = document.getElementById("pe-plus");
   var eventPicker = document.getElementById("pe-event");
-  var previewButton = document.getElementById("pe-preview");
   var saveForm = document.getElementById("pe-save");
   var resetForm = document.getElementById("pe-reset");
   var wrap = document.getElementById("pe-wrap");
   var fsButton = document.getElementById("pe-fs");
-  var fsPreview = document.getElementById("pe-fs-preview");
   var fsExit = document.getElementById("pe-fs-exit");
   var csrf = saveForm.querySelector('input[name="csrf"]').value;
 
@@ -805,7 +803,7 @@
       if (previewPending) {
         previewQueued = true;
       } else {
-        preview(false);
+        preview();
       }
     }, PREVIEW_DELAY);
   }
@@ -815,19 +813,14 @@
     previewTimer = null;
   }
 
-  // `announce`: only the Real preview button writes progress and success into the
-  // status line (a live region); automatic previews stay quiet. Errors show for both.
-  function preview(announce) {
+  // Previews stay quiet in the status line (a live region); only errors show, and the
+  // next successful preview clears them.
+  function preview() {
     if (previewPending) {
       previewQueued = true;
       return;
     }
     previewPending = true;
-    previewButton.disabled = true;
-    fsPreview.disabled = true;
-    if (announce) {
-      showStatus("Rendering the preview…", true);
-    }
     var body = new FormData();
     body.append("csrf", csrf);
     body.append("template", JSON.stringify(template));
@@ -844,9 +837,7 @@
             previewUrl = URL.createObjectURL(blob);
             background.src = previewUrl;
             background.hidden = false;
-            if (announce) {
-              showStatus("Preview updated.", true);
-            } else if (status.className) {
+            if (status.className) {
               showStatus("", true); // the error no longer applies
             }
           });
@@ -864,22 +855,12 @@
       })
       .then(function () {
         previewPending = false;
-        previewButton.disabled = false;
-        fsPreview.disabled = false;
         if (previewQueued) {
           previewQueued = false;
-          preview(false);
+          preview();
         }
       });
   }
-
-  function realPreview() {
-    cancelScheduledPreview(); // this request already carries the newest template
-    preview(true);
-  }
-
-  previewButton.addEventListener("click", realPreview);
-  fsPreview.addEventListener("click", realPreview);
 
   // ---- full screen ----
   // The whole editor block (bar, list, canvas, settings) goes full screen with the
@@ -969,5 +950,5 @@
 
   drawCanvas();
   refresh();
-  preview(false);
+  preview();
 })();

@@ -100,7 +100,8 @@ margin-right:auto}
 .msg.ok{background:#4cd9a01f;border-color:#4cd9a066}
 .msg.err{background:#c2415a26;border-color:#c2415a88}
 .msg.warn{background:#ffb86b1f;border-color:#ffb86b}
-.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px}
+.actions .cancel{order:-1;margin-right:auto}
 .kv{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
 .fld{display:inline-flex;flex-direction:column;width:230px;max-width:100%;margin:0 8px 12px 0;
 vertical-align:top}
@@ -171,6 +172,7 @@ a.msg:hover,a.msg:focus-visible{background:#c2415a40;outline:none}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));grid-auto-rows:1fr;
 gap:12px;margin-top:12px}
 @media (max-width:560px){.tiles{grid-template-columns:1fr;grid-auto-rows:auto}}
+.tiles.stack{grid-template-columns:1fr;grid-auto-rows:auto}
 .tile{display:flex;flex-direction:column;background:#ffffff0d;border:1px solid #ffffff22;
 border-radius:10px;padding:14px 16px;color:inherit;text-decoration:none;
 transition:background .15s,border-color .15s,transform .15s}
@@ -322,7 +324,7 @@ def render_confirm_recreate(problem: str, csrf: str, import_pending: bool = Fals
         f"{warning}"
         '<div class="actions"><form method="post" action="/notion/recreate">'
         f'{_csrf_field(csrf)}<button class="btn red" type="submit">Create new databases'
-        '</button></form><a class="btn g" href="/sync">Cancel</a></div></section>'
+        '</button></form><a class="btn g cancel" href="/sync">Cancel</a></div></section>'
     )
 
 
@@ -428,7 +430,7 @@ def _confirm(
         f'<section class="card"><h3>{_e(title)}</h3>{body}'
         f'<div class="actions"><form method="post" action="{_e(action)}">'
         f'{_csrf_field(csrf)}{extra}<button class="btn red" type="submit">{_e(button)}'
-        f'</button></form><a class="btn g" href="{_e(cancel)}">Cancel</a></div></section>'
+        f'</button></form><a class="btn g cancel" href="{_e(cancel)}">Cancel</a></div></section>'
     )
 
 
@@ -453,7 +455,7 @@ def render_backup_import(csrf: str) -> str:
             wide=True,
         )
         + '<div class="actions"><button class="btn red" type="submit">Replace the database'
-        '</button><a class="btn g" href="/data">Cancel</a></div></form></section>'
+        '</button><a class="btn g cancel" href="/data">Cancel</a></div></form></section>'
     )
 
 
@@ -540,7 +542,7 @@ def render_confirm_remove(row: AdminRow, csrf: str) -> str:
         '<div class="actions"><form method="post" action="/admins/remove">'
         f'{_csrf_field(csrf)}<input type="hidden" name="id" value="{_e(row.info.user_id)}">'
         '<button class="btn red" type="submit">Remove</button></form>'
-        '<a class="btn g" href="/admins">Cancel</a></div></section>'
+        '<a class="btn g cancel" href="/admins">Cancel</a></div></section>'
     )
 
 
@@ -799,7 +801,7 @@ def render_dj_form(
         '<div class="chk" data-dj-result role="status" aria-live="polite"></div>'
         f"{_logo_field()}{logo_note}"
         f'<div class="actions"><button class="btn" type="submit">{submit}</button>'
-        '<a class="btn g" href="/djs">Cancel</a></div></form></section>'
+        '<a class="btn g cancel" href="/djs">Cancel</a></div></form></section>'
         '<div class="previews">'
         '<section class="card"><h3>Poster lineup preview</h3>'
         '<img data-dj-poster alt="Poster lineup preview" hidden>'
@@ -825,7 +827,7 @@ def render_confirm_delete_dj(row: dict, bookings: list[tuple[str, str]], csrf: s
         '<div class="actions"><form method="post" action="/djs/delete">'
         f'{_csrf_field(csrf)}<input type="hidden" name="id" value="{_e(row["discord_user_id"])}">'
         '<button class="btn red" type="submit">Delete</button></form>'
-        '<a class="btn g" href="/djs">Cancel</a></div></section>'
+        '<a class="btn g cancel" href="/djs">Cancel</a></div></section>'
     )
 
 
@@ -1121,7 +1123,7 @@ def render_edit_rule(
             options,
         )
         + '<div class="actions"><button class="btn" type="submit">Save</button>'
-        '<a class="btn g" href="/schedule">Cancel</a></div></form></section>'
+        '<a class="btn g cancel" href="/schedule">Cancel</a></div></form></section>'
     )
 
 
@@ -1135,7 +1137,7 @@ def render_confirm_remove_rule(view: RuleView, csrf: str) -> str:
         '<p class="muted">Events keep their values until you apply the changes.</p>'
         f'<div class="actions"><form method="post" action="/schedule/rules/{_e(rule.id)}/remove">'
         f'{_csrf_field(csrf)}<button class="btn red" type="submit">Remove</button></form>'
-        '<a class="btn g" href="/schedule">Cancel</a></div></section>'
+        '<a class="btn g cancel" href="/schedule">Cancel</a></div></section>'
     )
 
 
@@ -1174,7 +1176,7 @@ def render_edit_event(
         + '<p class="muted">An empty genre or location goes back to the rules (or stays empty '
         "on a manual event). A value you enter is kept even when rules change.</p>"
         '<div class="actions"><button class="btn" type="submit">Save</button>'
-        '<a class="btn g" href="/schedule">Cancel</a></div></form></section>'
+        '<a class="btn g cancel" href="/schedule">Cancel</a></div></form></section>'
     )
 
 
@@ -1441,7 +1443,7 @@ def render_announcements(
         f"{_sub_head(csrf)}"
         f"{_message(message)}"
         f"{_ann_settings_card(data, csrf, settings_values)}"
-        '<div class="tiles">'
+        '<div class="tiles stack">'
         + _ann_tile(
             "/announcements/general", _KIND_TITLE[GENERAL], general, stored.general_enabled
         )
@@ -1512,7 +1514,7 @@ def render_edit_announcement_rule(
         + _ann_rule_inputs(shown)
         + '<p class="muted">A change applies to events this rule has not posted for yet.</p>'
         '<div class="actions"><button class="btn" type="submit">Save</button>'
-        '<a class="btn g" href="/announcements/general">Cancel</a></div></form></section>'
+        '<a class="btn g cancel" href="/announcements/general">Cancel</a></div></form></section>'
     )
 
 
@@ -1525,5 +1527,5 @@ def render_confirm_remove_announcement_rule(rule: AnnouncementRule, csrf: str) -
         f'<div class="actions"><form method="post" '
         f'action="/announcements/rules/{_e(rule.id)}/remove">'
         f'{_csrf_field(csrf)}<button class="btn red" type="submit">Remove</button></form>'
-        '<a class="btn g" href="/announcements/general">Cancel</a></div></section>'
+        '<a class="btn g cancel" href="/announcements/general">Cancel</a></div></section>'
     )

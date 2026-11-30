@@ -213,3 +213,10 @@ Applies to the posting rules on `/announcements/general` and the rules on `/sche
 ### B12. Equal tiles on the landing page
 
 All tiles in the landing page grid have the same width and height (equal columns, every row as tall as the tallest tile; title at the top, status line below). Same on phone width (one column, equal heights not required there). The same tile style is used for the "+ Add a DJ" tile and the announcement tiles, which keep their own width.
+
+### B13. Button placement, stacked announcement tiles, poster uploads (owner review, 2026-12-01)
+
+- Every action row puts its main button (Save, Add, Upload, Confirm, Remove …) at the bottom right; a Cancel sits at the bottom left of the same row. The poster save confirmation shows Cancel and Confirm in one row.
+- `/announcements`: the "General announcement" and "Start announcement" tiles are stacked, each as wide as the settings card.
+- Poster editor: the **Real preview** buttons (side panel and full-screen bar) are removed; the live preview covers it.
+- Poster uploads: three cards side by side (one column on phones) — "Club logo", "QR code", "Fonts" — each with its own list, file field (accept limited to its type), hint and **Upload**; no Type picker. The font licence note is only on the Fonts card. Route and field names unchanged (`kind` is a hidden field).

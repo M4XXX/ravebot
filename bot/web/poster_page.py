@@ -63,47 +63,69 @@ def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | Non
     )
 
 
-_KIND_LABELS = {"club_logo": "Club logo", "qr": "QR code", "font": "Font"}
+_ASSET_CARDS = (
+    # kind, card title, accepted files, hint, data-file kind for the browser check
+    (
+        "club_logo", "Club logo", "image/png,image/jpeg",
+        "PNG or JPEG, max. 5 MB. A new logo replaces the old one.", "image",
+    ),
+    (
+        "qr", "QR code", "image/png,image/jpeg",
+        "PNG or JPEG, max. 5 MB. A new QR code replaces the old one.", "image",
+    ),
+    (
+        "font", "Fonts", ".ttf,.otf,font/ttf,font/otf",
+        "TTF or OTF, max. 5 MB, at most 10 fonts.", "font",
+    ),
+)
+_ASSETS_CSS = (
+    "<style>.agrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));"
+    "gap:12px;margin-top:12px}.agrid .card{margin:0;display:flex;flex-direction:column}"
+    ".agrid form.up{margin-top:auto}.agrid .fld{width:100%;margin-right:0}</style>"
+)
 
 
-def _assets_card(data: PosterPageData, csrf: str) -> str:
+def _asset_card(data: PosterPageData, csrf: str, kind: str, title: str, accept: str,
+                hint: str, check: str) -> str:
     rows = "".join(
-        f'<li><span>{_e(_KIND_LABELS.get(a.kind, a.kind))}: {_e(a.name)}</span>'
+        f'<li><span>{_e(a.name)}</span>'
         f'<form method="post" action="/poster/assets/remove">{_csrf_field(csrf)}'
         f'<input type="hidden" name="id" value="{a.id}">'
         f'<button class="btn red" type="submit" aria-label="Remove {_e(a.name)}">Remove'
         "</button></form></li>"
         for a in data.assets
+        if a.kind == kind
     )
     listing = f"<ul>{rows}</ul>" if rows else '<p class="muted">Nothing uploaded yet.</p>'
-    options = "".join(
-        f'<option value="{kind}">{label}</option>' for kind, label in _KIND_LABELS.items()
+    field_id = f"f-file-{kind}"
+    licence = (
+        '<p class="muted">By uploading a font you confirm that you have the licence to use '
+        "it for posters. You are responsible for the licence of every font you upload.</p>"
+        if kind == "font"
+        else ""
     )
     return (
-        '<section class="card"><h3>Logo, QR code and fonts</h3>'
-        f"{listing}"
-        '<form method="post" action="/poster/assets/add" enctype="multipart/form-data">'
-        f"{_csrf_field(csrf)}"
-        + _labeled(
-            "Type",
-            "f-kind",
-            f'<select class="in" id="f-kind" name="kind" aria-describedby="f-kind-h">{options}'
-            "</select>",
-        )
+        f'<section class="card"><h3>{_e(title)}</h3>{listing}'
+        '<form class="up" method="post" action="/poster/assets/add" '
+        'enctype="multipart/form-data">'
+        f'{_csrf_field(csrf)}<input type="hidden" name="kind" value="{kind}">'
         + _labeled(
             "File",
-            "f-file",
-            '<input class="in" type="file" id="f-file" name="file" aria-describedby="f-file-h" '
-            'accept="image/png,image/jpeg,.ttf,.otf,font/ttf,font/otf" data-file="asset" '
-            'data-kind="f-kind">',
-            "Logo and QR code: PNG or JPEG, max. 5 MB, a new one replaces the old one. "
-            "Fonts: TTF or OTF, max. 5 MB, at most 10.",
+            field_id,
+            f'<input class="in" type="file" id="{field_id}" name="file" '
+            f'aria-describedby="{field_id}-h" accept="{accept}" data-file="{check}">',
+            hint,
         )
-        + '<p class="muted">By uploading a font you confirm that you have the licence to use '
-        "it for posters. You are responsible for the licence of every font you upload.</p>"
-        '<div class="actions"><button class="btn" type="submit">Upload</button></div>'
+        + licence
+        + '<div class="actions"><button class="btn" type="submit">Upload</button></div>'
         "</form></section>"
     )
+
+
+def _assets_card(data: PosterPageData, csrf: str) -> str:
+    """Club logo, QR code and fonts: one card each, side by side (stacked on phones)."""
+    cards = "".join(_asset_card(data, csrf, *spec) for spec in _ASSET_CARDS)
+    return f'{_ASSETS_CSS}<div class="agrid">{cards}</div>'
 
 
 _FONT_NAMES = {
@@ -206,7 +228,6 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         "\u26f6 Full screen</button></div>"
         '<div class="ed-fsbar" id="pe-fs-bar">'
         '<span class="muted">Poster template \u00b7 full screen</span><span>'
-        '<button class="btn g sm" type="button" id="pe-fs-preview">Real preview</button>'
         '<button class="btn sm" type="submit" form="pe-save">Save</button>'
         '<button class="btn g sm" type="button" id="pe-fs-exit">\u2715 Exit full screen'
         "</button></span></div>"
@@ -235,7 +256,6 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         '<label class="ed-f"><span>Event</span><select class="in" id="pe-event">'
         f'<option value="">Sample DJs</option>{events}</select></label>'
         '<div class="actions">'
-        '<button class="btn" type="button" id="pe-preview">Real preview</button>'
         f'<form method="post" action="/poster/template/save" id="pe-save">{_csrf_field(csrf)}'
         '<input type="hidden" name="template" value="">'
         '<button class="btn" type="submit">Save</button></form>'
@@ -294,11 +314,11 @@ def render_template_confirm(
         f'<div class="top"><div class="brand">{_BRAND}</div></div>'
         f'<section class="card"><h3>{_e(verb)}?</h3>'
         f"<p>{affected} upcoming {noun} will get a new poster for review.</p>"
+        '<div class="actions">'
         f'<form method="post" action="/poster/template/{_e(action)}">{_csrf_field(csrf)}'
         f'<input type="hidden" name="confirm" value="1">{hidden}'
-        '<div class="actions"><button class="btn" type="submit">Confirm</button></div></form>'
-        f'<form method="post" action="/poster/template/save">{_csrf_field(csrf)}'
+        '<button class="btn" type="submit">Confirm</button></form>'
+        f'<form class="cancel" method="post" action="/poster/template/save">{_csrf_field(csrf)}'
         f'<input type="hidden" name="back" value="1">{back}'
-        '<div class="actions"><button class="btn g" type="submit">Cancel</button></div>'
-        "</form></section>"
+        '<button class="btn g" type="submit">Cancel</button></form></div></section>'
     )
