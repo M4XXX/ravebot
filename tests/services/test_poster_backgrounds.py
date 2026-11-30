@@ -483,6 +483,33 @@ async def test_take_respects_tried_assigned_and_channel(repo, web):
     assert await svc.take(G, C, {1, 2, 3}, set()) is None
 
 
+async def test_newest_picks_the_newest_ok_image_even_if_used_and_marks_nothing(repo, web):
+    known(repo, 1, minutes=1)  # never used, but older
+    known(repo, 2, minutes=2)
+    known(repo, 3, minutes=3, state="removed")
+    known(repo, 4, minutes=4, state="rejected")
+    known(repo, 5, minutes=5, channel_id=C + 1)
+    used = T0 + datetime.timedelta(days=1)
+    repo[2] = replace(repo[2], last_used_at=used)
+    channel = Channel(*(message(i * 10, attachment(i)) for i in (1, 2, 3, 4)))
+    web.files.update({url(i): GOOD for i in (1, 2, 3, 4)})
+    svc, _ = service(channel)
+
+    data = await svc.newest(G, C)
+
+    assert data is not None and Image.open(io.BytesIO(data)).size == (1080, 1920)
+    assert channel.fetched == [20]  # only the newest ok image was loaded
+    assert repo[2].last_used_at == used and repo[1].last_used_at is None
+    assert [repo[i].state for i in (1, 2, 3, 4)] == ["ok", "ok", "removed", "rejected"]
+
+
+async def test_newest_without_a_usable_image_is_none(repo, web):
+    known(repo, 1, state="removed")
+    known(repo, 2, state="rejected")
+    svc, _ = service(Channel())
+    assert await svc.newest(G, C) is None
+
+
 async def test_take_download_limit_is_20_mb(repo, web):
     known(repo, 1)
     channel = Channel(message(10, attachment(1)))

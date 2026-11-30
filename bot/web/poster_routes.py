@@ -58,6 +58,8 @@ def register(app: web.Application, service: Any) -> None:
         return web.Response(text=message, status=status, content_type="text/plain")
 
     async def post_preview(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return _text(refused.message, 503)
         form = await _read_form(request)
         raw = _field(form, "template")
         if raw is None:

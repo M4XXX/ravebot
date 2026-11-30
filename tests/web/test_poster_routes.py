@@ -527,3 +527,13 @@ async def test_csp_allows_the_editor_script_on_the_poster_page_only(store) -> No
     assert home["Content-Security-Policy"] == HEADERS["Content-Security-Policy"]
     assert other["Content-Security-Policy"] == HEADERS["Content-Security-Policy"]
     assert "script-src" not in home["Content-Security-Policy"]
+
+
+async def test_preview_refused_during_maintenance(store) -> None:
+    service = PosterFake()
+    service.paused = "A backup is being restored."
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/preview", sessions, headers, csrf, template=TEMPLATE
+    )
+    assert resp.status == 503 and b"A backup is being restored." in body
