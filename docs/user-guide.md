@@ -637,7 +637,14 @@ Only admins can press the buttons; others get a private refusal.
 
 **Cleanup.** The images of an event are removed 7 days after the event date. The review messages stay in the channel.
 
-**Template.** The layout is fixed for now: the default layout is used. A template editor (positions, fonts, colors, club logo and QR code) is planned as a second part and is not built yet.
+**Template editor (admin page "Poster").** The poster page of the [admin page](#77-the-admin-page) holds the poster settings (feature switch, image channel, the two announcement switches, missing requirements) and the template editor. Saving a template applies to all events, so the bot makes a new version of every affected poster and each needs a new review.
+
+- **Elements.** A list of the poster elements with a switch each (title, date, lineup and so on) and up to 10 text boxes of your own. Click or drag a box on the canvas (9:16, the last real preview is the background); the settings of the selected element are text, font, colour, size and X, Y, width and height. Arrow keys move the selected box by 1 px, Shift plus arrow by 10 px.
+- **Lineup.** Name and detail fonts, the largest name size, time format, genre, logos, logo side and the DJ count from which the lineup uses two columns.
+- **Whole poster.** Darkening of the background and a text outline.
+- **Preview.** **Test with N DJs** (1 to 100) shows how a long lineup fits; pick an event to preview its data, or press **Real preview** to render with a real background.
+- **Save and reset.** **Save** asks for a confirmation that names the affected events. **Reset to the default layout** restores the default template. Leaving the page with unsaved changes asks first.
+- **Uploads.** Club logo and QR code (PNG or JPEG, processed like DJ logos) and fonts (TTF or OTF, up to 5 MB each, at most 10, checked on upload). You are responsible for the licence of every font you upload; the bot does not check it. If you remove a font that the template uses, the poster falls back to Michroma.
 
 **Commands** (admins only, answers are private):
 
@@ -647,6 +654,8 @@ Only admins can press the buttons; others get a private refusal.
 | `/poster enable`, `/poster disable` | Switches posters on or off. Off keeps approved pictures that are already posted; a block still removes one. |
 | `/poster channel [channel]` | Sets the poster image channel and starts reading it; no value clears it. |
 | `/announcements poster kind state` | Switches the poster for general or start announcements. |
+
+The same settings and the template editor are on the Poster page of the admin page.
 
 ---
 
