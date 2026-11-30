@@ -36,6 +36,7 @@ from bot.db import djs as db_djs
 from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.posters import Poster
+from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.poster.data import ASSET_KEYS, PosterData, build_poster_data, input_digest
 from bot.poster.fonts import FontLibrary
@@ -159,8 +160,7 @@ class PosterService:
     # --- scheduling ---------------------------------------------------------
 
     def _guild(self) -> Any:
-        guilds = getattr(self.bot, "guilds", None)
-        return guilds[0] if guilds else None
+        return home_guild(self.bot)
 
     def notify_changed(self) -> None:
         """Schedule one debounced reconcile; calls while one is waiting are merged."""

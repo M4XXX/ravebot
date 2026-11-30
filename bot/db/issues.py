@@ -11,6 +11,8 @@ from typing import Any, Literal
 
 import asyncpg
 
+from bot.db.types import Executor
+
 __all__ = [
     "IssueRow",
     "Resolution",
@@ -21,7 +23,6 @@ __all__ = [
     "resolve",
 ]
 
-Executor = asyncpg.Pool | asyncpg.Connection
 Resolution = Literal["postgres", "notion", "resynced", "expired"]
 
 _RESOLUTIONS = ("postgres", "notion", "resynced", "expired")

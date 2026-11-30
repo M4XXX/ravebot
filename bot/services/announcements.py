@@ -52,6 +52,7 @@ from bot.db import announcements as ann_db
 from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.announcements import AnnouncementPost, AnnouncementRule
+from bot.guild import home_guild_id
 from bot.notion.models import FINISHED_STATUSES, STATUS_CANCELED, EventInfo
 from bot.poster.rules import PosterState, picture_for_edit, picture_for_new
 from bot.services import activation, poster_settings
@@ -167,10 +168,10 @@ class AnnouncementService:
         self._publishing: set[asyncio.Task[None]] = set()
 
     def _get_guild_id(self) -> int | None:
-        if not self.bot.guilds:
-            logger.warning("AnnouncementService: no guilds, skipping")
-            return None
-        return self.bot.guilds[0].id
+        guild_id = home_guild_id(self.bot)
+        if guild_id is None:
+            logger.warning("AnnouncementService: no server to work on, skipping")
+        return guild_id
 
     # --- tick ---------------------------------------------------------------
 

@@ -1,4 +1,5 @@
-# Keeps the pinned GitHub Actions (full commit SHAs) up to date with pull requests.
+# Keeps dependencies up to date with pull requests: the pinned GitHub Actions (full
+# commit SHAs), the Python packages in uv.lock, and the base images in the Dockerfile.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -7,3 +8,22 @@ updates:
       interval: weekly
     commit-message:
       prefix: "ci"
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "deps"
+    groups:
+      # Minor and patch updates once a week in one pull request. Security fixes come at
+      # once only with Dependabot alerts and security updates on (repository settings).
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "docker"

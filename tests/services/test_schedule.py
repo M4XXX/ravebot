@@ -255,16 +255,5 @@ async def test_interval_days_clamped(world) -> None:
     assert await svc.interval_days(GUILD) == 7
 
 
-async def test_check_reanchor_reports_pairs(world) -> None:
-    world.rules = [
-        Rule(1, "genre", "Techno", 1, D(2026, 6, 6)),
-        Rule(2, "genre", "House", 1, D(2026, 6, 9)),
-        Rule(3, "location", "Club", 1, D(2026, 6, 6)),
-    ]
-    pairs = await _service().check_reanchor(GUILD, 7, D(2026, 6, 6))
-    assert [(a.id, b.id) for a, b in pairs] == [(1, 2)]
-    assert pairs[0][1].anchor == D(2026, 6, 13)
-
-
 def test_module_exports() -> None:
     assert schedule.UNSET is UNSET

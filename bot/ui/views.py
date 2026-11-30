@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING, Any
 
 import disnake
 
+from bot.context import require_db
 from bot.db import events as db_events
 from bot.db.djs import get_dj_by_discord_id, update_active_booking
+from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES
 from bot.services.roles import get_dj_role, set_invites_role
 from bot.ui import texts
@@ -29,7 +31,7 @@ from bot.ui.embeds import ErrorCode
 from bot.ui.gates import GatedView, refuse_in_maintenance
 
 if TYPE_CHECKING:
-    from bot.context import BotContext
+    from bot.context import BotContext, FlowLock
     from bot.notion.models import EventInfo
     from bot.policy import BookingRules
 
@@ -45,11 +47,10 @@ EXPIRY_EDIT_MARGIN = 30
 async def _set_invites_role_anywhere(
     db: Any, inter: disnake.MessageInteraction, *, add: bool, reason: str
 ) -> None:
-    """Change the invites role on the first server the user is a member of."""
-    for guild in inter.client.guilds:
-        if guild.get_member(inter.author.id) is not None:
-            await set_invites_role(db, guild, inter.author.id, add=add, reason=reason)
-            return
+    """Change the invites role on the bot's server when the user is a member there."""
+    guild = home_guild(inter.client)
+    if guild is not None and guild.get_member(inter.author.id) is not None:
+        await set_invites_role(db, guild, inter.author.id, add=add, reason=reason)
 
 
 class FlowView(GatedView):
@@ -66,7 +67,7 @@ class FlowView(GatedView):
     nobody pressed one, the message says that the menu has expired.
     """
 
-    def _bind_flow(self, lock: "asyncio.Lock", user_id: int) -> None:
+    def _bind_flow(self, lock: "asyncio.Lock | FlowLock", user_id: int) -> None:
         self._lock = lock
         self._user_id = user_id
         self._token = getattr(lock, "token", 0)
@@ -100,7 +101,9 @@ class FlowView(GatedView):
             custom_id=self._cid(custom_id),
             row=row,
         )
-        button.callback = callback
+        # disnake's documented way to give a button built in code its handler; its type
+        # stubs declare callback as a method, so the assignment needs the ignore.
+        button.callback = callback  # pyright: ignore[reportAttributeAccessIssue]
         self.add_item(button)
 
     def track(
@@ -276,9 +279,12 @@ class FallbackMenuView(GatedView):
             await inter.followup.send(start.error, ephemeral=True)
             return
         try:
-            sent = await inter.followup.send(
-                start.content or None, embed=start.embed, view=start.view, ephemeral=True
-            )
+            extra: dict[str, Any] = {}
+            if start.embed is not None:
+                extra["embed"] = start.embed
+            if start.view is not None:
+                extra["view"] = start.view
+            sent = await inter.followup.send(start.content or None, ephemeral=True, **extra)
             if start.view is not None:
                 start.view.track(inter, sent, start.content)
         except Exception:
@@ -535,7 +541,7 @@ class FallbackMenuView(GatedView):
         from bot.ui.embeds import LineupUpdateEmbed
 
         try:
-            events = await db_events.list_events(self.ctx.db)
+            events = await db_events.list_events(require_db(self.ctx))
         except Exception:
             logger.exception("show_lineup: list_events() failed")
             await inter.response.send_message(texts.GENERIC_ERROR, ephemeral=True)
@@ -587,10 +593,10 @@ async def _has_dj_role(db: object, guild: disnake.Guild, user_id: int) -> bool:
 async def _guild_with_dj_role(
     db: object, inter: disnake.MessageInteraction
 ) -> disnake.Guild | None:
-    """First guild where the user is a member and has the configured DJ role."""
-    for guild in inter.client.guilds:
-        if await _has_dj_role(db, guild, inter.author.id):
-            return guild
+    """The bot's server when the user is a member there and has the configured DJ role."""
+    guild = home_guild(inter.client)
+    if guild is not None and await _has_dj_role(db, guild, inter.author.id):
+        return guild
     return None
 
 
@@ -598,7 +604,7 @@ async def _has_dj_profile(ctx: "BotContext", user_id: int) -> bool:
     """True when a DJ record exists. A lookup failure counts as a profile, so the booking
     flow's own checks decide."""
     try:
-        return await get_dj_by_discord_id(ctx.db, user_id) is not None
+        return await get_dj_by_discord_id(require_db(ctx), user_id) is not None
     except Exception:
         logger.exception("DJ profile lookup failed for %s", user_id)
         return True
@@ -649,7 +655,7 @@ class LineupEventPickView(GatedView):
         from bot.ui.embeds import LineupUpdateEmbed
 
         try:
-            events = await db_events.list_events(self.ctx.db)
+            events = await db_events.list_events(require_db(self.ctx))
         except Exception:
             logger.exception("lineup_pick: list_events() failed")
             await inter.response.send_message(texts.GENERIC_ERROR, ephemeral=True)
@@ -868,7 +874,7 @@ class LineupPostView(GatedView):
         Returns True when the DM was sent.
         """
         user = inter.author
-        kwargs: dict[str, object] = {"view": view} if view is not None else {}
+        kwargs: dict[str, Any] = {"view": view} if view is not None else {}
         if embed is not None:
             kwargs["embed"] = embed
         try:
@@ -913,7 +919,7 @@ class LineupPostView(GatedView):
         lock.in_channel = True
         intro = texts.CHANNEL_BOOKING_INTRO
         text = f"{intro}\n\n{content}" if content else intro
-        kwargs: dict[str, object] = {"view": view}
+        kwargs: dict[str, Any] = {"view": view}
         if embed is not None:
             kwargs["embed"] = embed
         try:
@@ -953,7 +959,7 @@ class EventSelectionView(FlowView):
         self,
         ctx: "BotContext",
         events: list["EventInfo"],
-        lock: asyncio.Lock,
+        lock: "asyncio.Lock | FlowLock",
         user_id: int,
     ) -> None:
         super().__init__(timeout=FLOW_VIEW_TIMEOUT)
@@ -1049,7 +1055,7 @@ class SlotSelectionView(FlowView):
         ctx: "BotContext",
         event: "EventInfo",
         open_slot_indices: list[int],
-        lock: asyncio.Lock,
+        lock: "asyncio.Lock | FlowLock",
         user_id: int,
     ) -> None:
         super().__init__(timeout=FLOW_VIEW_TIMEOUT)
@@ -1135,7 +1141,7 @@ class _SlotConfirmView(FlowView):
         event: "EventInfo",
         slot_index: int,
         slot_unix: int,
-        lock: asyncio.Lock,
+        lock: "asyncio.Lock | FlowLock",
         user_id: int,
     ) -> None:
         super().__init__(timeout=FLOW_VIEW_TIMEOUT)
@@ -1221,7 +1227,7 @@ class BookingConfirmView(_SlotConfirmView):
                 from bot.db.bookings import get_slot_lock_holder
                 from bot.ui.embeds import ErrorCode
                 winner_id = await get_slot_lock_holder(
-                    self._ctx.db, event_id, self._slot_index
+                    require_db(self._ctx), event_id, self._slot_index
                 )
                 trigger = (
                     f"DJ {self._user_id} attempted slot {self._slot_index} in event "
@@ -1241,7 +1247,7 @@ class BookingConfirmView(_SlotConfirmView):
         # AC1: Get fresh event data — best-effort, fall back to stale self._event
         event_for_refresh = self._event
         try:
-            fresh_event = await db_events.get_event(self._ctx.db, event_id)
+            fresh_event = await db_events.get_event(require_db(self._ctx), event_id)
             if fresh_event is not None:
                 event_for_refresh = fresh_event
         except Exception:
@@ -1441,7 +1447,7 @@ class CancellationView(FlowView):
         self,
         ctx: "BotContext",
         bookings: list[dict],
-        lock: asyncio.Lock,
+        lock: "asyncio.Lock | FlowLock",
         user_id: int,
     ) -> None:
         super().__init__(timeout=FLOW_VIEW_TIMEOUT)
@@ -1795,7 +1801,7 @@ class OutreachView(GatedView):
         # Fetch fresh event data; fall back to cached if the database read fails
         event = self._event
         try:
-            fresh = await db_events.get_event(self._ctx.db, event_id)
+            fresh = await db_events.get_event(require_db(self._ctx), event_id)
             if fresh is not None:
                 event = fresh
         except Exception as exc:

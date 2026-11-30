@@ -65,6 +65,9 @@ uv run pytest -v
 uv run pytest tests/cogs/
 uv run pytest tests/services/
 
+# Coverage (line and branch) of the bot package; add the real-SQL tests for the full picture
+uv run pytest --cov=bot --cov-branch --cov-report=term-missing:skip-covered
+
 # Real-SQL tests (tests/pg): need a throwaway PostgreSQL database whose name ends in
 # _test, the suite drops and recreates the schema. Without the variable they are skipped.
 podman run -d --name ravebot-pg-test -e POSTGRES_USER=ravebot \
@@ -86,11 +89,11 @@ uv run ruff check .
 # Auto-fix safe linting issues
 uv run ruff check . --fix
 
-# Type checking (pyright, basic mode, Python 3.13)
+# Type checking (pyright, basic mode, Python 3.13); bot/ has no errors, keep it that way
 uv run pyright bot/
 ```
 
-All checks should pass before opening a PR or building a release image.
+All checks should pass before opening a PR or building a release image. CI runs ruff and pyright (job "Lint and type check"), the tests with a coverage summary, the real-SQL tests and the container smoke test.
 
 ---
 
@@ -280,9 +283,13 @@ disnake 2.12 does not set `cog.bot`. `main.py` adds every cog through `_add_cog(
 
 ### Activation gate
 
-- `bot_active` (config key, per guild) is `"true"` once `/setup` was activated. `bot/services/activation.py`: `is_active(db, guild_id)` returns the flag when stored; with no flag it returns true when both `dj_channel` and `log_channel` are stored (servers set up before the wizard keep working). `set_active()` writes the flag. `bot_is_active(bot, db)` checks the first guild and is for code that runs in DMs.
+- `bot_active` (config key, per guild) is `"true"` once `/setup` was activated. `bot/services/activation.py`: `is_active(db, guild_id)` returns the flag when stored; with no flag it returns true when both `dj_channel` and `log_channel` are stored (servers set up before the wizard keep working). `set_active()` writes the flag. `bot_is_active(bot, db)` checks the bot's server (`home_guild_id`) and is for code that runs in DMs.
 - Idle behaviour: the poll loop, reminder loop, outreach loop and `LineupService.refresh()` return early. `OnboardingCog` sends no onboarding DM and answers a DM with `IDLE_REPLY`, without logging it. DJ-facing views subclass `GatedView` (`bot/ui/gates.py`), whose `interaction_check` answers with `IDLE_REPLY` privately while idle. `AdminCog.cog_slash_command_check` answers `ADMIN_IDLE_REPLY` for every command except those in `IDLE_EXEMPT_COMMANDS` (`setup`, `config show`); autocompletes return nothing while idle. `SetupCog` has no gate.
 - On the first `on_ready` of a process, `notify_admins_if_idle()` in `main.py` DMs every admin (`STARTUP_ADMIN_DM`) when the bot is idle. Failures are logged as warnings.
+
+### The bot's server (`GUILD_ID`)
+
+RaveBot works on one Discord server. `bot/guild.py` decides which: `home_guild(bot)` / `home_guild_id(bot)` return the `GUILD_ID` server (from `Config.guild_id`, set by `configure()` in `main()`), else the only server in `bot.guilds`; on several servers without `GUILD_ID` they return None and log one warning. Never use `bot.guilds[0]`: Discord does not promise an order. `is_home(bot, guild_id)` filters commands and events: the admin and setup command checks answer `NOT_HOME_TEXT` for another server, `on_member_update` (onboarding) and the poster image channel listeners ignore other servers. Direct messages always pass; before the server list is known nothing is refused. Tests reset the setting with the autouse fixture `_no_guild_id` (`tests/conftest.py`).
 
 ### Time zone
 
@@ -296,10 +303,10 @@ An event's `Start` is a local wall-clock `HH:MM`; `EventInfo` in `bot/notion/mod
 
 ### Schedule rules, hand markers and local times
 
-- **Pure logic** (`bot/services/schedule_rules.py`): `Rule`, `rule_hits`, `resolve` (a rule value for a date, else the default), `conflicts` (two rules for the same field that can hit the same schedule date; off-grid anchors never collide), `reanchor`. Rules count schedule dates, so `anchor` and `every` are in units of `event_interval_days`; changing the interval re-anchors the rules (`ScheduleService.check_reanchor`, `reanchor_rules`).
+- **Pure logic** (`bot/services/schedule_rules.py`): `Rule`, `rule_hits`, `resolve` (a rule value for a date, else the default), `conflicts` (two rules for the same field that can hit the same schedule date; off-grid anchors never collide), `reanchor`. Rules count schedule dates, so `anchor` and `every` are in units of `event_interval_days`; changing the interval or the first date in `/setup` re-anchors the rules (`bot/ui/setup_wizard.py`, `_reanchored_rules`, which also refuses a save when two moved rules would collide).
 - **`ScheduleService`** (`bot/services/schedule.py`, `ctx.schedule_service`): `upcoming_dates` (existing scheduled events plus projected dates), `add_rule` / `edit_rule` / `remove_rule` (validation, `RuleConflict`, under `replenish_guard`), `set_default`, `resolved`, `pending_changes`, `apply(guild_id, picks)` (recomputes at press time and locks each event row; `picks=None` means all), `set_event_values` (the one write path for genre, location and note; `UNSET` leaves a field alone). Value limits are in `_LIMITS`. `load_resolver` is used by `replenish_events`; code without a bot (Notion intake, import, rebuild) uses `schedule_guild_id` and `resolver_without_bot`.
 - **Hand markers.** `events.genre_by_hand` and `location_by_hand` mean "a rule or default never overwrites this". They are set by `set_event_values`, `/create event` and a Notion edit; clearing a value removes the marker and gives a scheduled event the resolved value. A Notion value that equals what the bot mirrored is not a hand edit (no marker). After a backup import or rebuild `recompute_hand_markers` sets the markers from the stored values. Rules and defaults never touch events in `manual_events`.
-- **Changes** go through `changed(ctx, "event", uid)`; rule writes are mirrored by the Bot-data poll. Notion has a new `Location` property on the Events database (added by `ensure_schema`). Admin page: `bot/web/schedule_page.py` (`SchedulePageService`, `ctx.schedule_service` plus the first guild) and the `/schedule*` routes in `bot/web/app.py`.
+- **Changes** go through `changed(ctx, "event", uid)`; rule writes are mirrored by the Bot-data poll. Notion has a new `Location` property on the Events database (added by `ensure_schema`). Admin page: `bot/web/schedule_page.py` (`SchedulePageService`, `ctx.schedule_service` plus the bot's server) and the `/schedule*` routes in `bot/web/app.py`.
 - **Timestamps.** `texts.ts(moment, style)` builds Discord timestamps (`<t:epoch:style>`); `texts.slot_time`, `slot_phrase` and the lineup use it so each reader sees their own time zone. They are built only in `bot/ui/texts.py`; `tests/test_timezone.py::test_discord_timestamps_are_built_only_in_texts` fails when other modules build one. Places Discord does not render (embed titles, the admin page, Notion, logs) use `texts.plain_time` (local `HH:MM`) or the plain date. Button labels contain only numbers (`texts.slot_button`, `event_button`, booking number), never a time or date.
 - Migration `0019` adds `events.location`, the hand markers and `schedule_rules`.
 
@@ -316,7 +323,7 @@ An event's `Start` is a local wall-clock `HH:MM`; `EventInfo` in `bot/notion/mod
 
 `bot/policy.py` holds both rules (slot limit per DJ and event, cancellation cutoff). They live in the `config` table under four keys per guild: `slot_limit_enabled` (default on), `slot_limit_max` (default 2, range 1 to `MAX_SLOTS`), `cancel_cutoff_enabled` (default on), `cancel_cutoff_minutes` (default 60, range 0 to 10080). A missing, unreadable or out-of-range value falls back to the default of that field, so an existing install enforces both rules after the update.
 
-- `BookingRules` (frozen dataclass), `load_rules(db, guild_id)` (never raises), `current_rules(db, bot)` (first guild of the bot, defaults without one), `save_rules`, `parse_rules_form` (admin page validation).
+- `BookingRules` (frozen dataclass), `load_rules(db, guild_id)` (never raises), `current_rules(db, bot)` (the bot's server, defaults without one), `save_rules`, `parse_rules_form` (admin page validation).
 - Pure checks: `slots_held`, `at_slot_limit(event, user_id, rules)`, `cancellation_closed(event, now, rules)` (measured from `event.slot_start(0)`), plus the texts `slot_limit_text`, `no_event_below_limit_text`, `cancellation_closed_text` and `rules_summary` (used by the wizard summary and `/config show`).
 - `utc_now()` is the clock hook: tests monkeypatch `bot.policy.utc_now`; code calls `policy.utc_now()` through the module.
 
@@ -412,7 +419,7 @@ Releases are built by GitHub Actions (see [section 7](#7-automated-releases)). B
 
 The Dockerfile uses a two-stage build:
 - **`builder` stage** - installs `uv` and resolves all runtime dependencies into `.venv`
-- **`runtime` stage** - `python:3.13-slim` with `.venv` copied in, running as non-root user `ravebot`
+- **`runtime` stage** - `python:3.13.18-slim` with `.venv` copied in, running as non-root user `ravebot`. The base images and the uv image are pinned to exact versions so a release build is repeatable; Dependabot proposes updates
 - **CMD**: `python -m bot.main`
 
 ```bash
@@ -526,7 +533,7 @@ Two GitHub Actions workflows live in `.github/workflows/`:
 | `ci.yml` | push to `main`, pull requests | `uv sync --frozen` and `uv run pytest -q`; a second job runs `tests/pg` against a PostgreSQL service |
 | `release.yml` | push of a tag `vMAJOR.MINOR.PATCH` (or with a `-suffix`, a pre-release) | tests, builds the Docker image, pushes it to `ghcr.io/<owner>/ravebot`, creates the GitHub release |
 
-All third-party actions are pinned to full commit SHAs (the version is in a comment), because the release job can write packages. `.github/dependabot.yml` opens a weekly pull request when a pinned action has a new release; review it like any dependency update. The release workflow refuses a tag that is not on `main`. The image gets the tags `X.Y.Z`, `X.Y` and `latest` (and `X` from major version 1 on); a pre-release tag (`v1.2.0-rc1`) only gets its own tag and no `latest`. The image is built for `linux/amd64`. The GitHub release text is the matching `## [X.Y.Z]` section of `CHANGELOG.md` plus the image name; without such a section it falls back to a pointer to the changelog.
+All third-party actions are pinned to full commit SHAs (the version is in a comment), because the release job can write packages. `.github/dependabot.yml` opens weekly pull requests for new releases of the pinned actions, the Python packages in `uv.lock` (minor and patch updates grouped in one pull request; security fixes at once when Dependabot alerts and security updates are on in the repository settings) and the pinned images in the `Dockerfile`; review them like any dependency update. The release workflow refuses a tag that is not on `main`. The image gets the tags `X.Y.Z`, `X.Y` and `latest` (and `X` from major version 1 on); a pre-release tag (`v1.2.0-rc1`) only gets its own tag and no `latest`. The image is built for `linux/amd64`. The GitHub release text is the matching `## [X.Y.Z]` section of `CHANGELOG.md` plus the image name; without such a section it falls back to a pointer to the changelog.
 
 ### Making a release
 

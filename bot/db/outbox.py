@@ -10,9 +10,10 @@ from dataclasses import dataclass
 
 import asyncpg
 
+from bot.db.types import Executor
+
 __all__ = ["OutboxRow", "OutboxStats", "done", "due", "enqueue", "failed", "stats"]
 
-Executor = asyncpg.Pool | asyncpg.Connection
 
 MAX_BACKOFF_SECONDS = 3600
 BASE_BACKOFF_SECONDS = 10

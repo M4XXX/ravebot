@@ -9,7 +9,7 @@ import disnake
 from disnake.ext import commands
 
 from bot.cogs import SERVER_ONLY
-from bot.cogs.admin import AdminCog
+from bot.cogs.admin import admin_command_check
 from bot.context import BotContext
 from bot.services.admin_management import AdminChange, AdminManagementService, clean_name
 from bot.ui.embeds import _safe_dj_name
@@ -60,7 +60,7 @@ class AdminsCog(commands.Cog):
         self.service = service
 
     async def cog_slash_command_check(self, inter: disnake.ApplicationCommandInteraction) -> bool:
-        if not await AdminCog.cog_slash_command_check(self, inter):
+        if not await admin_command_check(self.ctx, inter):
             return False
         admins = getattr(self.ctx, "admins", None)
         if admins is None or not admins.is_owner(inter.author.id):

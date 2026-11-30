@@ -22,6 +22,7 @@ from bot.cogs import SERVER_ONLY
 from bot.cogs.admin import AdminCog
 from bot.cogs.loop_support import prepare_loop, run_cycle
 from bot.context import BotContext
+from bot.guild import home_guild, is_home
 from bot.services import activation, poster_settings
 from bot.services.poster_settings import PosterSettings
 from bot.ui import texts
@@ -96,9 +97,9 @@ class PosterCog(commands.Cog):
         stale = self._maintenance_since_now()
         service = self.ctx.poster_service
         db = self.ctx.db
-        if service is None or db is None or not self.ctx.poster_intent or not self.bot.guilds:
+        guild = home_guild(self.bot)
+        if service is None or db is None or not self.ctx.poster_intent or guild is None:
             return
-        guild = self.bot.guilds[0]
         if not await activation.is_active(db, guild.id):
             return
         settings = await poster_settings.load(db, guild.id, self.ctx.poster_intent)
@@ -171,6 +172,7 @@ class PosterCog(commands.Cog):
         service = self.ctx.poster_service
         if (
             guild_id is None
+            or not is_home(self.bot, guild_id)
             or service is None
             or self.ctx.db is None
             or self.ctx.maintenance

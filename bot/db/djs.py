@@ -215,12 +215,6 @@ async def get_logo_image(pool: asyncpg.Pool, user_id: int) -> bytes | None:
     )
 
 
-async def set_logo_synced(pool: asyncpg.Pool, user_id: int, synced: bool) -> None:
-    await pool.execute(
-        "UPDATE djs SET logo_synced = $1 WHERE discord_user_id = $2", synced, user_id
-    )
-
-
 async def list_unsynced_logo_user_ids(pool: asyncpg.Pool) -> list[int]:
     rows = await pool.fetch(
         "SELECT discord_user_id FROM djs WHERE logo_synced = false"

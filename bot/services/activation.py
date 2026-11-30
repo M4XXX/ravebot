@@ -7,6 +7,7 @@ servers set up before the setup command existed keep working.
 from typing import Any
 
 from bot.db.config import get_value, set_value
+from bot.guild import home_guild_id
 
 ACTIVE_KEY = "bot_active"
 
@@ -27,10 +28,11 @@ async def set_active(db: Any, guild_id: int) -> None:
 
 
 async def bot_is_active(bot: Any, db: Any) -> bool:
-    """Activation state of the first guild; False without a guild or database.
+    """Activation state of the bot's server; False without a server or database.
 
     For code that may run in DMs, where no guild id is at hand.
     """
-    if db is None or bot is None or not bot.guilds:
+    guild_id = home_guild_id(bot)
+    if db is None or guild_id is None:
         return False
-    return await is_active(db, bot.guilds[0].id)
+    return await is_active(db, guild_id)

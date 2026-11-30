@@ -8,7 +8,7 @@ from disnake.ext import commands, tasks
 from bot.cogs import SERVER_ONLY
 from bot.cogs.admin import AdminCog
 from bot.cogs.loop_support import prepare_loop, run_cycle
-from bot.context import BotContext
+from bot.context import BotContext, require_db
 from bot.db import announcements as db_ann
 from bot.services import announcement_settings as settings
 from bot.services import poster_settings
@@ -103,8 +103,8 @@ class AnnouncementsCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
-        current = await settings.load_settings(self.ctx.db, inter.guild_id)
-        rules = await db_ann.list_rules(self.ctx.db, inter.guild_id)
+        current = await settings.load_settings(require_db(self.ctx), inter.guild_id)
+        rules = await db_ann.list_rules(require_db(self.ctx), inter.guild_id)
         channel = f"<#{current.channel_id}>" if current.channel_id else "not set"
         text = texts.announce_show(
             channel,
@@ -130,7 +130,7 @@ class AnnouncementsCog(commands.Cog):
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
         if channel is None:
-            await settings.set_channel(self.ctx.db, inter.guild_id, None)
+            await settings.set_channel(require_db(self.ctx), inter.guild_id, None)
             await inter.followup.send(texts.ANNOUNCE_CHANNEL_CLEARED, ephemeral=True)
             return
         missing = missing_permissions(channel, inter.guild.me)  # type: ignore[union-attr]
@@ -139,7 +139,7 @@ class AnnouncementsCog(commands.Cog):
                 texts.announce_channel_unusable(channel.mention, missing), ephemeral=True
             )
             return
-        await settings.set_channel(self.ctx.db, inter.guild_id, channel.id)
+        await settings.set_channel(require_db(self.ctx), inter.guild_id, channel.id)
         await inter.followup.send(texts.announce_channel_set(channel.mention), ephemeral=True)
 
     async def _switch(
@@ -151,16 +151,17 @@ class AnnouncementsCog(commands.Cog):
         await inter.response.defer(ephemeral=True)
         guild_id = inter.guild_id
         on = state == "on"
-        current = await settings.load_settings(self.ctx.db, guild_id)
+        current = await settings.load_settings(require_db(self.ctx), guild_id)
         was_on = current.general_enabled if kind == GENERAL else current.start_enabled
         if was_on == on:
             await inter.followup.send(texts.announce_switch_already(kind, on), ephemeral=True)
             return
-        before = await db_ann.list_rules(self.ctx.db, guild_id) if kind == GENERAL and on else []
-        await settings.set_enabled(self.ctx.db, guild_id, kind, on)
+        db = require_db(self.ctx)
+        before = await db_ann.list_rules(db, guild_id) if kind == GENERAL and on else []
+        await settings.set_enabled(db, guild_id, kind, on)
         parts = [texts.announce_switch_changed(kind, on)]
         if kind == GENERAL and on and not before:
-            after = await db_ann.list_rules(self.ctx.db, guild_id)
+            after = await db_ann.list_rules(require_db(self.ctx), guild_id)
             if after:
                 parts.append(texts.announce_default_rule_created(_line(after[0])))
         if on and current.channel_id is None:
@@ -200,8 +201,8 @@ class AnnouncementsCog(commands.Cog):
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
         on = state == "on"
-        current = await settings.load_settings(self.ctx.db, inter.guild_id)
-        await settings.set_publish(self.ctx.db, inter.guild_id, on)
+        current = await settings.load_settings(require_db(self.ctx), inter.guild_id)
+        await settings.set_publish(require_db(self.ctx), inter.guild_id, on)
         channel = (
             inter.guild.get_channel(current.channel_id)  # type: ignore[union-attr]
             if current.channel_id
@@ -276,7 +277,7 @@ class AnnouncementsCog(commands.Cog):
             return
         guild_id = inter.guild_id
         stored = next(
-            (r for r in await db_ann.list_rules(self.ctx.db, guild_id) if r.id == id), None
+            (r for r in await db_ann.list_rules(require_db(self.ctx), guild_id) if r.id == id), None
         )
         if stored is None:
             await inter.followup.send(texts.ANNOUNCE_RULE_NOT_FOUND, ephemeral=True)
@@ -299,7 +300,7 @@ class AnnouncementsCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
-        if not await db_ann.delete_rule(self.ctx.db, inter.guild_id, id):
+        if not await db_ann.delete_rule(require_db(self.ctx), inter.guild_id, id):
             await inter.followup.send(texts.ANNOUNCE_RULE_NOT_FOUND, ephemeral=True)
             return
         await inter.followup.send(texts.announce_rule_removed(id), ephemeral=True)

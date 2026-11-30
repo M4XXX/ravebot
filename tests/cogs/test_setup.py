@@ -150,3 +150,13 @@ async def test_reposted_old_draft_keeps_the_stored_poster_settings(store):  # no
     assert data[sw.STEPS_V7_MARKER] is True
     assert data["poster_enabled"] is True and data["poster_channel"] == 904
     assert data["orig_poster_enabled"] is True and data["orig_poster_channel"] == 904
+
+
+async def test_setup_check_refuses_another_server():
+    from bot import guild
+    from bot.guild import NOT_HOME_TEXT
+
+    inter = _inter(ADMIN)
+    guild.configure(inter.guild_id + 1)
+    assert await SetupCog(make_ctx()).cog_slash_command_check(inter) is False
+    inter.response.send_message.assert_awaited_once_with(NOT_HOME_TEXT, ephemeral=True)

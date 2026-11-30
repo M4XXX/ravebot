@@ -21,7 +21,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from aiohttp import web
 from multidict import MultiDictProxy
@@ -250,7 +250,7 @@ def _field(form: MultiDictProxy[Any], name: str) -> str | None:
 def _notion_problem(service: Any) -> str | None:
     """The Notion problem of the service (test fakes may not have the method)."""
     getter = getattr(service, "notion_problem", None)
-    return getter() if callable(getter) else None
+    return cast("str | None", getter()) if callable(getter) else None
 
 
 async def _sync_status(service: Any) -> Any:
@@ -259,7 +259,7 @@ async def _sync_status(service: Any) -> Any:
     if not callable(getter):
         return None
     try:
-        return await getter()
+        return await cast(Any, getter)()
     except Exception:
         logger.warning("Could not read the sync status for the admin page", exc_info=True)
         return None
@@ -299,7 +299,7 @@ async def _upload_bytes(form: MultiDictProxy[Any], name: str) -> bytes | None:
 def _maintenance(service: Any) -> ActionResult | None:
     """The refusal for a write while an import replaces the data, or None."""
     getter = getattr(service, "maintenance", None)
-    text = getter() if callable(getter) else None
+    text = cast("str | None", getter()) if callable(getter) else None
     return ActionResult(False, text) if text else None
 
 
@@ -945,7 +945,7 @@ def create_app(
         if not problem:
             return _redirect("/sync")
         pending = getattr(service, "notion_import_pending", None)
-        import_pending = bool(await pending()) if callable(pending) else False
+        import_pending = bool(await cast(Any, pending)()) if callable(pending) else False
         return _html(
             render_confirm_recreate(problem, request["session"].csrf, import_pending)
         )

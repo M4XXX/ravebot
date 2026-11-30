@@ -13,6 +13,7 @@ from typing import Any
 from bot.db import config as config_db
 from bot.db import events as db_events
 from bot.db import schedule_rules as db_rules
+from bot.guild import home_guild_id
 from bot.results import ActionResult
 from bot.services import event_replenish
 from bot.services.schedule import FIELDS, UNSET, RuleConflict, ScheduleDate
@@ -75,9 +76,9 @@ class SchedulePageService:
         self._bot = bot
 
     def _guild_id(self) -> int | None:
-        if not self._bot.guilds or self._ctx.schedule_service is None or self._ctx.db is None:
+        if self._ctx.schedule_service is None or self._ctx.db is None:
             return None
-        return self._bot.guilds[0].id
+        return home_guild_id(self._bot)
 
     @property
     def _service(self) -> Any:

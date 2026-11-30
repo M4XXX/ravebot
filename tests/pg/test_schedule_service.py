@@ -9,7 +9,7 @@ from bot.context import BotContext
 from bot.db import events as db_events
 from bot.db.config import set_value
 from bot.db.manual_events import mark_manual
-from bot.db.schedule_rules import insert_rule, list_rules, set_default
+from bot.db.schedule_rules import insert_rule, set_default
 from bot.services.event_replenish import replenish_events
 from bot.services.schedule import ScheduleService, schedule_guild_id
 from bot.services.schedule_rules import Rule
@@ -146,19 +146,6 @@ async def test_schedule_guild_id(pool) -> None:
     assert await schedule_guild_id(pool) == 9
     await insert_rule(pool, 5, Rule(None, "genre", "Techno", 1, local_today()))
     assert await schedule_guild_id(pool) == 5
-
-
-async def test_reanchor_rules_moves_anchors(pool, ctx) -> None:
-    today = local_today()
-    a = await insert_rule(pool, GUILD, Rule(None, "genre", "Techno", 1, today + WEEK))
-    b = await insert_rule(pool, GUILD, Rule(None, "location", "Club", 2, today + 2 * WEEK))
-    svc = ScheduleService(ctx)
-    origin = today + datetime.timedelta(days=3)
-    assert await svc.check_reanchor(GUILD, 14, origin) == []
-    await svc.reanchor_rules(GUILD, 14, origin)
-    rules = {r.id: r for r in await list_rules(pool, GUILD)}
-    assert rules[a.id].anchor == origin + datetime.timedelta(days=14)
-    assert rules[b.id].anchor == origin + datetime.timedelta(days=14)
 
 
 async def test_admin_form_note_edit_keeps_rule_values_off_hand(pool, ctx) -> None:

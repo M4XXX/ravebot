@@ -1,7 +1,7 @@
 """The default DM menu: sent again a moment after a flow ends, replacing the old one."""
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import disnake
 
@@ -21,7 +21,7 @@ MENU_DELAY_SECONDS = 2.0
 class MenuService:
     """Schedules and sends the DM menu. Never raises: a failed menu is only logged."""
 
-    def __init__(self, bot: object, ctx: "BotContext", delay: float = MENU_DELAY_SECONDS) -> None:
+    def __init__(self, bot: Any, ctx: "BotContext", delay: float = MENU_DELAY_SECONDS) -> None:
         self.bot = bot
         self.ctx = ctx
         self.delay = delay
@@ -117,7 +117,9 @@ class MenuService:
         if old is not None and old.message_id != sent.id:
             await self._delete(channel, old.message_id)
 
-    async def _delete(self, channel: disnake.abc.Messageable, message_id: int) -> None:
+    async def _delete(
+        self, channel: disnake.DMChannel | disnake.TextChannel, message_id: int
+    ) -> None:
         try:
             await channel.get_partial_message(message_id).delete()
         except disnake.NotFound:

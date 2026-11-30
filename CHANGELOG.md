@@ -17,10 +17,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Event posters, part 1: the bot makes a poster for every fully booked event from a background image in a poster image channel, with the title, date, genre and lineup. Admins review it in the DJ management channel with Accept, Block and New background (approved: at least one accept and no block, current admins only); a changed lineup, event or template needs a new review. Announcements get only approved posters (replaced or removed as the poster changes) and fall back to text. New commands `/poster show|enable|disable|channel` and `/announcements poster`, an **Event posters** step in `/setup`, and the poster settings in `/config show`. Needs the Message Content Intent (Discord Developer Portal, then restart). Images of ended events are removed after 7 days. Off by default. Fonts are shipped under the OFL; Ethnocentric is not included for licence reasons.
 
 - Option to publish new event announcements to following servers when the announcement channel is a Discord announcement channel: `/announcements publish on|off` or the Announcements page. Off by default.
+- `GUILD_ID` (optional, recommended): the Discord server the bot works on. Commands, buttons and member events from any other server are ignored. Without it the bot uses the only server it is on; on several servers it does nothing and logs a warning until `GUILD_ID` is set (before, it picked one of them at random). Also in the Unraid template.
 
 ### Fixed
 
 - The setup wizard step "Announcement channel" now also offers Discord announcement channels.
+- Stopping or updating the container now shuts the bot down cleanly within a few seconds (Discord connection, admin page, Notion mirror and database connections closed). Before, the bot ignored the stop signal and was killed after 10 seconds.
+- No more "Unclosed client session" errors in the log when the bot ends, also after a failed login.
+
+### Security
+
+- aiohttp 3.14.5 (was 3.13.5) fixes known vulnerabilities, several of them in the web server of the admin page (request smuggling, unlimited form fields and pipelined requests, decompression). Also updated: multidict, yarl, anyio and certifi.
+
+### Documentation
+
+- How to go back to an older version: undo the database changes with the newer image first (`alembic downgrade`, with a table of revisions per version).
+- RaveBot works on one Discord server: turn **Public Bot** off in the Developer Portal and set `GUILD_ID`.
+
+### Internal
+
+- Type check clean (pyright: 0 errors, was 127) and run in CI together with ruff; the test job prints a coverage summary.
+- The Docker build uses fixed versions of uv and the Python base image; Dependabot proposes updates for the Python packages, the images and the GitHub Actions.
+- Real-SQL tests for the schedule part of the admin page.
 
 ### Changed
 

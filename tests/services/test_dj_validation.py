@@ -8,7 +8,6 @@ from bot.services.dj_validation import (
     check_optional_link,
     clean_text,
     name_error,
-    names_equal,
     normalize_link,
     stream_link_ok,
 )
@@ -44,11 +43,6 @@ def test_normalize_link_keeps_any_scheme() -> None:
 
 def test_clean_text() -> None:
     assert clean_text("  Neon   Fox ") == "Neon Fox"
-
-
-def test_names_equal() -> None:
-    assert names_equal("Neon Fox", " neon  FOX ")
-    assert not names_equal("Neon Fox", "Neon Fax")
 
 
 def test_name_error() -> None:

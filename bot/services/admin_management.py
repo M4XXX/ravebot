@@ -13,13 +13,14 @@ from typing import Any
 import disnake
 
 from bot.context import BotContext
+from bot.guild import home_guild
 from bot.services.activation import bot_is_active
 from bot.services.admin_registry import AdminRegistry
 
 logger = logging.getLogger(__name__)
 
 _MAX_NAME = 80
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏ -‮⁦-⁩]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
 SAVE_FAILED = "Could not save the change. Try again."
 ALREADY_ADMIN = "This person is already an admin."
 NOT_FOUND = "No Discord user with this ID."
@@ -114,7 +115,7 @@ class AdminManagementService:
         """Cached member or user first, then a Discord lookup; None when unknown."""
         try:
             bot = self._bot
-            guild = bot.guilds[0] if bot.guilds else None
+            guild = home_guild(bot)
             member = guild.get_member(user_id) if guild is not None else None
             if member is not None:
                 return clean_name(member.display_name)

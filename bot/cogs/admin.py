@@ -27,6 +27,7 @@ from bot.db import config as db_config
 from bot.db import events as db_events
 from bot.db.djs import get_all_djs
 from bot.db.manual_events import mark_manual
+from bot.guild import NOT_HOME_TEXT, is_home
 from bot.policy import load_rules, rules_summary
 from bot.services import activation, announcement_settings, poster_settings
 from bot.services.dj_admin import UNKNOWN_DJ, is_guest
@@ -68,6 +69,50 @@ def _today() -> date:
     return local_today()
 
 
+async def admin_command_check(
+    ctx: BotContext, inter: disnake.ApplicationCommandInteraction
+) -> bool:
+    """The gate of every admin slash command (AdminCog and the cogs that share it).
+
+    Server only, the home server (GUILD_ID), the admin list, then the idle rule.
+    Uses ctx.is_admin (owners from ADMIN_USER_IDS plus admins added at runtime).
+    Returning False raises CheckFailure — handled in cog_slash_command_error.
+    Note: disnake 2.12.0 defines cog_slash_command_check as a synchronous method.
+    [Source: architecture.md#Admin Whitelist: disnake Check Decorator]
+    [Source: epics.md#FR41, NFR6]
+    """
+    if inter.guild_id is None:
+        # Private message: the same answer for everyone (no information leak)
+        await inter.response.send_message(texts.ADMIN_SERVER_ONLY, ephemeral=True)
+        return False
+    if not is_home(inter.bot, inter.guild_id):
+        # Another server (GUILD_ID, bot/guild.py): nothing is read or changed there
+        await inter.response.send_message(NOT_HOME_TEXT, ephemeral=True)
+        return False
+    admins = getattr(ctx, "admins", None)
+    if admins is not None and not admins.is_admin(inter.author.id):
+        # The added admins may not be loaded yet (database hiccup at start)
+        try:
+            await admins.ensure_loaded()
+        except Exception:
+            logger.warning("Loading the admin list failed", exc_info=True)
+    if not ctx.is_admin(inter.author.id):
+        return False
+    command = inter.application_command
+    name = getattr(command, "qualified_name", None)
+    # disnake checks every nesting level, so a parent of an exempt command passes too
+    if isinstance(name, str) and any(
+        e == name or e.startswith(name + " ") for e in IDLE_EXEMPT_COMMANDS
+    ):
+        return True
+    # Idle: every other command gets the admin idle text (the answer is sent here)
+    active = ctx.db is not None and await activation.is_active(ctx.db, inter.guild_id)
+    if active:
+        return True
+    await inter.response.send_message(ADMIN_IDLE_REPLY, ephemeral=True)
+    return False
+
+
 class AdminCog(commands.Cog):
     """Admin slash commands — whitelist-gated via cog_slash_command_check."""
 
@@ -77,48 +122,8 @@ class AdminCog(commands.Cog):
     async def cog_slash_command_check(
         self, inter: disnake.ApplicationCommandInteraction
     ) -> bool:
-        """Enforce admin whitelist for all slash commands in this cog.
-
-        Uses ctx.is_admin (owners from ADMIN_USER_IDS plus admins added at runtime).
-        Returning False raises CheckFailure — handled in cog_slash_command_error.
-        Note: disnake 2.12.0 defines cog_slash_command_check as a synchronous method.
-        [Source: architecture.md#Admin Whitelist: disnake Check Decorator]
-        [Source: epics.md#FR41, NFR6]
-        """
-        if inter.guild_id is None:
-            # Private message: the same answer for everyone (no information leak)
-            await inter.response.send_message(texts.ADMIN_SERVER_ONLY, ephemeral=True)
-            return False
-        admins = getattr(self.ctx, "admins", None)
-        if admins is not None and not admins.is_admin(inter.author.id):
-            # The added admins may not be loaded yet (database hiccup at start)
-            try:
-                await admins.ensure_loaded()
-            except Exception:
-                logger.warning("Loading the admin list failed", exc_info=True)
-        if not self.ctx.is_admin(inter.author.id):
-            return False
-        command = inter.application_command
-        name = getattr(command, "qualified_name", None)
-        # disnake checks every nesting level, so a parent of an exempt command passes too
-        if isinstance(name, str) and any(
-            e == name or e.startswith(name + " ") for e in IDLE_EXEMPT_COMMANDS
-        ):
-            return True
-        # Idle: every other command gets the admin idle text (the answer is sent here)
-        guild_id = inter.guild_id
-        if guild_id is None:
-            guilds = getattr(inter.bot, "guilds", None)
-            guild_id = guilds[0].id if guilds else None
-        active = (
-            self.ctx.db is not None
-            and guild_id is not None
-            and await activation.is_active(self.ctx.db, guild_id)
-        )
-        if active:
-            return True
-        await inter.response.send_message(ADMIN_IDLE_REPLY, ephemeral=True)
-        return False
+        """Admin whitelist, server and idle checks: see admin_command_check."""
+        return await admin_command_check(self.ctx, inter)
 
     async def cog_slash_command_error(
         self,

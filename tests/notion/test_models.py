@@ -1,12 +1,11 @@
 """Tests for typed Notion models (hand-written fixtures from documented shapes)."""
-import copy
 import datetime
 import json
 from pathlib import Path
 
 import pytest
 
-from bot.notion.models import DjInfo, SlotInfo, parse_dj, parse_event, parse_slot
+from bot.notion.models import DjInfo, parse_dj, parse_event
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -95,22 +94,6 @@ def test_missing_date_returns_none():
     assert parse_event(page) is None
 
 
-def test_slot_with_dj():
-    dj = parse_dj(load("dj"))
-    slot = parse_slot(load("slot"), {dj.page_id: dj})
-    assert slot == SlotInfo("slot-page-1", 2, "dj-page-1", "DJ Test", 123456789012345678)
-
-
-def test_slot_open_and_unknown_dj():
-    page = load("slot")
-    page["properties"]["DJ"]["relation"] = []
-    s = parse_slot(page, {})
-    assert (s.dj_page_id, s.dj_name, s.discord_id) == (None, None, None)
-    page = copy.deepcopy(load("slot"))
-    s = parse_slot(page, {})
-    assert s.dj_page_id == "dj-page-1" and s.dj_name is None
-
-
 def test_dj_parses():
     dj = parse_dj(load("dj"))
     assert dj == DjInfo("dj-page-1", "DJ Test", 123456789012345678, "djtest")
@@ -126,15 +109,6 @@ def test_dj_non_digit_discord_id_is_none():
     page = load("dj")
     page["properties"]["Discord ID"]["rich_text"] = [{"plain_text": "abc"}]
     assert parse_dj(page).discord_id is None
-
-
-def test_second_dj_lands_in_extra_dj_page_ids():
-    page = load("slot")
-    page["properties"]["DJ"]["relation"] = [{"id": "dj-page-1"}, {"id": "dj-2"}, {"id": "dj-3"}]
-    slot = parse_slot(page, {})
-    assert slot.dj_page_id == "dj-page-1"
-    assert slot.extra_dj_page_ids == ("dj-2", "dj-3")
-    assert parse_slot(load("slot"), {}).extra_dj_page_ids == ()
 
 
 def test_slots_above_100_returns_none_with_reason(caplog):

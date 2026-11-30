@@ -8,6 +8,7 @@ from disnake.ext import commands
 from bot.cogs import SERVER_ONLY
 from bot.context import BotContext
 from bot.db.setup_drafts import SetupDraft, save_draft
+from bot.guild import NOT_HOME_TEXT, is_home
 from bot.services import activation
 from bot.ui import texts
 from bot.ui.setup_wizard import (
@@ -34,6 +35,9 @@ class SetupCog(commands.Cog):
         """Server only first, then the same admin whitelist as AdminCog."""
         if inter.guild_id is None:
             await inter.response.send_message(texts.ADMIN_SERVER_ONLY, ephemeral=True)
+            return False
+        if not is_home(inter.bot, inter.guild_id):
+            await inter.response.send_message(NOT_HOME_TEXT, ephemeral=True)
             return False
         return self.ctx.is_admin(inter.author.id)
 

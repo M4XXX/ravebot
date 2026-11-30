@@ -186,7 +186,7 @@ def _discord_id(page: dict) -> int | None:
     raw = _rich(page, PROP_DJ_DISCORD_ID)
     # Guests (no Discord account) carry a negative number made up by the bot.
     digits = raw[1:] if raw and raw.startswith("-") else raw
-    if digits and digits.isascii() and digits.isdigit():
+    if raw and digits and digits.isascii() and digits.isdigit():
         return int(raw)
     return None
 
@@ -244,17 +244,3 @@ def parse_dj(page: dict) -> DjInfo:
     )
 
 
-def parse_slot(page: dict, djs: dict[str, DjInfo]) -> SlotInfo:
-    # Notion ignores the relation limit of 1, so a hand edit can add more DJs.
-    ids = _relation_ids(page, PROP_SLOT_DJ)
-    dj_id = ids[0] if ids else None
-    dj = djs.get(dj_id) if dj_id else None
-    number = _number(page, PROP_SLOT_NUMBER)
-    return SlotInfo(
-        page_id=page.get("id", ""),
-        number=int(number) if number is not None else 0,
-        dj_page_id=dj_id,
-        dj_name=dj.name if dj else None,
-        discord_id=dj.discord_id if dj else None,
-        extra_dj_page_ids=tuple(ids[1:]),
-    )

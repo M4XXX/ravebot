@@ -10,14 +10,15 @@ All functions accept asyncpg.Pool as first argument — never touch global state
 [Source: architecture.md#Repository Pattern]
 [Source: epics.md#Story 1.2 schema — config table: guild_id, key, value, updated_at]
 """
-import asyncpg
+
+from bot.db.types import Executor
 
 # Guild id 0 holds the bot-wide config rows (Notion database ids, sync and import state),
 # not tied to one Discord server. Never mirrored to Notion, always in the export file.
 GLOBAL_GUILD_ID = 0
 
 
-async def get_value(pool: asyncpg.Pool, guild_id: int, key: str) -> str | None:
+async def get_value(pool: Executor, guild_id: int, key: str) -> str | None:
     """Fetch a single config value for a guild.
 
     Returns the value string, or None if the key is not set for this guild
@@ -35,7 +36,7 @@ async def get_value(pool: asyncpg.Pool, guild_id: int, key: str) -> str | None:
     return str(row["value"])
 
 
-async def set_value(pool: asyncpg.Pool, guild_id: int, key: str, value: str) -> None:
+async def set_value(pool: Executor, guild_id: int, key: str, value: str) -> None:
     """Upsert a config value for a guild.
 
     Inserts a new row or updates the existing one for (guild_id, key).
@@ -57,7 +58,7 @@ async def set_value(pool: asyncpg.Pool, guild_id: int, key: str, value: str) -> 
     )
 
 
-async def delete_value(pool: asyncpg.Pool, guild_id: int, key: str) -> None:
+async def delete_value(pool: Executor, guild_id: int, key: str) -> None:
     """Remove a config row; a missing key is not an error."""
     await pool.execute(
         "DELETE FROM config WHERE guild_id = $1 AND key = $2",

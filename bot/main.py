@@ -27,13 +27,15 @@ Startup sequence:
  12. Startup cases (bot/sync/rebuild.py), only with Notion and once the upgrade import is
      done: Postgres empty and Notion holds events -> rebuild from Notion (result posted in
      on_ready); Postgres filled and Notion empty -> queue everything for Notion
- 13. On shutdown: stop the mirror worker, close pool and Notion API client
+ 13. On shutdown (SIGTERM from docker stop, SIGINT, or the bot ending): close the Discord
+     connection, stop the admin page and the mirror worker, close pool and Notion API client
 
 [Source: architecture.md#Implementation Sequence]
 [Source: architecture.md#Decision Impact Analysis]
 """
 import asyncio
 import logging
+import signal
 import sys
 
 import disnake
@@ -45,6 +47,8 @@ from bot.config import Config
 from bot.context import BotContext
 from bot.db.config import GLOBAL_GUILD_ID, set_value
 from bot.db.pool import create_pool, run_migrations
+from bot.guild import configure as configure_guild
+from bot.guild import home_guild_id
 from bot.notion.api import NotionApi, NotionWriteError
 from bot.notion.client import NotionClient
 from bot.notion.schema import (
@@ -103,6 +107,33 @@ class _Bot(commands.Bot):
     async def process_commands(self, message: disnake.Message) -> None:
         if message.guild is None:
             await super().process_commands(message)
+
+
+_stopping: set[asyncio.Task[None]] = set()
+
+
+def _request_stop(bot: commands.Bot) -> None:
+    """Close the bot; bot.start() then returns and main() shuts everything down."""
+    if _stopping or bot.is_closed():
+        return
+    logger.info("Stop signal received, shutting down.")
+    task = asyncio.get_running_loop().create_task(bot.close())
+    _stopping.add(task)  # strong reference until done
+    task.add_done_callback(_stopping.discard)
+
+
+def install_stop_handlers(bot: commands.Bot) -> None:
+    """Shut down cleanly on SIGTERM (docker stop, Unraid) and SIGINT.
+
+    In the container the bot is PID 1, which ignores SIGTERM unless it has a handler:
+    without one every stop waited 10 seconds and ended with SIGKILL, so no cleanup ran.
+    """
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _request_stop, bot)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass  # no signal support here (Windows, or not the main thread)
 
 
 def _setup_logging(level: str) -> None:
@@ -205,6 +236,7 @@ async def main() -> None:
     """Async entry point — configure, run migrations, open pool, start bot."""
     config = Config.from_env()
     _setup_logging(config.log_level)
+    configure_guild(config.guild_id)
 
     ctx = BotContext(config=config)
 
@@ -442,9 +474,10 @@ async def main() -> None:
         nonlocal startup_dm_sent
         logger.info("Bot ready")
         # The time zone is a guild-level setting, so it can only load once guilds are known.
-        if bot.guilds:
+        home_id = home_guild_id(bot)  # also logs a warning when there is no clear server
+        if home_id is not None:
             try:
-                await load_stored_timezone(ctx.db, bot.guilds[0].id)
+                await load_stored_timezone(ctx.db, home_id)
             except Exception:
                 logger.warning("Could not load the stored time zone", exc_info=True)
         # on_ready fires again on every reconnect: the admin DM goes out once per process
@@ -471,10 +504,16 @@ async def main() -> None:
             await post_upgrade_result(ctx)
             await post_rebuild_result(ctx)
 
+    install_stop_handlers(bot)
     runner = await start_admin_page(ctx, bot)
     try:
         await bot.start(config.discord_bot_token)
     finally:
+        if not bot.is_closed():
+            try:  # also after a failed login: closes the HTTP session of the bot
+                await bot.close()
+            except Exception:
+                logger.warning("Could not close the Discord connection", exc_info=True)
         await stop_admin_page(runner)
         if ctx.mirror is not None:
             await ctx.mirror.stop()

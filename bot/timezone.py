@@ -3,6 +3,8 @@ import datetime
 import logging
 import zoneinfo
 
+from bot.guild import home_guild_id
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEZONE = "Europe/Berlin"
@@ -60,10 +62,11 @@ async def load_stored_timezone(db, guild_id: int) -> bool:  # noqa: ANN001
 
 
 async def load_stored_timezone_for_bot(bot, db) -> None:  # noqa: ANN001
-    """Apply the stored zone of the first guild; never raises (used by loop before_loop)."""
-    if db is None or bot is None or not bot.guilds:
+    """Apply the stored zone of the bot's server; never raises (used by loop before_loop)."""
+    guild_id = home_guild_id(bot)
+    if db is None or guild_id is None:
         return
     try:
-        await load_stored_timezone(db, bot.guilds[0].id)
+        await load_stored_timezone(db, guild_id)
     except Exception:
         logger.warning("Could not load the stored time zone", exc_info=True)

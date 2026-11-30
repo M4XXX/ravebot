@@ -8,7 +8,6 @@ from bot.db.issues import IssueRow
 from bot.db.outbox import OutboxStats
 from bot.web.pages import (
     _admin_row,
-    _data_card,
     _page,
     _sync_card,
     render_backup_import,
@@ -194,11 +193,6 @@ def test_notion_card_escapes_notion_text() -> None:
     _assert_escaped(page, XSS_SCRIPT)
     _assert_escaped(page, XSS_IMG)
     assert 'href="/sync/retry-import"' in page
-
-
-def test_maintenance_shown_without_notion() -> None:
-    page = _data_card(_status(enabled=False, maintenance="A rebuild is running."))
-    assert "A rebuild is running." in page
 
 
 def test_confirm_issue_escapes_payloads() -> None:

@@ -40,10 +40,6 @@ def name_error(name: str) -> Literal["empty", "too_long"] | None:
     return None
 
 
-def names_equal(a: str, b: str) -> bool:
-    return clean_text(a).casefold() == clean_text(b).casefold()
-
-
 # --- The admin DJ form checks (admin page, /dj commands, DJs added in Notion) ---
 # Each returns (clean value, None) or (None, error text for the organizer).
 

@@ -11,6 +11,16 @@ from bot.config import Config
 
 
 @pytest.fixture(autouse=True)
+def _no_guild_id():
+    """GUILD_ID is process-wide (bot/guild.py): every test starts and ends without it."""
+    from bot import guild
+
+    guild.configure(None)
+    yield
+    guild.configure(None)
+
+
+@pytest.fixture(autouse=True)
 def no_stored_roles():
     """Role settings are unset by default (old role names are the fallback).
 

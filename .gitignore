@@ -11,3 +11,9 @@ wheels/
 
 # Secrets — never commit real credentials
 .env
+
+# Coverage data (pytest --cov)
+.coverage
+.coverage.*
+htmlcov/
+coverage.json

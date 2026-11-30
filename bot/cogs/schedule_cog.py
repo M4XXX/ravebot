@@ -7,11 +7,11 @@ from disnake.ext import commands
 
 from bot.cogs import SERVER_ONLY
 from bot.cogs.admin import AdminCog
-from bot.context import BotContext
+from bot.context import BotContext, require_db
 from bot.db import schedule_rules as db_rules
 from bot.services import activation
-from bot.services.schedule import RuleConflict
-from bot.services.schedule_rules import Rule
+from bot.services.schedule import RuleConflict, ScheduleService
+from bot.services.schedule_rules import Field, Rule
 from bot.ui import texts
 from bot.ui.gates import refuse_in_maintenance
 from bot.ui.schedule_views import ApplyChangesView
@@ -19,7 +19,7 @@ from bot.ui.schedule_views import ApplyChangesView
 logger = logging.getLogger(__name__)
 
 ANCHOR_CHOICES = 25
-FIELDS = ["genre", "location"]
+FIELDS: list[Field] = ["genre", "location"]
 
 
 class ScheduleCog(commands.Cog):
@@ -42,8 +42,16 @@ class ScheduleCog(commands.Cog):
             return False
         return True
 
+    @property
+    def _service(self) -> ScheduleService:
+        """The schedule service; _ready() made sure it is there."""
+        service = self.ctx.schedule_service
+        if service is None:
+            raise RuntimeError("The schedule service is not ready.")
+        return service
+
     async def _anchor_labels(self, guild_id: int) -> dict[datetime.date, str]:
-        dates = await self.ctx.schedule_service.upcoming_dates(guild_id, ANCHOR_CHOICES)
+        dates = await self._service.upcoming_dates(guild_id, ANCHOR_CHOICES)
         return {d.date: d.label for d in dates}
 
     @staticmethod
@@ -58,7 +66,7 @@ class ScheduleCog(commands.Cog):
     async def _reply_after_change(
         self, inter: disnake.ApplicationCommandInteraction, guild_id: int, text: str
     ) -> None:
-        pending = await self.ctx.schedule_service.pending_changes(guild_id)
+        pending = await self._service.pending_changes(guild_id)
         if not pending:
             reply = f"{text}\n{texts.SCHEDULE_NO_CHANGES}".strip()
             await inter.followup.send(reply, ephemeral=True)
@@ -93,14 +101,15 @@ class ScheduleCog(commands.Cog):
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
         guild_id = inter.guild_id
-        service = self.ctx.schedule_service
+        service = self._service
         labels = await self._anchor_labels(guild_id)
         defaults = []
         for field in FIELDS:
-            value = await db_rules.get_default(self.ctx.db, guild_id, field)
+            value = await db_rules.get_default(require_db(self.ctx), guild_id, field)
             if value:
                 defaults.append(f'{texts.field_name(field)}: "{value}"')
-        rules = [self._line(r, labels) for r in await db_rules.list_rules(self.ctx.db, guild_id)]
+        stored = await db_rules.list_rules(require_db(self.ctx), guild_id)
+        rules = [self._line(r, labels) for r in stored]
         events = []
         for d in await service.upcoming_dates(guild_id, 10):
             if d.event is not None:
@@ -128,7 +137,7 @@ class ScheduleCog(commands.Cog):
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
         try:
-            await self.ctx.schedule_service.set_default(inter.guild_id, field, value)  # type: ignore[arg-type]
+            await self._service.set_default(inter.guild_id, field, value)  # type: ignore[arg-type]
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
@@ -168,7 +177,7 @@ class ScheduleCog(commands.Cog):
             return
         rule = Rule(None, field, value, every, anchor)  # type: ignore[arg-type]
         try:
-            added = await self.ctx.schedule_service.add_rule(guild_id, rule)
+            added = await self._service.add_rule(guild_id, rule)
         except RuleConflict as exc:
             await self._send_conflict(inter, guild_id, exc)
             return
@@ -188,7 +197,7 @@ class ScheduleCog(commands.Cog):
             return {}
         assert inter.guild_id is not None
         try:
-            dates = await self.ctx.schedule_service.upcoming_dates(
+            dates = await self._service.upcoming_dates(
                 inter.guild_id, ANCHOR_CHOICES
             )
         except Exception:
@@ -252,7 +261,7 @@ class ScheduleCog(commands.Cog):
             anchor,
         )
         try:
-            saved = await self.ctx.schedule_service.edit_rule(guild_id, new)
+            saved = await self._service.edit_rule(guild_id, new)
         except RuleConflict as exc:
             await self._send_conflict(inter, guild_id, exc)
             return
@@ -287,7 +296,7 @@ class ScheduleCog(commands.Cog):
         if stored is None or stored.id is None:
             await inter.followup.send(texts.RULE_NOT_FOUND, ephemeral=True)
             return
-        if not await self.ctx.schedule_service.remove_rule(inter.guild_id, stored.id):
+        if not await self._service.remove_rule(inter.guild_id, stored.id):
             await inter.followup.send(texts.RULE_NOT_FOUND, ephemeral=True)
             return
         await self._reply_after_change(inter, inter.guild_id, texts.rule_removed(stored.id))
@@ -297,7 +306,7 @@ class ScheduleCog(commands.Cog):
             rule_id = int(raw)
         except ValueError:
             return None
-        return await db_rules.get_rule(self.ctx.db, guild_id, rule_id)
+        return await db_rules.get_rule(require_db(self.ctx), guild_id, rule_id)
 
     @rule_edit.autocomplete("rule")
     async def rule_edit_autocomplete(
@@ -318,7 +327,7 @@ class ScheduleCog(commands.Cog):
             return {}
         assert inter.guild_id is not None
         try:
-            rules = await db_rules.list_rules(self.ctx.db, inter.guild_id)
+            rules = await db_rules.list_rules(require_db(self.ctx), inter.guild_id)
             labels = await self._anchor_labels(inter.guild_id)
         except Exception:
             logger.warning("rule autocomplete failed", exc_info=True)

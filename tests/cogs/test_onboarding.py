@@ -869,3 +869,22 @@ async def test_on_message_server_message_never_reaches_the_dm_handling(channel: 
     ctx.log_service.log_user_message.assert_not_awaited()
     ctx.menu_service.post_now.assert_not_awaited()
     ctx.get_user_lock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_member_update_ignores_another_server() -> None:
+    """A DJ role on another server (not GUILD_ID) starts no onboarding."""
+    from bot import guild
+    from bot.cogs.onboarding import OnboardingCog
+
+    guild.configure(11111111111111111)
+    cog = OnboardingCog(make_ctx(db=MagicMock()))
+    before = make_member()
+    before.roles = []
+    after = make_member()
+    after.roles = [make_role("DJ")]
+    lookup = AsyncMock(return_value=None)
+    with patch("bot.cogs.onboarding.get_dj_by_discord_id", new=lookup):
+        await cog.on_member_update(before, after)
+    after.send.assert_not_called()
+    lookup.assert_not_awaited()

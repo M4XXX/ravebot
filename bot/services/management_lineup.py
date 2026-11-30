@@ -30,6 +30,7 @@ from bot.db import management_lineup as ml_db
 from bot.db.config import get_value
 from bot.db.djs import get_dj_details
 from bot.db.management_lineup import LineupRecord
+from bot.guild import home_guild_id
 from bot.notion.models import FINISHED_STATUSES, STATUS_CANCELED, EventInfo
 from bot.services import activation
 from bot.services.fully_booked import is_fully_booked
@@ -83,10 +84,10 @@ class ManagementLineupService:
     # --- scheduling ---------------------------------------------------------
 
     def _get_guild_id(self) -> int | None:
-        if not self.bot.guilds:
-            logger.warning("ManagementLineupService: no guilds, skipping")
-            return None
-        return self.bot.guilds[0].id
+        guild_id = home_guild_id(self.bot)
+        if guild_id is None:
+            logger.warning("ManagementLineupService: no server to work on, skipping")
+        return guild_id
 
     def notify_changed(self) -> None:
         """Schedule one debounced refresh; calls while one is waiting are merged."""

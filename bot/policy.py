@@ -11,6 +11,7 @@ from typing import Any
 import asyncpg
 
 from bot.db import config as config_db
+from bot.guild import home_guild_id
 from bot.notion.models import MAX_SLOTS, EventInfo
 
 logger = logging.getLogger(__name__)
@@ -87,11 +88,11 @@ async def load_rules(db: Any, guild_id: int | None) -> BookingRules:
 
 
 async def current_rules(db: Any, bot: Any) -> BookingRules:
-    """Rules of the first guild the bot is in (defaults without bot or guild)."""
-    guilds = getattr(bot, "guilds", None) if bot is not None else None
-    if not guilds:
+    """Rules of the bot's server (defaults without bot or server)."""
+    guild_id = home_guild_id(bot)
+    if guild_id is None:
         return DEFAULT_RULES
-    return await load_rules(db, guilds[0].id)
+    return await load_rules(db, guild_id)
 
 
 async def save_rules(db: Any, guild_id: int, rules: BookingRules) -> None:

@@ -16,6 +16,7 @@ from disnake.ext import commands
 from bot.context import BotContext
 from bot.db.djs import get_dj_by_discord_id
 from bot.db.log_replies import save_log_reply
+from bot.guild import is_home
 from bot.services import activation
 from bot.services.roles import get_dj_role
 from bot.ui import texts
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 class OnboardingCog(commands.Cog):
     """Handles DJ role detection, DM onboarding flow, and FallbackMenuView."""
+
+    bot: commands.Bot  # set by main._add_cog before the cog is added
 
     def __init__(self, ctx: BotContext) -> None:
         self.ctx = ctx
@@ -66,6 +69,9 @@ class OnboardingCog(commands.Cog):
         # Detect newly added roles only
         new_roles = set(after.roles) - set(before.roles)
         if not new_roles:
+            return
+        # Only the bot's own server onboards DJs (GUILD_ID, bot/guild.py)
+        if not is_home(self.bot, after.guild.id):
             return
 
         # Guard: pool may be None if bot is still starting up

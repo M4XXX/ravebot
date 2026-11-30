@@ -23,8 +23,24 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: uv sync --frozen
-      - name: Run the tests
-        run: uv run pytest -q
+      - name: Run the tests (with a coverage summary)
+        run: uv run pytest -q --cov=bot --cov-branch --cov-report=term:skip-covered
+
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Ruff
+        run: uv run ruff check bot tests
+      - name: Pyright
+        run: uv run pyright bot
 
   real-sql:
     name: Real-SQL tests (PostgreSQL service)

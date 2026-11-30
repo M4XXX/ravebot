@@ -12,12 +12,12 @@
 # [Source: architecture.md#Infrastructure & Deployment]
 
 # ── Build stage ──────────────────────────────────────────────────────────────
-FROM python:3.13-slim AS builder
+FROM python:3.13.18-slim AS builder
 
 WORKDIR /app
 
-# Install uv
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# Install uv: a fixed version keeps release builds repeatable (Dependabot proposes updates)
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
 
 # Optimise uv for Docker builds
 ENV UV_COMPILE_BYTECODE=1 \
@@ -36,7 +36,7 @@ COPY alembic.ini LICENSE NOTICE COMMERCIAL-LICENSE.md ./
 RUN uv sync --frozen --no-dev
 
 # ── Runtime stage ─────────────────────────────────────────────────────────────
-FROM python:3.13-slim AS runtime
+FROM python:3.13.18-slim AS runtime
 
 WORKDIR /app
 
