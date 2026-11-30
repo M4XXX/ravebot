@@ -209,3 +209,7 @@ Applies to the posting rules on `/announcements/general` and the rules on `/sche
 - In full screen the canvas is sized to the available height (keeping 9:16) with both side panels visible; a top bar holds "Real preview", "Save" and "✕ Exit full screen"; Esc exits.
 - Drag, resize, snapping (8 screen px, converted with the current scale), arrow keys and live preview work the same; the scale is recomputed on entering/leaving full screen and on window resize.
 - No inline script; DOM via createElement/textContent.
+
+### B12. Equal tiles on the landing page
+
+All tiles in the landing page grid have the same width and height (equal columns, every row as tall as the tallest tile; title at the top, status line below). Same on phone width (one column, equal heights not required there). The same tile style is used for the "+ Add a DJ" tile and the announcement tiles, which keep their own width.
