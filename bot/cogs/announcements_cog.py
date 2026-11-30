@@ -223,7 +223,7 @@ class AnnouncementsCog(commands.Cog):
     ) -> None:
         if not await self._ready(inter):
             return
-        assert inter.guild_id is not None
+        assert inter.guild_id is not None and self.ctx.db is not None
         await inter.response.defer(ephemeral=True)
         on = state == "on"
         await poster_settings.set_kind(self.ctx.db, inter.guild_id, kind, on)
