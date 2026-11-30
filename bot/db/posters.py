@@ -317,6 +317,16 @@ async def put_asset(
     )
 
 
+async def get_image_asset(pool: asyncpg.Pool, guild_id: int, asset_id: int) -> bytes | None:
+    """The stored PNG of the guild's club logo or QR code with this id (never a font)."""
+    return await pool.fetchval(
+        "SELECT data FROM poster_assets "
+        "WHERE guild_id = $1 AND id = $2 AND kind IN ('club_logo', 'qr')",
+        guild_id,
+        asset_id,
+    )
+
+
 async def delete_asset(pool: asyncpg.Pool, guild_id: int, asset_id: int) -> None:
     await pool.execute(
         "DELETE FROM poster_assets WHERE guild_id = $1 AND id = $2", guild_id, asset_id

@@ -183,6 +183,7 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             ("POST", "/poster/settings"),
             ("POST", "/djs/check"),
             ("POST", "/djs/preview/poster"),
+            ("GET", "/poster/assets/image"),
             ("GET", "/static/dj-form.js"),
             ("GET", "/static/admin-forms.js"),
         }

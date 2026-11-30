@@ -373,6 +373,21 @@ class PosterPageService:
         self._changed()
         return ActionResult(True, ASSET_SAVED)
 
+    async def asset_image(self, raw_id: str) -> bytes | None:
+        """The PNG of an uploaded club logo or QR code, for its card; None when unknown."""
+        text = raw_id.strip()
+        if not (text.isascii() and text.isdigit()) or int(text) > 2**31 - 1:
+            return None
+        target = self._target()
+        if target is None:
+            return None
+        db, guild = target
+        try:
+            return await db_posters.get_image_asset(db, guild.id, int(text))
+        except Exception:
+            logger.exception("Could not load a poster asset")
+            return None
+
     async def remove_asset(self, raw_id: str) -> ActionResult:
         """Delete an asset; a removed font in a template renders with the default font."""
         text = raw_id.strip()

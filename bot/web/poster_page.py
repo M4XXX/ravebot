@@ -22,6 +22,8 @@ from bot.web.pages import (
 )
 from bot.web.poster_service import PosterPageData
 
+ASSET_IMAGE_PATH = "/poster/assets/image"  # the stored club logo or QR code
+
 
 def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | None) -> str:
     stored = data.settings
@@ -81,14 +83,30 @@ _ASSET_CARDS = (
 _ASSETS_CSS = (
     "<style>.agrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));"
     "gap:12px;margin-top:12px}.agrid .card{margin:0;display:flex;flex-direction:column}"
-    ".agrid form.up{margin-top:auto}.agrid .fld{width:100%;margin-right:0}</style>"
+    ".agrid form.up{margin-top:auto}.agrid .fld{width:100%;margin-right:0}"
+    ".agrid ul{list-style:none;margin:0 0 12px;padding:0}"
+    ".agrid li{display:flex;align-items:center;justify-content:space-between;gap:12px;"
+    "margin:6px 0;overflow-wrap:anywhere}.agrid li form{flex:none}"
+    ".athumb{display:block;min-width:0;max-width:160px;max-height:120px;object-fit:contain;"
+    "border-radius:6px;"
+    "background:repeating-conic-gradient(#ffffff1a 0 25%,#0000 0 50%) 0 0/16px 16px}</style>"
 )
+
+
+def _asset_label(kind: str, title: str, asset_id: int, name: str) -> str:
+    """An uploaded logo or QR code shows as the image itself, a font by its file name."""
+    if kind == "font":
+        return f"<span>{_e(name)}</span>"
+    return (
+        f'<img class="athumb" src="{ASSET_IMAGE_PATH}?id={asset_id}" '
+        f'alt="{_e(title)}: {_e(name)}" title="{_e(name)}">'
+    )
 
 
 def _asset_card(data: PosterPageData, csrf: str, kind: str, title: str, accept: str,
                 hint: str, check: str) -> str:
     rows = "".join(
-        f'<li><span>{_e(a.name)}</span>'
+        f"<li>{_asset_label(kind, title, a.id, a.name)}"
         f'<form method="post" action="/poster/assets/remove">{_csrf_field(csrf)}'
         f'<input type="hidden" name="id" value="{a.id}">'
         f'<button class="btn red" type="submit" aria-label="Remove {_e(a.name)}">Remove'

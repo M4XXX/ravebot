@@ -9,7 +9,12 @@ from bot.results import ActionResult
 from bot.ui import texts
 from bot.web.app import _field, _html, _maintenance, _read_form, _redirect, _upload_bytes
 from bot.web.pages import render_notice
-from bot.web.poster_page import EDITOR_SCRIPT, render_poster, render_template_confirm
+from bot.web.poster_page import (
+    ASSET_IMAGE_PATH,
+    EDITOR_SCRIPT,
+    render_poster,
+    render_template_confirm,
+)
 from bot.web.poster_service import (
     ASSET_REMOVED,
     ASSET_SAVED,
@@ -139,6 +144,14 @@ def register(app: web.Application, service: Any) -> None:
             return _redirect("/poster?done=asset-saved")
         return await page(request, result, 400)
 
+    async def get_asset_image(request: web.Request) -> web.Response:
+        png = await service.poster.asset_image(request.query.get("id", ""))
+        if png is None:
+            return _text("Not found.", 404)
+        # A replaced logo keeps its id, so the browser must not keep an old copy.
+        return web.Response(body=png, content_type="image/png",
+                            headers={"Cache-Control": "no-store"})
+
     async def post_asset_remove(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
             return await page(request, refused, 503)
@@ -161,3 +174,4 @@ def register(app: web.Application, service: Any) -> None:
     app.router.add_post("/poster/settings", post_settings)
     app.router.add_post("/poster/assets/add", post_asset_add)
     app.router.add_post("/poster/assets/remove", post_asset_remove)
+    app.router.add_get(ASSET_IMAGE_PATH, get_asset_image)

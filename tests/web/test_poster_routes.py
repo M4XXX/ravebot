@@ -100,6 +100,12 @@ class Store:
     async def delete_asset(self, db, guild_id, asset_id):
         self.assets = [a for a in self.assets if a.id != asset_id]
 
+    async def get_image_asset(self, db, guild_id, asset_id):
+        for a in self.assets:
+            if a.id == asset_id and a.kind in ("club_logo", "qr"):
+                return self.files[asset_id]
+        return None
+
     async def latest_poster(self, db, event_id):
         return self.latest
 
@@ -174,7 +180,7 @@ def store(monkeypatch) -> Store:
     for name in (
         "get_template", "list_assets", "save_template", "load_assets", "latest_poster",
         "get_background_copy",
-        "put_asset", "delete_asset",
+        "put_asset", "delete_asset", "get_image_asset",
     ):
         monkeypatch.setattr(db_posters, name, getattr(s, name))
     monkeypatch.setattr(db_events, "list_events", s.list_events)
@@ -200,6 +206,7 @@ ROUTES = [
     ("POST", "/poster/settings"),
     ("POST", "/poster/assets/add"),
     ("POST", "/poster/assets/remove"),
+    ("GET", "/poster/assets/image?id=1"),
     ("POST", "/poster/preview"),
     ("POST", "/poster/template/save"),
     ("POST", "/poster/template/reset"),
@@ -1050,3 +1057,27 @@ def test_confirm_page_has_cancel_left_and_confirm_right() -> None:
     page = render_template_confirm("tok", "save", 2, "{}", back_json="{}")
     row = page.split('<div class="actions">')[1]
     assert row.index("Confirm</button>") < row.index('<form class="cancel"')
+
+
+async def test_logo_and_qr_cards_show_the_image_and_fonts_their_name(store) -> None:
+    store.assets = [
+        AssetInfo(1, GUILD_ID, "club_logo", "club<b>.png"),
+        AssetInfo(2, GUILD_ID, "qr", "qr.png"),
+        AssetInfo(3, GUILD_ID, "font", "Orb.ttf"),
+    ]
+    store.files = {1: b"\x89PNG-logo", 2: b"\x89PNG-qr", 3: b"font-bytes"}
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+        logo = await client.get("/poster/assets/image?id=1", headers=headers)
+        assert logo.status == 200 and logo.headers["Content-Type"] == "image/png"
+        assert logo.headers["Cache-Control"] == "no-store"
+        assert await logo.read() == b"\x89PNG-logo"
+        for bad in ("3", "9", "x", "", "99999999999"):  # a font, unknown, not a number
+            resp = await client.get(f"/poster/assets/image?id={bad}", headers=headers)
+            assert resp.status == 404, bad
+    cards = page.split('<div class="agrid">')[1].split('<section class="card">')[1:]
+    assert ('<img class="athumb" src="/poster/assets/image?id=1" '
+            'alt="Club logo: club&lt;b&gt;.png"') in cards[0]
+    assert 'src="/poster/assets/image?id=2"' in cards[1] and "<span>qr.png</span>" not in page
+    assert "<span>Orb.ttf</span>" in cards[2] and "athumb" not in cards[2]

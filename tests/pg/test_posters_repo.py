@@ -229,6 +229,17 @@ async def test_listing_assets_leaves_out_the_data(pool) -> None:  # noqa: ANN001
     assert await db_posters.load_assets(pool, G + 2) == []
 
 
+async def test_image_asset_is_only_a_logo_or_qr_of_the_guild(pool) -> None:  # noqa: ANN001
+    logo = await db_posters.put_asset(pool, G, "club_logo", "logo.png", b"logo")
+    qr = await db_posters.put_asset(pool, G, "qr", "qr.png", b"qr")
+    font = await db_posters.put_asset(pool, G, "font", "one.ttf", b"font")
+    assert await db_posters.get_image_asset(pool, G, logo) == b"logo"
+    assert await db_posters.get_image_asset(pool, G, qr) == b"qr"
+    assert await db_posters.get_image_asset(pool, G, font) is None
+    assert await db_posters.get_image_asset(pool, G + 1, logo) is None
+    assert await db_posters.get_image_asset(pool, G, 999_999) is None
+
+
 async def test_unknown_asset_kinds_are_refused(pool) -> None:  # noqa: ANN001
     with pytest.raises(asyncpg.CheckViolationError):
         await db_posters.put_asset(pool, G, "video", "a", b"a")

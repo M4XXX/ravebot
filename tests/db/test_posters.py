@@ -30,3 +30,13 @@ async def test_load_assets_reads_the_data() -> None:
     assert "SELECT id, guild_id, kind, name, data FROM poster_assets" in sql
     assert "ORDER BY id" in sql and args == [5]
     assert assets == [posters.Asset(3, 5, "font", "one.ttf", b"x")]
+
+
+@pytest.mark.asyncio
+async def test_get_image_asset_reads_only_logo_or_qr_of_the_guild() -> None:
+    pool = MagicMock()
+    pool.fetchval = AsyncMock(return_value=b"png")
+    assert await posters.get_image_asset(pool, 5, 3) == b"png"
+    sql, *args = pool.fetchval.await_args.args
+    assert "SELECT data FROM poster_assets" in sql
+    assert "guild_id = $1 AND id = $2 AND kind IN ('club_logo', 'qr')" in sql and args == [5, 3]
