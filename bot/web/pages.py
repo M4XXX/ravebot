@@ -1,4 +1,8 @@
-"""Server rendered HTML for the admin page (space theme, no JavaScript, inline CSS)."""
+"""Server rendered HTML for the admin page (space theme, inline CSS).
+
+Every page works without JavaScript; the shared script /static/admin-forms.js only adds
+live field checks, clear buttons, counters and the DJ list filter on top.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +13,7 @@ from urllib.parse import quote
 
 from bot.db.announcements import AnnouncementRule
 from bot.db.issues import IssueRow
-from bot.policy import BookingRules
+from bot.policy import MAX_CUTOFF_MINUTES, MAX_SLOT_LIMIT, MIN_SLOT_LIMIT, BookingRules
 from bot.poster.data import dj_preview_lineup
 from bot.services.announcement_template import (
     DEFAULT_TEMPLATES,
@@ -31,9 +35,12 @@ from bot.web.service import (
 _CDN = "https://cdn.discordapp.com/"
 _BRAND = "Rave<span>Bot</span>&nbsp;Admin&nbsp;Page"
 _AVATAR_VARIANTS = ("", " b", " c")
+FORMS_SCRIPT = "/static/admin-forms.js"
+LOGIN_SCRIPT = "/static/login.js"
 
 CSS = """
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html{min-height:100%;background:#05060f}
 body{margin:0;min-height:100vh;color:#e8eaff;font:14px/1.45 system-ui,-apple-system,"Segoe UI",
 Roboto,sans-serif;background:radial-gradient(ellipse at 20% 0%,#1b1f4b 0%,#0b0d24 55%,#05060f 100%)
@@ -82,7 +89,9 @@ background:radial-gradient(circle at 30% 30%,#ffd89b,#c2693a 60%,#5a2a1a)}
 .login{max-width:340px;margin:30px auto;text-align:center}
 .login .brand,.login p,.login .in,.login .btn{display:block;text-align:center;margin-left:auto;
 margin-right:auto}
-.login .in{width:200px;margin-bottom:16px}
+.login .in{width:100%;margin:0}
+.login .box{width:200px;margin:0 auto 16px}
+.login label{display:block;font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}
 .login .btn{width:90px}
 .login .planet{width:64px;height:64px;margin:0 auto 12px}
 .muted{opacity:.65;font-size:12.5px}
@@ -94,10 +103,30 @@ margin-right:auto}
 .kv{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
 .fld{display:inline-flex;flex-direction:column;width:230px;max-width:100%;margin:0 8px 12px 0;
 vertical-align:top}
-.fld>span{font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}
+.fld>label{font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}
 .fld .in{width:100%;margin:0}
 .fld.wide{width:100%}
 .box{position:relative;display:block}
+.box.ic1 .in{padding-right:34px}.box.ic2 .in{padding-right:60px}
+.ic{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:20px;height:20px;
+border-radius:50%;display:flex;align-items:center;justify-content:center;font:700 12px/1 inherit;
+border:0;padding:0;color:inherit;background:none}
+.ic[hidden]{display:none}
+.box.ic2 .ic.x{right:34px}
+.ic.ok{background:#4cd9a033;color:#4cd9a0}
+.ic.warn{background:#ffb86b33;color:#ffb86b}
+.ic.bad{background:#c2415a40;color:#ff8da1}
+.ic.x{background:#ffffff1f;color:#e8eaff;cursor:pointer}
+.ic.eye{color:#cfc6ff;font-size:14px;cursor:pointer;border-radius:4px}
+.ic:focus-visible{outline:2px solid #2ad4ff;outline-offset:1px}
+.fld .in.okb{border-color:#4cd9a088}.fld .in.badb{border-color:#c2415aaa}
+.fld .in.warnb{border-color:#ffb86baa}
+input[type=number].in:invalid{border-color:#c2415aaa}
+.fld small.err{opacity:1;color:#ff8da1}.fld small.warn{opacity:1;color:#ffd9a8}
+.fld small.okt{opacity:1;color:#7fe6bb}
+.fld small.count{align-self:flex-end;margin-top:2px}
+input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
+.thumb{display:block;width:64px;height:64px;object-fit:cover;border-radius:8px;margin-top:6px}
 .idrow{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
 .idrow .btn{margin-top:22px}
 .chk:empty{display:none}
@@ -168,12 +197,15 @@ def _safe_url(url: str | None) -> str | None:
     return url if url and url.startswith(_CDN) else None
 
 
-def _page(body: str) -> str:
+def _page(body: str, script: str = FORMS_SCRIPT) -> str:
+    """The page shell. ``script`` is the shared field script; the login page gets the
+    public password toggle instead (the shared one sits behind the login)."""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="referrer" content="no-referrer">'
-        f"<title>RaveBot Admin Page</title><style>{CSS}</style></head>"
+        f"<title>RaveBot Admin Page</title><style>{CSS}</style>"
+        f'<script src="{script}" defer></script></head>'
         f'<body><main class="space">{body}</main></body></html>'
     )
 
@@ -228,9 +260,11 @@ def render_login(error: str | None = None) -> str:
         '<p class="muted">Enter the admin password</p>'
         f"{error_html}"
         '<form method="post" action="/login">'
-        '<input class="in" type="password" name="password" aria-label="Admin password" '
-        'autocomplete="current-password" required autofocus>'
-        '<button class="btn" type="submit">Launch</button></form></div>'
+        '<label for="f-password">Admin password</label>'
+        '<span class="box"><input class="in" type="password" id="f-password" name="password" '
+        'autocomplete="current-password" required autofocus data-reveal></span>'
+        '<button class="btn" type="submit">Launch</button></form></div>',
+        LOGIN_SCRIPT,
     )
 
 
@@ -382,9 +416,16 @@ def render_backup_import(csrf: str) -> str:
         "refused. With Notion set up, everything is written to Notion again afterwards.</p>"
         '<form method="post" action="/backup/import" enctype="multipart/form-data">'
         f"{_csrf_field(csrf)}"
-        '<input class="in" type="file" name="backup" accept=".gz,application/gzip" '
-        'aria-label="Backup file" required>'
-        '<div class="actions"><button class="btn red" type="submit">Replace the database'
+        + _labeled(
+            "Backup file",
+            "f-backup",
+            '<input class="in" type="file" id="f-backup" name="backup" '
+            'accept=".gz,application/gzip" aria-describedby="f-backup-h" data-file="gz" '
+            "required>",
+            "A .gz file from Download a backup.",
+            wide=True,
+        )
+        + '<div class="actions"><button class="btn red" type="submit">Replace the database'
         '</button><a class="btn g" href="/data">Cancel</a></div></form></section>'
     )
 
@@ -479,7 +520,7 @@ def render_confirm_remove(row: AdminRow, csrf: str) -> str:
 _TOP = f'<div class="top"><div class="brand">{_BRAND}</div></div>'
 
 
-def _dj_row(row: dict, actions: bool = True) -> str:
+def _dj_row(row: dict, actions: bool = True, hidden: bool = False) -> str:
     guest = row["discord_user_id"] < 0
     tag = '<span class="tag g">Guest</span>' if guest else '<span class="tag">Discord</span>'
     link = row["stream_url_primary"] or ""
@@ -492,7 +533,8 @@ def _dj_row(row: dict, actions: bool = True) -> str:
     )
     name = _e(str(row["dj_name"] or "").lower())
     return (
-        f'<div class="row" data-name="{name}"><div class="who"><b>{_e(row["dj_name"])}</b>'
+        f'<div class="row" data-name="{name}"{" hidden" if hidden else ""}>'
+        f'<div class="who"><b>{_e(row["dj_name"])}</b>'
         f"<small>{_e(link)}</small></div>{tag}{buttons}</div>"
     )
 
@@ -508,13 +550,22 @@ def labeled_input(
     kind: str = "text",
     check: str | None = None,
     clear: bool = False,
+    field_id: str | None = None,
+    extra: str = "",
+    wide: bool = False,
 ) -> str:
     """A text input with its label above and a helper line below.
 
     ``check`` is the rule name the shared page script validates (required, maxlen,
     digits:17-20, digits, int:LOW-HIGH, hhmm, link); ``clear`` asks it for an x button.
+    ``extra`` holds further fixed attributes (never user input). The helper sits outside
+    the label (linked with aria-describedby), so it is not part of the field's name.
     """
-    attrs = f'class="in" type="{_e(kind)}" name="{_e(name)}" value="{_e(value)}" autocomplete="off"'
+    fid = field_id or f"f-{name}"
+    attrs = (
+        f'class="in" type="{_e(kind)}" id="{_e(fid)}" name="{_e(name)}" value="{_e(value)}" '
+        f'autocomplete="off" aria-describedby="{_e(fid)}-h"'
+    )
     if required:
         attrs += " required"
     if maxlength is not None:
@@ -523,10 +574,38 @@ def labeled_input(
         attrs += f' data-check="{_e(check)}"'
     if clear:
         attrs += " data-clear"
-    small = f"<small data-helper>{_e(helper)}</small>" if helper else ""
+    return _labeled(label, fid, f'<span class="box"><input {attrs}{extra}></span>', helper, wide)
+
+
+def labeled_textarea(
+    name: str,
+    label: str,
+    value: str,
+    *,
+    maxlength: int,
+    helper: str = "",
+    rows: int = 4,
+    field_id: str | None = None,
+    css: str = "in",
+    extra: str = "",
+) -> str:
+    """A text area with label, helper and a live "n / max" counter (data-count)."""
+    fid = field_id or f"f-{name}"
+    control = (
+        f'<textarea class="{css}" id="{_e(fid)}" name="{_e(name)}" rows="{int(rows)}" '
+        f'maxlength="{int(maxlength)}" aria-describedby="{_e(fid)}-h" data-count{extra}>'
+        f"\n{_e(value)}</textarea>"
+    )
+    return _labeled(label, fid, control, helper, wide=True)
+
+
+def _labeled(label: str, field_id: str, control: str, hint: str = "", wide: bool = False) -> str:
+    """A form control (carrying ``id=field_id``) with a visible label above it and a hint
+    below; the hint is the control's description (``<field_id>-h``)."""
+    css = "fld wide" if wide else "fld"
     return (
-        f'<label class="fld"><span>{_e(label)}</span>'
-        f'<div class="box"><input {attrs}></div>{small}</label>'
+        f'<div class="{css}"><label for="{_e(field_id)}">{_e(label)}</label>{control}'
+        f'<small data-helper id="{_e(field_id)}-h">{_e(hint)}</small></div>'
     )
 
 
@@ -550,16 +629,20 @@ def _dj_fields(values: dict[str, str]) -> str:
         )
         + labeled_input(
             "vrchat", "VRChat name", val("vrchat"),
-            helper="Optional \u00b7 max. 80 characters", maxlength=80, clear=True,
+            helper="Optional \u00b7 max. 80 characters", maxlength=80, check="maxlen",
+            clear=True,
         )
     )
 
 
 def _logo_field() -> str:
-    return (
-        '<label class="fld wide"><span>Logo</span>'
-        '<input class="in" type="file" name="logo" accept="image/png,image/jpeg">'
-        "<small data-helper>Optional \u00b7 PNG or JPEG, max. 5 MB</small></label>"
+    return _labeled(
+        "Logo",
+        "f-logo",
+        '<input class="in" type="file" id="f-logo" name="logo" accept="image/png,image/jpeg" '
+        'aria-describedby="f-logo-h" data-file="image">',
+        "Optional \u00b7 PNG or JPEG, max. 5 MB",
+        wide=True,
     )
 
 
@@ -578,18 +661,33 @@ def render_djs(
     query: str = "",
 ) -> str:
     needle = query.strip().lower()
-    shown = [r for r in rows if needle in str(r["dj_name"] or "").lower()]
-    items = "".join(_dj_row(r) for r in shown) or '<p class="muted">No DJs yet.</p>'
-    if rows and not shown:
-        items = '<p class="muted">No DJ matches the search.</p>'
+    matches = [needle in str(r["dj_name"] or "").lower() for r in rows]
+    shown = sum(matches)
+    # Every row is sent; rows not matching ?q= are hidden, so the live filter can show
+    # them again while typing and the page still filters without JavaScript.
+    items = "".join(_dj_row(r, hidden=not m) for r, m in zip(rows, matches, strict=True))
+    if not rows:
+        items = '<p class="muted">No DJs yet.</p>'
+    else:
+        items += (
+            '<p class="muted" data-filter-empty'
+            f'{"" if shown == 0 else " hidden"}>No DJ matches the search.</p>'
+        )
     search = (
-        '<form method="get" action="/djs" role="search"><label class="fld wide">'
-        "<span>Search</span>"
-        '<div class="box"><input class="in" type="search" name="q" maxlength="80" '
-        f'value="{_e(query)}" placeholder="Search by DJ name" autocomplete="off" '
-        'data-filter="dj-list" data-clear></div>'
-        f'<small data-filter-count>{len(shown)} of {len(rows)} DJs match</small></label>'
-        '<noscript><button class="btn g" type="submit">Search</button></noscript></form>'
+        '<form method="get" action="/djs" role="search">'
+        + _labeled(
+            "Search",
+            "f-q",
+            '<span class="box"><input class="in" type="search" id="f-q" name="q" '
+            f'maxlength="80" value="{_e(query)}" placeholder="Search by DJ name" '
+            'autocomplete="off" aria-describedby="f-q-h" data-filter="dj-list" data-clear>'
+            "</span>",
+            wide=True,
+        ).replace(
+            '<small data-helper id="f-q-h"></small>',
+            f'<small id="f-q-h" data-filter-count>{shown} of {len(rows)} DJs match</small>',
+        )
+        + '<noscript><button class="btn g" type="submit">Search</button></noscript></form>'
     )
     return _page(
         f'{_sub_top(csrf)}<a class="back" href="/">\u2190 Back to the overview</a>'
@@ -620,7 +718,8 @@ def render_dj_add(
         "discord_id", "Discord user ID", shown.get("discord_id", ""),
         helper="Empty = guest. In Discord: right-click the user \u2192 Copy User ID "
         "(developer mode).",
-        maxlength=25, kind="text", check="digits", clear=True,
+        maxlength=25, kind="text", check="digits:17-20", clear=True,
+        extra=' inputmode="numeric"',
     )
     return _page(
         f'{_sub_top(csrf)}<a class="back" href="/djs">\u2190 Back to the DJ list</a>'
@@ -694,18 +793,12 @@ _FIELD_CHOICES = (("genre", "Genre"), ("location", "Location"))
 _NOTE_EXCERPT = 60
 
 
-def _text_input(name: str, label: str, value: str, maxlen: int) -> str:
-    return (
-        f'<input class="in" type="text" name="{name}" maxlength="{maxlen}" '
-        f'placeholder="{_e(label)}" aria-label="{_e(label)}" value="{_e(value)}" '
-        'autocomplete="off">'
+def _text_field(name: str, label: str, value: str, maxlen: int, hint: str) -> str:
+    """An optional text value (genre, location) with its length check and an x button."""
+    helper = f"{hint or 'Optional'} \u00b7 max. {maxlen} characters"
+    return labeled_input(
+        name, label, value, helper=helper, maxlength=maxlen, check="maxlen", clear=True
     )
-
-
-def _labeled(label: str, control: str, hint: str = "") -> str:
-    """A form control with a visible label above it and an optional hint below."""
-    small = f"<small>{_e(hint)}</small>" if hint else ""
-    return f'<label class="fld"><span>{_e(label)}</span>{control}{small}</label>'
 
 
 def _rule_inputs(
@@ -716,18 +809,18 @@ def _rule_inputs(
     """Value, interval and first event of a rule, each with a label and a hint."""
     return (
         field_select
-        + _labeled(
-            "Value",
-            _text_input("value", "e.g. Techno or Warehouse 9", values.get("value", ""), 80),
-            "The genre or location the matching events get.",
+        + _text_field(
+            "value", "Value", values.get("value", ""), 80,
+            "The genre or location the matching events get, e.g. Techno or Warehouse 9",
         )
-        + _labeled(
-            "Every how many events",
-            _every_input(values.get("every", "1")),
-            "1 = every event, 2 = every second event, 3 = every third.",
+        + labeled_input(
+            "every", "Every how many events", values.get("every", "1"),
+            helper="1 = every event, 2 = every second event, 3 = every third (1 to 52).",
+            required=True, kind="number", check="int:1-52", extra=' min="1" max="52"',
         )
         + _labeled(
             "Starting with",
+            "f-start",
             _anchor_select(anchor_options, values.get("start")),
             "The first scheduled event the rule applies to.",
         )
@@ -739,13 +832,9 @@ def _anchor_select(options: list[tuple[str, str]], selected: str | None = None) 
         f'<option value="{_e(iso)}"{" selected" if iso == selected else ""}>{_e(label)}</option>'
         for label, iso in options
     )
-    return f'<select class="in" name="start" aria-label="First event of the rule">{items}</select>'
-
-
-def _every_input(value: str) -> str:
     return (
-        f'<input class="in" type="number" name="every" min="1" max="52" value="{_e(value)}" '
-        'aria-label="Every how many events (1 to 52)" required>'
+        f'<select class="in" id="f-start" name="start" aria-describedby="f-start-h">{items}'
+        "</select>"
     )
 
 
@@ -816,16 +905,8 @@ def render_schedule(
     defaults = (
         '<section class="card"><h3>Defaults</h3>'
         f'<form method="post" action="/schedule/defaults">{_csrf_field(csrf)}'
-        + _labeled(
-            "Default genre",
-            _text_input("genre", "Default genre", shown_defaults["genre"], 40),
-            "Up to 40 characters.",
-        )
-        + _labeled(
-            "Default location",
-            _text_input("location", "Default location", shown_defaults["location"], 80),
-            "Up to 80 characters.",
-        )
+        + _text_field("genre", "Default genre", shown_defaults["genre"], 40, "")
+        + _text_field("location", "Default location", shown_defaults["location"], 80, "")
         + '<div class="actions"><button class="btn" type="submit">Save defaults</button></div>'
         "</form>"
         '<p class="muted">Used by scheduled events when no rule sets the value. '
@@ -838,7 +919,9 @@ def render_schedule(
     )
     field_select = _labeled(
         "Sets",
-        f'<select class="in" name="field" aria-label="What the rule sets">{field_options}</select>',
+        "f-field",
+        '<select class="in" id="f-field" name="field" aria-describedby="f-field-h">'
+        f"{field_options}</select>",
         "Whether the rule sets the genre or the location.",
     )
     rules = (
@@ -868,11 +951,11 @@ def _checkbox(name: str, label: str, checked: bool) -> str:
     )
 
 
-def _number_input(name: str, label: str, value: str, high: int) -> str:
-    return (
-        f'<input class="in" type="text" name="{name}" value="{_e(value)}" '
-        f'inputmode="numeric" maxlength="{len(str(high)) + 2}" placeholder="{_e(label)}" '
-        f'aria-label="{_e(label)}" autocomplete="off">'
+def _number_input(name: str, label: str, value: str, low: int, high: int, hint: str) -> str:
+    return labeled_input(
+        name, label, value, helper=f"A whole number from {low} to {high}. {hint}",
+        maxlength=len(str(high)) + 2, check=f"int:{low}-{high}", extra=' inputmode="numeric"',
+        wide=True,
     )
 
 
@@ -895,9 +978,9 @@ def render_booking_rules(
         + _checkbox(
             "slot_limit_enabled", "Limit how many slots one DJ can book in the same event", on_limit
         )
-        + _labeled(
-            "At most N slots per DJ and event",
-            _number_input("slot_limit_max", "At most N slots per DJ and event", limit, 100),
+        + _number_input(
+            "slot_limit_max", "At most N slots per DJ and event", limit,
+            MIN_SLOT_LIMIT, MAX_SLOT_LIMIT,
             "Existing bookings are kept. Only new bookings are refused. "
             "Applies to DJ buttons and invites. Admins can always book a DJ by hand.",
         )
@@ -910,11 +993,9 @@ def render_booking_rules(
             "DJs cannot cancel in the bot shortly before the event",
             on_cutoff,
         )
-        + _labeled(
-            "Minutes before the event starts",
-            _number_input(
-                "cancel_cutoff_minutes", "Minutes before the event starts", cutoff, 10080
-            ),
+        + _number_input(
+            "cancel_cutoff_minutes", "Minutes before the event starts", cutoff,
+            0, MAX_CUTOFF_MINUTES,
             "0 means DJs can cancel until the event starts. Admins can always cancel.",
         )
         + "</section>"
@@ -998,11 +1079,13 @@ def render_edit_event(
         f"{_e(event.date.strftime('%d.%m.%Y'))}</h3>"
         f'<form method="post" action="/schedule/events/{_e(quote(event.page_id, safe=""))}">'
         f"{_csrf_field(csrf)}{hidden}"
-        + _text_input("genre", "Genre", shown["genre"], 40)
-        + _text_input("location", "Location", shown["location"], 80)
-        + '<textarea class="in" name="note" rows="4" maxlength="300" placeholder="Note" '
-        f'aria-label="Note">{_e(shown["note"])}</textarea>'
-        '<p class="muted">An empty genre or location goes back to the rules (or stays empty '
+        + _text_field("genre", "Genre", shown["genre"], 40, "")
+        + _text_field("location", "Location", shown["location"], 80, "")
+        + labeled_textarea(
+            "note", "Note", shown["note"], maxlength=300,
+            helper="Optional \u00b7 max. 300 characters",
+        )
+        + '<p class="muted">An empty genre or location goes back to the rules (or stays empty '
         "on a manual event). A value you enter is kept even when rules change.</p>"
         '<div class="actions"><button class="btn" type="submit">Save</button>'
         '<a class="btn g" href="/schedule">Cancel</a></div></form></section>'
@@ -1080,24 +1163,14 @@ def _ann_rule_text(rule: AnnouncementRule) -> str:
     return texts.announce_rule_line(rule.id, rule.days_before, _hhmm(rule.post_time))
 
 
-def _ann_input(name: str, label: str, value: str, maxlen: int, numeric: bool = False) -> str:
-    mode = ' inputmode="numeric"' if numeric else ""
-    return (
-        f'<input class="in" type="text" name="{name}" value="{_e(value)}" '
-        f'maxlength="{maxlen}"{mode} placeholder="{_e(label)}" aria-label="{_e(label)}" '
-        'autocomplete="off">'
-    )
-
-
 def _ann_rule_inputs(values: dict[str, str]) -> str:
-    return _labeled(
-        "Days before the event",
-        _ann_input("days", "Days before the event", values.get("days", ""), 5, True),
-        "0 to 365. 0 means on the day of the event.",
-    ) + _labeled(
-        "Time of day",
-        _ann_input("time", "Time of day, HH:MM", values.get("time", ""), 10),
-        "HH:MM in the bot's time zone, for example 18:00.",
+    return labeled_input(
+        "days", "Days before the event", values.get("days", ""),
+        helper="0 to 365. 0 means on the day of the event.", maxlength=5,
+        check="int:0-365", extra=' inputmode="numeric"',
+    ) + labeled_input(
+        "time", "Time of day", values.get("time", ""),
+        helper="Use HH:MM, e.g. 18:00 (the bot's time zone).", maxlength=10, check="hhmm",
     )
 
 
@@ -1134,10 +1207,10 @@ def _ann_settings_card(
         '<section class="card"><h3>Announcement settings</h3>'
         f'<p class="kv">{_e(current)}</p>{warn}'
         f'<form method="post" action="/announcements/settings">{_csrf_field(csrf)}'
-        + _labeled(
-            "Channel ID",
-            _ann_input("channel", "Channel ID", channel, 25, True),
-            "A text channel the bot can post in. Empty clears the channel.",
+        + labeled_input(
+            "channel", "Channel ID", channel,
+            helper="Only digits. A text channel the bot can post in. Empty clears the channel.",
+            maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
         )
         + _checkbox(GENERAL, "General announcement (before the event, by the rules)", general_on)
         + _checkbox(START, "Start announcement (when the event starts)", start_on)
@@ -1223,9 +1296,14 @@ def _ann_template_card(
         "Discord markdown and role mentions (&lt;@&amp;role id&gt;) work; @everyone and "
         "@here never ping.</p>"
         f'<form method="post" action="{save}">{_csrf_field(csrf)}'
-        f'<textarea class="in ta" name="text" rows="12" maxlength="{TEMPLATE_MAXLENGTH}" '
-        f'aria-label="{_e(_KIND_TITLE[kind])} template">\n{_e(text)}</textarea>'
-        '<div class="actions">'
+        + labeled_textarea(
+            "text", f"{_KIND_TITLE[kind]} template", text, maxlength=TEMPLATE_MAXLENGTH,
+            rows=12, field_id=f"f-text-{kind}", css="in ta",
+            helper=f"Placeholders from the list below \u00b7 max. {TEMPLATE_MAXLENGTH} "
+            f"characters (filled in: max. {MAX_LENGTH}).",
+            extra=f' data-placeholders="{_e(" ".join(PLACEHOLDERS[kind]))}"',
+        )
+        + '<div class="actions">'
         f'<button class="btn g" type="submit" formaction="/announcements/templates/{kind}/check">'
         "Check and preview</button>"
         '<button class="btn" type="submit">Save</button></div></form>'

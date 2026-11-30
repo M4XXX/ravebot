@@ -13,6 +13,8 @@ from bot.web.app import create_app
 from bot.web.auth import COOKIE_NAME, SESSION_LIFETIME_SECONDS, LoginThrottle, SessionManager
 from bot.web.service import ActionResult, AdminRow, ServerInfo, UserInfo
 
+SHARED_TAG = '<script src="/static/admin-forms.js" defer></script>'
+
 PASSWORD = "S3cret-Pass-xyz-9071"
 OWNER = 111111111111111111
 ADDED = 222222222222222222
@@ -445,7 +447,7 @@ async def test_unknown_path_404_with_headers() -> None:
     async with make_client(sessions=sessions) as client:
         resp = await client.get("/nope", headers=headers)
         assert resp.status == 404
-        assert "<script" not in await resp.text()
+        assert "<script" not in (await resp.text()).replace(SHARED_TAG, "")
         _assert_headers(resp)
         resp = await client.get("/logout", headers=headers)
         assert resp.status == 405
@@ -1044,3 +1046,35 @@ async def test_notion_recreate_lands_on_sync() -> None:
     async with make_client(SyncFakeService(), sessions) as client:
         resp = await client.get("/notion/recreate", headers=headers, allow_redirects=False)
         assert resp.status == 303 and resp.headers["Location"] == "/sync"
+
+
+# --- the shared page script (Task 6) -----------------------------------------------------
+
+
+async def test_forms_script_needs_a_login_and_is_javascript() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(sessions=sessions) as client:
+        anon = await client.get("/static/admin-forms.js", allow_redirects=False)
+        resp = await client.get("/static/admin-forms.js", headers=headers)
+        text = await resp.text()
+        admins = await (await client.get("/admins", headers=headers)).text()
+    assert anon.status == 303 and anon.headers["Location"] == "/login"
+    assert resp.status == 200 and resp.content_type == "text/javascript"
+    _assert_headers(resp)
+    assert "data-check" in text or "dataset.check" in text
+    assert '<script src="/static/admin-forms.js" defer></script>' in admins
+
+
+async def test_login_script_is_public_and_only_the_password_toggle() -> None:
+    async with make_client() as client:
+        resp = await client.get("/static/login.js", allow_redirects=False)
+        text = await resp.text()
+        page = await (await client.get("/login")).text()
+        post = await client.post("/static/login.js", allow_redirects=False)
+    assert resp.status == 200 and resp.content_type == "text/javascript"
+    _assert_headers(resp)
+    assert "data-reveal" in text or "dataset.reveal" in text
+    assert "fetch(" not in text
+    assert '<script src="/static/login.js" defer></script>' in page
+    assert post.status in (303, 405)

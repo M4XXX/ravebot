@@ -149,6 +149,11 @@ async def test_every_admin_page_route_needs_a_login() -> None:
             raw = info.get("path") or info.get("formatter")
             if raw is None or raw == "/login" or route.method in ("HEAD", "*"):
                 continue
+            if raw == "/static/login.js":
+                # Public on purpose: the login page's password toggle, no data.
+                resp = await client.get(raw, allow_redirects=False)
+                assert resp.status == 200 and resp.content_type == "text/javascript"
+                continue
             path = raw.replace("{id}", "1").replace("{uid}", "x")
             resp = await client.request(
                 route.method, path, data={"csrf": "x"}, allow_redirects=False
@@ -177,6 +182,7 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             ("POST", "/djs/check"),
             ("POST", "/djs/preview/poster"),
             ("GET", "/static/dj-add.js"),
+            ("GET", "/static/admin-forms.js"),
         }
         assert wanted <= found
         for method, path in sorted(wanted):

@@ -22,6 +22,8 @@ from bot.web.overview import (
 )
 from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus, UserInfo
 
+SHARED_TAG = '<script src="/static/admin-forms.js" defer></script>'
+
 NOW = datetime.datetime(2026, 11, 20, 12, 30, tzinfo=datetime.UTC)
 SERVER = ServerInfo(111111111111111111, "Rave Galaxy", "https://cdn.discordapp.com/i.png")
 
@@ -193,7 +195,8 @@ def test_page_tiles_are_links_and_alerts_are_bars() -> None:
     assert '<a class="tile" href="/admins">' in page and 'href="/data"' in page
     assert '<a class="msg err" href="/notion/recreate">' in page
     assert "gone <i>x" not in page and "gone &lt;i&gt;x" in page
-    assert "<script" not in page.lower() and " on" + "click" not in page
+    assert "<script" not in page.lower().replace(SHARED_TAG, "")
+    assert " on" + "click" not in page
 
 
 def test_page_message_and_phone_css() -> None:

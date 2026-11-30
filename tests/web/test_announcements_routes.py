@@ -26,6 +26,8 @@ from bot.web.auth import SessionManager
 from bot.web.service import AdminPageService
 from tests.web.test_app import HEADERS, XSS_IMG, XSS_SCRIPT, FakeService, _auth, make_client
 
+SHARED_TAG = '<script src="/static/admin-forms.js" defer></script>'
+
 GUILD_ID = 999999999999999999
 CHANNEL_ID = 444444444444444444
 OTHER_CHANNEL = 555555555555555555
@@ -290,7 +292,7 @@ async def test_page_contains_no_script_tag_and_keeps_the_security_headers(store)
         for resp in pages:
             body = await resp.text()
             assert resp.status == 200
-            assert "<script" not in body.lower()
+            assert "<script" not in body.lower().replace(SHARED_TAG, "")
             for name, value in HEADERS.items():
                 assert resp.headers.get(name) == value
 
@@ -494,7 +496,7 @@ async def test_xss_in_template_and_event_is_escaped_everywhere(store) -> None:
         assert resp.status == 303
         bodies.append(await (await client.get("/announcements", headers=headers)).text())
     for body in bodies:
-        assert "<script" not in body.lower()
+        assert "<script" not in body.lower().replace(SHARED_TAG, "")
         assert "<img" not in body.lower()
         assert XSS_IMG not in body
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body

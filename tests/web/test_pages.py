@@ -1,6 +1,8 @@
 """Tests for bot/web/pages.py."""
 import datetime
 import html
+from html.parser import HTMLParser
+from pathlib import Path
 
 from bot.db.issues import IssueRow
 from bot.db.outbox import OutboxStats
@@ -18,6 +20,8 @@ from bot.web.pages import (
     render_notice,
 )
 from bot.web.service import AdminRow, ServerInfo, SyncStatus, UserInfo
+
+SHARED_TAG = '<script src="/static/admin-forms.js" defer></script>'
 
 XSS_SCRIPT = "<script>alert(1)</script>"
 XSS_IMG = '"><img src=x onerror=alert(1)>'
@@ -97,7 +101,9 @@ def test_title_uses_nbsp_and_no_script() -> None:
     ):
         assert "Rave<span>Bot</span>&nbsp;Admin&nbsp;Page" in page
         assert "<title>RaveBot Admin Page</title>" in page
-        assert "<script" not in page.lower()
+        shell = page.replace(SHARED_TAG, "")
+        shell = shell.replace('<script src="/static/login.js" defer></script>', "")
+        assert "<script" not in shell.lower()
         assert " on" + "click" not in page
         assert chr(0x2014) not in page
         assert "line-height:1.6" in page
@@ -209,7 +215,7 @@ def test_confirm_rebuild_and_import_forms() -> None:
     assert 'action="/sync/rebuild"' in page and "safety backup" in page
     page = render_backup_import("tok")
     assert 'action="/backup/import"' in page and 'enctype="multipart/form-data"' in page
-    assert 'type="file" name="backup"' in page and 'name="csrf" value="tok"' in page
+    assert 'type="file" id="f-backup" name="backup"' in page and 'name="csrf" value="tok"' in page
 
 
 def test_recreate_confirm_warns_about_upgrade_import() -> None:
@@ -234,7 +240,7 @@ def test_new_pages_have_no_em_dash_or_script() -> None:
         render_backup_import("tok"),
     ):
         assert chr(0x2014) not in page
-        assert "<script" not in page.lower()
+        assert "<script" not in page.lower().replace(SHARED_TAG, "")
 
 
 def _schedule_overview(rules=()):
@@ -251,7 +257,7 @@ def test_rule_form_fields_have_labels_and_hints() -> None:
 
     page = render_schedule(_schedule_overview(), [("Rave Night · 05.12.2026", "2026-12-05")], "t")
     for label in ("Sets", "Value", "Every how many events", "Starting with"):
-        assert f"<span>{label}</span>" in page
+        assert f">{label}</label>" in page
     assert "1 = every event, 2 = every second event" in page
     assert "The first scheduled event the rule applies to." in page
 
@@ -276,6 +282,222 @@ def test_edit_rule_form_uses_the_same_labels() -> None:
     view = RuleView(Rule(1, "genre", "Techno", 2, datetime.date(2026, 12, 5)), "Rave Night")
     page = render_edit_rule(view, [("Rave Night · 05.12.2026", "2026-12-05")], "t")
     for label in ("Value", "Every how many events", "Starting with"):
-        assert f"<span>{label}</span>" in page
+        assert f">{label}</label>" in page
     assert 'value="Techno"' in page and 'value="2"' in page
     assert '<option value="2026-12-05" selected>' in page
+
+
+# --- labelled fields and the shared page script (Task 6) ------------------------------
+
+_NOT_FIELDS = {"hidden", "submit", "button", "reset", "image"}
+
+
+class _Fields(HTMLParser):
+    """Collects form controls, labels (with their text) and script tags of a page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.controls: list[dict[str, str | None]] = []
+        self.wrapped: list[bool] = []  # per control: inside a <label> that has text
+        self.label_for: dict[str, str] = {}
+        self._labels: list[dict] = []  # open <label> elements
+        self.scripts: list[dict[str, str | None]] = []
+        self.handlers: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        self.handlers += [k for k in a if k.startswith("on")]
+        if tag == "script":
+            self.scripts.append(a)
+        if tag == "label":
+            self._labels.append({"for": a.get("for"), "text": "", "controls": []})
+        if tag in ("input", "select", "textarea") and (a.get("type") or "") not in _NOT_FIELDS:
+            self.controls.append(a)
+            for label in self._labels:
+                label["controls"].append(len(self.controls) - 1)
+            self.wrapped.append(False)
+
+    def handle_data(self, data):
+        for label in self._labels:
+            label["text"] += data
+
+    def handle_endtag(self, tag):
+        if tag == "label" and self._labels:
+            label = self._labels.pop()
+            text = label["text"].strip()
+            if text:
+                if label["for"]:
+                    self.label_for[label["for"]] = text
+                for index in label["controls"]:
+                    self.wrapped[index] = True
+
+
+def _fields(page: str) -> _Fields:
+    parser = _Fields()
+    parser.feed(page)
+    return parser
+
+
+def _unlabelled(page: str) -> list[dict]:
+    parsed = _fields(page)
+    return [
+        c for i, c in enumerate(parsed.controls)
+        if not parsed.wrapped[i] and not parsed.label_for.get(c.get("id") or "")
+    ]
+
+
+def _ann_data():
+    from bot.services.announcement_settings import AnnouncementSettings
+    from bot.services.announcement_template import DEFAULT_TEMPLATES, GENERAL, START
+    from bot.web.service import AnnouncementPageData
+
+    settings = AnnouncementSettings(
+        None, True, False, DEFAULT_TEMPLATES[GENERAL], DEFAULT_TEMPLATES[START], None
+    )
+    return AnnouncementPageData(settings, [], None)
+
+
+def _poster_data():
+    from bot.db.posters import AssetInfo
+    from bot.poster.template import default_template, to_json
+    from bot.services.poster_settings import PosterSettings
+    from bot.web.poster_service import PosterPageData
+
+    return PosterPageData(
+        PosterSettings(True, None, True, False, True), None, [],
+        to_json(default_template()), ["michroma"], [AssetInfo(1, 5, "font", "a.ttf")], [],
+    )
+
+
+def _event():
+    from bot.notion.models import EventInfo
+
+    return EventInfo(
+        "uid-1", "2026-12-05 Rave Night", datetime.date(2026, 12, 5), "Planned", "Techno",
+        "Bring water", 3, datetime.time(21, 0), 60, (), "Hall B",
+    )
+
+
+def _all_pages() -> dict[str, str]:
+    """Every admin page the server renders, with sample data."""
+    from bot.db.announcements import AnnouncementRule
+    from bot.policy import BookingRules
+    from bot.services.schedule_rules import Rule
+    from bot.web.overview import render_admins, render_data, render_overview, render_sync
+    from bot.web.pages import (
+        render_announcements,
+        render_booking_rules,
+        render_dj_add,
+        render_djs,
+        render_edit_announcement_rule,
+        render_edit_dj,
+        render_edit_event,
+        render_edit_rule,
+        render_schedule,
+    )
+    from bot.web.poster_page import render_poster
+    from bot.web.schedule_page import RuleView
+
+    dj = {
+        "discord_user_id": 123456789012345678, "dj_name": "Luna", "stream_url_primary": "x",
+        "stream_url_backup": "", "vrchat_name": "", "has_logo": False,
+    }
+    view = RuleView(Rule(1, "genre", "Techno", 2, datetime.date(2026, 12, 5)), "Rave Night")
+    options = [("Rave Night · 05.12.2026", "2026-12-05")]
+    rule = AnnouncementRule(3, 2, datetime.time(18, 0), NOW)
+    return {
+        "login": render_login(),
+        "overview": render_overview(SERVER, [], [], [], "t"),
+        "admins": render_admins([_row()], "t"),
+        "data": render_data(None, "t"),
+        "sync": render_sync(None, "t"),
+        "backup": render_backup_import("t"),
+        "djs": render_djs([dj], "t"),
+        "dj_add": render_dj_add("t"),
+        "dj_edit": render_edit_dj(dj, "t"),
+        "booking": render_booking_rules(BookingRules(), "t"),
+        "schedule": render_schedule(_schedule_overview([view]), options, "t"),
+        "rule_edit": render_edit_rule(view, options, "t"),
+        "event_edit": render_edit_event(_event(), "t"),
+        "announcements": render_announcements(_ann_data(), "t"),
+        "ann_rule_edit": render_edit_announcement_rule(rule, "t"),
+        "poster": render_poster(_poster_data(), "t"),
+    }
+
+
+def test_every_field_on_every_page_has_a_visible_label() -> None:
+    for name, page in _all_pages().items():
+        missing = _unlabelled(page)
+        assert not missing, f"{name}: fields without a label: {missing}"
+
+
+def test_no_inline_script_or_event_attributes_on_any_page() -> None:
+    for name, page in _all_pages().items():
+        parsed = _fields(page)
+        assert not parsed.handlers, f"{name}: on* attributes {parsed.handlers}"
+        code = [s for s in parsed.scripts if s.get("type") != "application/json"]
+        assert all(s.get("src") for s in code), f"{name}: inline script"
+
+
+def test_every_admin_page_loads_the_shared_script() -> None:
+    for name, page in _all_pages().items():
+        if name == "login":
+            continue
+        assert page.count(SHARED_TAG) == 1, name
+    assert '<script src="/static/login.js" defer></script>' in render_login()
+    assert "admin-forms.js" not in render_login()  # behind the login, so not loadable there
+
+
+def test_no_helper_says_up_to() -> None:
+    for name, page in _all_pages().items():
+        assert "up to" not in page.lower(), name
+
+
+def test_text_fields_carry_their_checks() -> None:
+    pages = _all_pages()
+    assert 'data-check="digits:17-20"' in pages["admins"]
+    assert 'data-check="required"' in pages["dj_add"] and 'data-check="link"' in pages["dj_add"]
+    assert 'data-check="int:1-100"' in pages["booking"]
+    assert 'data-check="int:0-10080"' in pages["booking"]
+    assert 'data-check="int:0-365"' in pages["announcements"]
+    assert 'data-check="hhmm"' in pages["announcements"]
+    assert 'data-check="digits"' in pages["announcements"]  # channel ID
+    assert 'data-check="digits"' in pages["poster"]
+    assert 'data-check="int:1-52"' in pages["schedule"]
+    assert "data-count" in pages["event_edit"] and 'maxlength="300"' in pages["event_edit"]
+    assert pages["announcements"].count("data-count") == 2
+    assert "data-placeholders=" in pages["announcements"]
+    assert 'data-file="image"' in pages["dj_add"] and 'data-file="asset"' in pages["poster"]
+    assert 'data-file="gz"' in pages["backup"]
+    assert 'type="password"' in pages["login"] and "data-reveal" in pages["login"]
+    assert "max. 40 characters" in pages["schedule"]
+
+
+def test_labeled_input_is_valid_markup_with_the_helper_outside_the_label() -> None:
+    from bot.web.pages import labeled_input
+
+    html_ = labeled_input("name", "DJ name", "<x>", helper="Required", check="required")
+    assert "<div" not in html_.split("<label")[1].split("</label>")[0]  # nothing inside
+    assert '<label for="f-name">DJ name</label>' in html_
+    assert 'id="f-name"' in html_ and 'aria-describedby="f-name-h"' in html_
+    assert '<small data-helper id="f-name-h">Required</small>' in html_
+    assert 'value="&lt;x&gt;"' in html_
+
+
+def test_shared_script_builds_no_html_from_strings() -> None:
+    static = Path(__file__).resolve().parents[2] / "bot" / "web" / "static"
+    for name in ("admin-forms.js", "login.js"):
+        text = (static / name).read_text(encoding="utf-8")
+        for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+            assert bad not in text, (name, bad)
+    forms = (static / "admin-forms.js").read_text(encoding="utf-8")
+    from bot.services.dj_validation import HOST_WARNING, SHAPE_WARNING
+
+    assert HOST_WARNING in forms and SHAPE_WARNING in forms
+
+
+def test_hidden_rows_stay_hidden_without_javascript() -> None:
+    # .row sets display:flex, which would beat the browser's [hidden] rule.
+    from bot.web.pages import CSS
+
+    assert "[hidden]{display:none!important}" in CSS

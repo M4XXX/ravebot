@@ -482,7 +482,7 @@ async def test_save_asks_first_and_names_the_count(store, monkeypatch) -> None:
     assert resp.status == 200 and "3 upcoming events" in text
     assert 'name="confirm" value="1"' in text and 'name="template"' in text
     assert 'action="/poster/template/save"' in text
-    lowered = text.lower()
+    lowered = text.lower().replace('<script src="/static/admin-forms.js" defer></script>', "")
     assert "<script" not in lowered and " onclick" not in lowered
     assert store.template is None and service.changed == 0
 
@@ -723,7 +723,9 @@ def _assert_no_inline_code(page: str) -> None:
     for attributes, body in tags:
         if 'type="application/json"' in attributes:
             continue
-        assert attributes.strip() == 'src="/static/poster-editor.js" defer' and body == ""
+        assert attributes.strip() in (
+            'src="/static/poster-editor.js" defer', 'src="/static/admin-forms.js" defer'
+        ) and body == ""
     assert _HANDLER.search(page) is None
     assert "javascript:" not in page.lower()
 

@@ -9,7 +9,16 @@ from typing import Any
 
 from bot.poster.template import from_json
 from bot.results import ActionResult
-from bot.web.pages import _BRAND, _checkbox, _csrf_field, _e, _labeled, _message, _page
+from bot.web.pages import (
+    _BRAND,
+    _checkbox,
+    _csrf_field,
+    _e,
+    _labeled,
+    _message,
+    _page,
+    labeled_input,
+)
 from bot.web.poster_service import PosterPageData
 
 
@@ -40,12 +49,11 @@ def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | Non
         f'<p class="kv">{_e(current)}</p>{status}'
         f'<form method="post" action="/poster/settings">{_csrf_field(csrf)}'
         + _checkbox("enabled", "Event posters on", enabled)
-        + _labeled(
-            "Image channel ID",
-            f'<input class="in" type="text" name="channel" value="{_e(channel)}" '
-            'maxlength="25" inputmode="numeric" placeholder="Image channel ID" '
-            'aria-label="Image channel ID" autocomplete="off">',
-            "The channel where the background images are posted. Empty clears the channel.",
+        + labeled_input(
+            "channel", "Image channel ID", channel,
+            helper="Only digits. The channel where the background images are posted. "
+            "Empty clears the channel.",
+            maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
         )
         + _checkbox("general", "Attach the poster to general announcements", general)
         + _checkbox("start", "Attach the poster to start announcements", start)
@@ -75,13 +83,20 @@ def _assets_card(data: PosterPageData, csrf: str) -> str:
         f"{listing}"
         '<form method="post" action="/poster/assets/add" enctype="multipart/form-data">'
         f"{_csrf_field(csrf)}"
-        + _labeled("Type", f'<select class="in" name="kind">{options}</select>')
+        + _labeled(
+            "Type",
+            "f-kind",
+            f'<select class="in" id="f-kind" name="kind" aria-describedby="f-kind-h">{options}'
+            "</select>",
+        )
         + _labeled(
             "File",
-            '<input class="in" type="file" name="file" aria-label="File" '
-            'accept="image/png,image/jpeg,.ttf,.otf,font/ttf,font/otf">',
-            "Logo and QR code: PNG or JPEG up to 5 MB, a new one replaces the old one. "
-            "Fonts: TTF or OTF up to 5 MB, at most 10.",
+            "f-file",
+            '<input class="in" type="file" id="f-file" name="file" aria-describedby="f-file-h" '
+            'accept="image/png,image/jpeg,.ttf,.otf,font/ttf,font/otf" data-file="asset" '
+            'data-kind="f-kind">',
+            "Logo and QR code: PNG or JPEG, max. 5 MB, a new one replaces the old one. "
+            "Fonts: TTF or OTF, max. 5 MB, at most 10.",
         )
         + '<p class="muted">By uploading a font you confirm that you have the licence to use '
         "it for posters. You are responsible for the licence of every font you upload.</p>"
@@ -128,7 +143,7 @@ background:#ffd600;cursor:nwse-resize}
 white-space:nowrap;text-overflow:ellipsis;padding:0 3px;background:#000000a0;
 pointer-events:none}
 .ed-f{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:5px 0}
-.ed-f>span{font-size:12px;color:#b9c0ff}
+.ed-f>span,.ed-f>label{font-size:12px;color:#b9c0ff}
 .ed-f .in{width:130px;margin:0}
 .ed-f input[type=number].in{width:80px}
 .ed-f textarea.in{width:100%;min-height:44px}
@@ -184,7 +199,7 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         '<div class="ed-col"><h4 id="pe-selected">Selected: nothing</h4>'
         '<div id="pe-props"></div>'
         "<h4>Preview</h4>"
-        '<div class="ed-f"><span>Test with N DJs</span><span class="ed-count">'
+        '<div class="ed-f"><label for="pe-count">Test with N DJs</label><span class="ed-count">'
         '<button class="btn g" type="button" id="pe-minus" aria-label="One DJ less">-</button>'
         '<input class="in" type="number" id="pe-count" min="1" max="100" value="6" '
         'aria-label="Number of test DJs">'

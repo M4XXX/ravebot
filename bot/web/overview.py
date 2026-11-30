@@ -24,6 +24,7 @@ from bot.web.pages import (
     _page,
     _sync_card,
     _time,
+    labeled_input,
 )
 from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus
 
@@ -338,10 +339,11 @@ def render_admins(rows: list[AdminRow], csrf: str, message: ActionResult | None 
     add = (
         '<section class="card"><h3>Add an admin</h3>'
         f'<form method="post" action="/admins/add">{_csrf_field(csrf)}'
-        '<label class="fld"><span>Discord user ID</span>'
-        '<input class="in" type="text" name="id" inputmode="numeric" maxlength="25" '
-        'autocomplete="off" required><small>Only digits, 17 to 20 long</small></label>'
-        '<div class="actions"><button class="btn" type="submit">Add</button></div></form>'
+        + labeled_input(
+            "id", "Discord user ID", "", helper="Only digits, 17 to 20 long", required=True,
+            maxlength=25, check="digits:17-20", clear=True, extra=' inputmode="numeric"',
+        )
+        + '<div class="actions"><button class="btn" type="submit">Add</button></div></form>'
         '<p class="muted">Admins can use the admin commands and log in here. Owners are set '
         "with ADMIN_USER_IDS in the environment and cannot be changed on this page. Name and "
         "picture are shown when the person is on the server.</p></section>"

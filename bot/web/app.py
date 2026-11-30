@@ -20,6 +20,7 @@ import datetime
 import logging
 import math
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -44,6 +45,8 @@ from bot.web.overview import (
     render_sync,
 )
 from bot.web.pages import (
+    FORMS_SCRIPT,
+    LOGIN_SCRIPT,
     issue_choice_ok,
     render_announcements,
     render_apply,
@@ -148,7 +151,13 @@ SECURITY_HEADERS = {
     ),
 }
 
-_PUBLIC = {("GET", "/login"), ("HEAD", "/login"), ("POST", "/login")}
+# The login page's password toggle is public (the page has no session yet); it holds no
+# data and only switches the field type. The shared field script stays behind the login.
+_PUBLIC = {
+    ("GET", "/login"), ("HEAD", "/login"), ("POST", "/login"),
+    ("GET", LOGIN_SCRIPT), ("HEAD", LOGIN_SCRIPT),
+}
+_STATIC = Path(__file__).resolve().parent / "static"
 _SAFE_METHODS = {"GET", "HEAD"}
 _ERROR_TEXT = {
     400: "The request could not be read.",
@@ -162,6 +171,16 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 def _html(body: str, status: int = 200) -> web.Response:
     return web.Response(text=body, status=status, content_type="text/html", charset="utf-8")
+
+
+def _script_handler(path: str) -> Handler:
+    """Serve one file of bot/web/static, read once when the app is built."""
+    text = (_STATIC / path.rsplit("/", 1)[-1]).read_text(encoding="utf-8")
+
+    async def get_script(request: web.Request) -> web.Response:
+        return web.Response(text=text, content_type="text/javascript", charset="utf-8")
+
+    return get_script
 
 
 def _redirect(location: str) -> web.Response:
@@ -983,6 +1002,8 @@ def create_app(
         middlewares=[security_middleware, session_middleware], client_max_size=MAX_BACKUP
     )
     app.router.add_get("/login", get_login)
+    for path in (FORMS_SCRIPT, LOGIN_SCRIPT):
+        app.router.add_get(path, _script_handler(path))
     app.router.add_post("/login", post_login)
     app.router.add_post("/logout", post_logout)
     app.router.add_get("/", get_index)

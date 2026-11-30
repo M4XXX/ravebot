@@ -362,7 +362,9 @@ async def test_dj_search_filters_by_name_and_counts() -> None:
     ]
     async with make_client(service, sessions) as client:
         text = await (await client.get("/djs?q=or", headers=headers)).text()
-    assert "Orbit" in text and "Nova Corvus" in text and "Moonbeat" not in text
+    # Every row is sent (the live filter needs them); non-matching ones are hidden.
+    assert "Orbit" in text and "Nova Corvus" in text
+    assert 'data-name="moonbeat" hidden' in text and 'data-name="orbit" hidden' not in text
     assert "2 of 3 DJs match" in text
     assert 'data-filter="dj-list"' in text and 'data-name="orbit"' in text
     assert "data-filter-count" in text and 'name="q"' in text
@@ -385,7 +387,7 @@ async def test_add_page_has_labelled_fields_and_hooks() -> None:
     async with make_client(_service(), sessions) as client:
         text = await (await client.get("/djs/add", headers=headers)).text()
     assert "max. 80 characters" in text and "up to 80" not in text
-    assert "<span>DJ name</span>" in text and "<span>Discord user ID</span>" in text
+    assert ">DJ name</label>" in text and ">Discord user ID</label>" in text
     assert "\u2190 Back to the DJ list" in text and 'href="/djs"' in text
     for hook in ("data-dj-check", "data-dj-poster", "data-dj-discord", 'type="file"'):
         assert hook in text
