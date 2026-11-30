@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-30
+
 ### Added
 
 - Admin page reorganisation: the landing page now shows warning bars (Notion databases not found, import not run, open conflicts or warnings, sync errors), a server panel with icon, name, ID and a permission checklist for the configured channels, and clickable tiles with a status line. Admins, Data & backup and Notion sync have pages of their own (`/admins`, `/data`, `/sync`); every action shows its result on its page. `/sync` also opens while Notion is off or its databases cannot be reached, and then offers the retry import.
