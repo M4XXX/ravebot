@@ -164,6 +164,24 @@ def test_page_shows_server_permissions_and_title_tooltip() -> None:
     assert "Add an admin" not in page and "/backup/export" not in page
 
 
+def test_page_escapes_server_name_channel_label_and_csrf_and_checks_icon() -> None:
+    import html
+
+    xss = '"><img src=x onerror=alert(1)>'
+    server = ServerInfo(1, xss, "https://example.com/i.png")
+    perms = [Permission("Manage messages", "x", False, (xss,))]
+    page = render_overview(server, perms, [], [], xss, None)
+    assert xss not in page
+    assert html.escape(xss, quote=True) in page
+    assert f'title="Missing in {html.escape(xss, quote=True)}"' in page
+    assert "example.com" not in page and "<img" not in page
+    assert f'name="csrf" value="{html.escape(xss, quote=True)}"' in page
+    assert 'action="/logout"' in page
+    icon = render_overview(SERVER, [], [], [], "tok", None)
+    assert '<img class="planet" src="https://cdn.discordapp.com/i.png"' in icon
+    assert icon.count('name="csrf" value="tok"') == 1
+
+
 def test_page_without_server() -> None:
     page = _render(server=None, permissions=[Permission("x", "y", True, ())])
     assert "The bot is not on a server yet." in page and 'class="perm"' not in page

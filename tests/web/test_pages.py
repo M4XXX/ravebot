@@ -103,6 +103,12 @@ def test_title_uses_nbsp_and_no_script() -> None:
         assert "line-height:1.6" in page
 
 
+def test_login_form_has_password_field_and_no_csrf() -> None:
+    login = render_login()
+    assert 'action="/login"' in login and 'name="password"' in login
+    assert 'type="password"' in login and "csrf" not in login
+
+
 def test_confirm_page() -> None:
     page = render_confirm_remove(_row(222222222222222222, "Luna"), "tok")
     assert "Remove Luna?" in page

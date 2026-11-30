@@ -8,9 +8,17 @@ import sys
 
 from bot.db.outbox import OutboxStats
 from bot.notion.models import EventInfo
+from bot.policy import BookingRules
 from bot.services.schedule import ScheduleDate
 from bot.services.schedule_rules import Rule
-from bot.web.pages import render_dashboard, render_schedule
+from bot.web.overview import (
+    OverviewFacts,
+    Permission,
+    build_alerts,
+    build_tiles,
+    render_overview,
+)
+from bot.web.pages import render_schedule
 from bot.web.schedule_page import RuleView, ScheduleOverview
 from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus, UserInfo
 
@@ -30,12 +38,29 @@ sync = SyncStatus(
     problem=None,
     maintenance=None,
 )
-dashboard = render_dashboard(
+facts = OverviewFacts(
+    djs=23,
+    next_event=datetime.date(2026, 12, 5),
+    rules=BookingRules(),
+    announcements_on=True,
+    poster_on=True,
+    permissions=[
+        Permission("View channels", "see channels", True, ()),
+        Permission("Send messages", "menus, lineups", True, ()),
+        Permission("Embed links", "lineup cards", True, ()),
+        Permission("Attach files", "posters", True, ()),
+        Permission("Read history", "poster images", True, ()),
+        Permission("Manage messages", "delete duplicated messages", False, ("#dj-booking",)),
+        Permission("Members access", "find DJs", True, ()),
+    ],
+)
+dashboard = render_overview(
     ServerInfo(987654321098765432, "Rave Galaxy", None),
-    rows,
+    facts.permissions,
+    build_tiles(len(rows), facts, sync),
+    build_alerts(sync, None),
     "preview",
     ActionResult(True, "Added Luna."),
-    sync=sync,
 )
 
 
