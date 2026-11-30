@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- Mako 1.4.3 (via Alembic): fixes a path traversal that only affects Windows; RaveBot was not exposed.
+
+### Changed
+
+- Dependency updates: Alembic 1.20, SQLAlchemy 2.1 (now installed with its asyncio extra: SQLAlchemy 2.1 no longer pulls in greenlet, which the migrations need), asyncpg 0.32, disnake 2.12.2, httpx 0.29, python-dotenv 1.2.4 and the development tools.
+
 ## [1.3.0] - 2026-11-30
 
 ### Added
