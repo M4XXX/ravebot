@@ -15,7 +15,7 @@ from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
 from bot.notion.models import EventInfo
 from bot.poster.data import sample_data
-from bot.poster.fonts import BUILTIN_IDS
+from bot.poster.fonts import BUILTIN_IDS, check_font
 from bot.poster.render import render
 from bot.poster.template import Template, TemplateError, default_template, from_json, to_json
 from bot.results import ActionResult
@@ -23,6 +23,7 @@ from bot.services import poster_settings
 from bot.services.announcement_template import GENERAL, START
 from bot.services.dj_admin import parse_discord_id
 from bot.services.lineup import future_events
+from bot.services.logo import LogoError, process_logo_async
 from bot.timezone import local_today
 from bot.ui import texts
 
@@ -41,6 +42,20 @@ TEMPLATE_CHECK_FAILED = "The poster template could not be checked. Please try ag
 PREVIEW_COUNT = "The number of DJs must be a number from 1 to 100."
 PREVIEW_NO_EVENT = "This event no longer exists."
 PREVIEW_FAILED = "The preview could not be made. Please try again."
+ASSET_SAVED = "Saved."
+ASSET_REMOVED = "Removed."
+ASSET_FAILED = "The file could not be saved. Please try again."
+ASSET_KIND = "Choose what to upload: club logo, QR code or font."
+ASSET_NO_FILE = "Choose a file first."
+ASSET_UNKNOWN = "This file no longer exists."
+IMAGE_INVALID = "The image is not usable. Use a PNG or JPEG under 5 MB."
+FONT_INVALID = "This is not a usable font. Use a TTF or OTF file."
+FONT_TOO_BIG = "The font is too big. Use a file under 5 MB."
+FONT_LIMIT = "There are already 10 fonts. Remove one first."
+IMAGE_KINDS = ("club_logo", "qr")
+MAX_FONT_BYTES = 5 * 1024 * 1024
+MAX_FONTS = 10
+MAX_ASSET_NAME = 100
 DEFAULT_PREVIEW_COUNT = 6
 MAX_PREVIEW_COUNT = 100
 
@@ -267,3 +282,60 @@ class PosterPageService:
             except Exception:
                 logger.exception("Poster preview failed")
                 raise PreviewError(PREVIEW_FAILED) from None
+
+    # --- uploads ------------------------------------------------------------
+
+    async def add_asset(self, kind: str, filename: str, data: bytes | None) -> ActionResult:
+        """Store the club logo or QR code (replacing the old one) or add a font."""
+        if kind not in (*IMAGE_KINDS, "font"):
+            return ActionResult(False, ASSET_KIND)
+        if not data:
+            return ActionResult(False, ASSET_NO_FILE)
+        target = self._target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        if kind == "font":
+            if len(data) > MAX_FONT_BYTES:
+                return ActionResult(False, FONT_TOO_BIG)
+            if not await asyncio.to_thread(check_font, data):
+                return ActionResult(False, FONT_INVALID)
+        else:
+            try:
+                data = await process_logo_async(data)
+            except LogoError:
+                return ActionResult(False, IMAGE_INVALID)
+        name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()[:MAX_ASSET_NAME] or kind
+        try:
+            if kind == "font":
+                assets = await db_posters.list_assets(db, guild.id)
+                if sum(a.kind == "font" for a in assets) >= MAX_FONTS:
+                    return ActionResult(False, FONT_LIMIT)
+            await db_posters.put_asset(db, guild.id, kind, name, data)
+        except Exception:
+            logger.exception("Could not store a poster asset")
+            return ActionResult(False, ASSET_FAILED)
+        self._changed()
+        return ActionResult(True, ASSET_SAVED)
+
+    async def remove_asset(self, raw_id: str) -> ActionResult:
+        """Delete an asset; a removed font in a template renders with the default font."""
+        text = raw_id.strip()
+        if not (text.isascii() and text.isdigit()) or int(text) > 2**31 - 1:
+            return ActionResult(False, ASSET_UNKNOWN)
+        target = self._target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            await db_posters.delete_asset(db, guild.id, int(text))
+        except Exception:
+            logger.exception("Could not remove a poster asset")
+            return ActionResult(False, ASSET_FAILED)
+        self._changed()
+        return ActionResult(True, ASSET_REMOVED)
+
+    def _changed(self) -> None:
+        """Posters are checked again: the logo, QR code or fonts changed."""
+        if self._ctx.poster_service is not None:
+            self._ctx.poster_service.notify_changed()

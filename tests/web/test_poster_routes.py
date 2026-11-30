@@ -18,7 +18,8 @@ from bot.db import config as db_config
 from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
-from bot.poster.template import default_template, to_json
+from bot.poster.fonts import FONT_DIR
+from bot.poster.template import default_template, from_json, to_json
 from bot.services import poster_settings
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -51,6 +52,7 @@ class Store:
         self.config: dict[str, str] = {}
         self.template: str | None = None
         self.assets: list[AssetInfo] = []
+        self.files: dict[int, bytes] = {}
         self.latest = None
         self.copy: bytes | None = None
 
@@ -76,7 +78,23 @@ class Store:
         self.template = raw
 
     async def load_assets(self, db, guild_id):
-        return []
+        return [
+            db_posters.Asset(**vars(info), data=self.files[info.id]) for info in self.assets
+        ]
+
+    async def put_asset(self, db, guild_id, kind, name, data):
+        same = [a for a in self.assets if a.kind == kind and kind != "font"]
+        if same:
+            self.assets.remove(same[0])
+            asset_id = same[0].id
+        else:
+            asset_id = max([a.id for a in self.assets], default=0) + 1
+        self.assets.append(AssetInfo(asset_id, guild_id, kind, name))
+        self.files[asset_id] = data
+        return asset_id
+
+    async def delete_asset(self, db, guild_id, asset_id):
+        self.assets = [a for a in self.assets if a.id != asset_id]
 
     async def latest_poster(self, db, event_id):
         return self.latest
@@ -152,6 +170,7 @@ def store(monkeypatch) -> Store:
     for name in (
         "get_template", "list_assets", "save_template", "load_assets", "latest_poster",
         "get_background_copy",
+        "put_asset", "delete_asset",
     ):
         monkeypatch.setattr(db_posters, name, getattr(s, name))
     monkeypatch.setattr(db_events, "list_events", s.list_events)
@@ -175,6 +194,8 @@ def _session():
 ROUTES = [
     ("GET", "/poster"),
     ("POST", "/poster/settings"),
+    ("POST", "/poster/assets/add"),
+    ("POST", "/poster/assets/remove"),
     ("POST", "/poster/preview"),
     ("POST", "/poster/template/save"),
     ("POST", "/poster/template/reset"),
@@ -537,3 +558,152 @@ async def test_preview_refused_during_maintenance(store) -> None:
         service, "/poster/preview", sessions, headers, csrf, template=TEMPLATE
     )
     assert resp.status == 503 and b"A backup is being restored." in body
+
+
+# --- uploads ---------------------------------------------------------------------------------
+
+FONT_FILE = FONT_DIR / "orbitron.ttf"
+
+
+def _png(size=(40, 20)) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, "red").save(out, "PNG")
+    return out.getvalue()
+
+
+async def _upload(service, sessions, headers, csrf, kind, data, name="file.png", path="add"):
+    form = _form(csrf, kind=kind)
+    form.add_field("file", data, filename=name, content_type="application/octet-stream")
+    async with make_client(service, sessions) as client:
+        resp = await client.post(f"/poster/assets/{path}", headers=headers, data=form)
+        return resp, await resp.text()
+
+
+async def test_logo_upload_replaces_the_old_one(store) -> None:
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    for size in ((40, 20), (20, 40)):
+        resp, text = await _upload(service, sessions, headers, csrf, "club_logo", _png(size))
+        assert resp.status == 200 and web_poster_service.ASSET_SAVED in text
+    logos = [a for a in store.assets if a.kind == "club_logo"]
+    assert len(logos) == 1
+    assert Image.open(io.BytesIO(store.files[logos[0].id])).size == (20, 40)
+    assert service.changed == 2
+
+
+async def test_qr_upload_is_stored(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, _ = await _upload(PosterFake(), sessions, headers, csrf, "qr", _png())
+    assert resp.status == 200 and [a.kind for a in store.assets] == ["qr"]
+
+
+@pytest.mark.parametrize("kind", ["club_logo", "qr"])
+async def test_non_image_refused(store, kind) -> None:
+    sessions, headers, csrf = _session()
+    resp, text = await _upload(PosterFake(), sessions, headers, csrf, kind, b"not an image")
+    assert resp.status == 400 and store.assets == []
+    assert "PNG or JPEG" in text
+
+
+async def test_font_upload_is_added_and_listed(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, text = await _upload(
+        PosterFake(), sessions, headers, csrf, "font", FONT_FILE.read_bytes(), "Orb.ttf"
+    )
+    assert resp.status == 200 and [a.kind for a in store.assets] == ["font"]
+    assert "Orb.ttf" in text and "licence" in text.lower()
+
+
+async def test_text_file_named_ttf_refused(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, text = await _upload(
+        PosterFake(), sessions, headers, csrf, "font", b"hello world", "x.ttf"
+    )
+    assert resp.status == 400 and store.assets == []
+    assert web_poster_service.FONT_INVALID in text
+
+
+async def test_six_megabyte_font_refused(store) -> None:
+    sessions, headers, csrf = _session()
+    big = FONT_FILE.read_bytes().ljust(6_000_000, b"\0")
+    resp, text = await _upload(PosterFake(), sessions, headers, csrf, "font", big, "big.ttf")
+    assert resp.status == 400 and store.assets == []
+    assert web_poster_service.FONT_TOO_BIG in text
+
+
+async def test_eleventh_font_refused(store) -> None:
+    store.assets = [AssetInfo(n, GUILD_ID, "font", f"f{n}.ttf") for n in range(1, 11)]
+    store.files = {n: b"x" for n in range(1, 11)}
+    sessions, headers, csrf = _session()
+    resp, text = await _upload(
+        PosterFake(), sessions, headers, csrf, "font", FONT_FILE.read_bytes(), "e.ttf"
+    )
+    assert resp.status == 400 and len(store.assets) == 10
+    assert web_poster_service.FONT_LIMIT in text
+
+
+async def test_unknown_kind_and_missing_file_refused(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, _ = await _upload(PosterFake(), sessions, headers, csrf, "other", _png())
+    assert resp.status == 400
+    async with make_client(PosterFake(), sessions) as client:
+        resp = await client.post(
+            "/poster/assets/add", headers=headers, data=_form(csrf, kind="qr")
+        )
+    assert resp.status == 400 and store.assets == []
+
+
+async def test_upload_refused_during_maintenance(store) -> None:
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    service.paused = "Import running."
+    resp, _ = await _upload(service, sessions, headers, csrf, "qr", _png())
+    assert resp.status == 503 and store.assets == []
+    store.assets = [AssetInfo(1, GUILD_ID, "qr", "q.png")]
+    resp, _ = await _post(
+        service, "/poster/assets/remove", sessions, headers, csrf, id="1"
+    )
+    assert resp.status == 503 and len(store.assets) == 1
+
+
+async def test_remove_asset(store) -> None:
+    store.assets = [AssetInfo(1, GUILD_ID, "font", "a.ttf"), AssetInfo(2, GUILD_ID, "qr", "q.png")]
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    resp, _ = await _post(service, "/poster/assets/remove", sessions, headers, csrf, id="1")
+    assert resp.status == 200 and [a.id for a in store.assets] == [2]
+    assert service.changed == 1
+    resp, _ = await _post(service, "/poster/assets/remove", sessions, headers, csrf, id="abc")
+    assert resp.status == 400 and len(store.assets) == 1
+
+
+async def test_preview_with_removed_font_in_template_still_renders(store) -> None:
+    template = TEMPLATE.replace('"michroma"', '"upload:99"')
+    assert "upload:99" in template
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf, template=template
+    )
+    assert resp.status == 200 and Image.open(io.BytesIO(body)).size == (1080, 1920)
+
+
+async def test_preview_uses_an_uploaded_font(store) -> None:
+    store.assets = [AssetInfo(5, GUILD_ID, "font", "o.ttf")]
+    store.files = {5: FONT_FILE.read_bytes()}
+    template = TEMPLATE.replace('"michroma"', '"upload:5"')
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    resp, body = await _post(service, "/poster/preview", sessions, headers, csrf, template=template)
+    assert resp.status == 200
+    _, _, fonts = await service.poster._ctx.poster_service.preview_inputs(
+        from_json(template), None
+    )
+    assert "upload:5" in fonts.ids()
+
+
+async def test_oversized_upload_is_413(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, _ = await _upload(
+        PosterFake(), sessions, headers, csrf, "font", b"\0" * (7 * 1024 * 1024), "x.ttf"
+    )
+    assert resp.status == 413

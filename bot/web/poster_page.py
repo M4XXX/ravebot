@@ -45,6 +45,42 @@ def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | Non
     )
 
 
+_KIND_LABELS = {"club_logo": "Club logo", "qr": "QR code", "font": "Font"}
+
+
+def _assets_card(data: PosterPageData, csrf: str) -> str:
+    rows = "".join(
+        f'<li><span>{_e(_KIND_LABELS.get(a.kind, a.kind))}: {_e(a.name)}</span>'
+        f'<form method="post" action="/poster/assets/remove">{_csrf_field(csrf)}'
+        f'<input type="hidden" name="id" value="{a.id}">'
+        f'<button class="btn red" type="submit" aria-label="Remove {_e(a.name)}">Remove'
+        "</button></form></li>"
+        for a in data.assets
+    )
+    listing = f"<ul>{rows}</ul>" if rows else '<p class="muted">Nothing uploaded yet.</p>'
+    options = "".join(
+        f'<option value="{kind}">{label}</option>' for kind, label in _KIND_LABELS.items()
+    )
+    return (
+        '<section class="card"><h3>Logo, QR code and fonts</h3>'
+        f"{listing}"
+        '<form method="post" action="/poster/assets/add" enctype="multipart/form-data">'
+        f"{_csrf_field(csrf)}"
+        + _labeled("Type", f'<select class="in" name="kind">{options}</select>')
+        + _labeled(
+            "File",
+            '<input class="in" type="file" name="file" aria-label="File" '
+            'accept="image/png,image/jpeg,.ttf,.otf,font/ttf,font/otf">',
+            "Logo and QR code: PNG or JPEG up to 5 MB, a new one replaces the old one. "
+            "Fonts: TTF or OTF up to 5 MB, at most 10.",
+        )
+        + '<p class="muted">By uploading a font you confirm that you have the licence to use '
+        "it for posters. You are responsible for the licence of every font you upload.</p>"
+        '<div class="actions"><button class="btn" type="submit">Upload</button></div>'
+        "</form></section>"
+    )
+
+
 def render_poster(
     data: PosterPageData,
     csrf: str,
@@ -58,6 +94,7 @@ def render_poster(
         '<a class="btn g" href="/">Back</a></div>'
         f"{_message(message)}"
         f"{_settings_card(data, csrf, settings_values)}"
+        f"{_assets_card(data, csrf)}"
     )
 
 

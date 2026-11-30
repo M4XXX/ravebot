@@ -6,7 +6,7 @@ from aiohttp import web
 from bot.poster.template import TemplateError, default_template, to_json
 from bot.results import ActionResult
 from bot.ui import texts
-from bot.web.app import _field, _html, _maintenance, _read_form, _redirect
+from bot.web.app import _field, _html, _maintenance, _read_form, _redirect, _upload_bytes
 from bot.web.pages import render_notice
 from bot.web.poster_page import render_poster, render_template_confirm
 from bot.web.poster_service import (
@@ -100,6 +100,23 @@ def register(app: web.Application, service: Any) -> None:
             return _redirect(f"/poster?done=template-{'reset' if action == 'reset' else 'saved'}")
         return await page(request, result, 500)
 
+    async def post_asset_add(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await page(request, refused, 503)
+        form = await _read_form(request)
+        result = await service.poster.add_asset(
+            _field(form, "kind") or "",
+            getattr(form.get("file"), "filename", "") or "",
+            await _upload_bytes(form, "file"),
+        )
+        return await page(request, result, 200 if result.ok else 400)
+
+    async def post_asset_remove(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await page(request, refused, 503)
+        result = await service.poster.remove_asset(_field(await _read_form(request), "id") or "")
+        return await page(request, result, 200 if result.ok else 400)
+
     async def post_save(request: web.Request) -> web.Response:
         return await store(request, "save")
 
@@ -111,3 +128,5 @@ def register(app: web.Application, service: Any) -> None:
     app.router.add_post("/poster/template/save", post_save)
     app.router.add_post("/poster/template/reset", post_reset)
     app.router.add_post("/poster/settings", post_settings)
+    app.router.add_post("/poster/assets/add", post_asset_add)
+    app.router.add_post("/poster/assets/remove", post_asset_remove)

@@ -53,6 +53,18 @@ def _cmap(data: bytes) -> frozenset[int] | None:
     return frozenset(cmap) if cmap else None
 
 
+def check_font(data: bytes) -> bool:
+    """True when the bytes are a usable font: FreeType loads it, fontTools reads its
+    character map and a test string renders."""
+    if _cmap(data) is None:
+        return False
+    try:
+        font = ImageFont.truetype(io.BytesIO(data), 40)
+        return font.getmask("DJ Ag 12").getbbox() is not None
+    except Exception:
+        return False
+
+
 def _joins_previous(char: str) -> bool:
     """Marks, joiners and variation selectors stay with the character before them."""
     return unicodedata.category(char) in ("Mn", "Me", "Cf") or "\ufe00" <= char <= "\ufe0f"
