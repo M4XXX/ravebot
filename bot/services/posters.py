@@ -12,9 +12,10 @@ posted announcement still shows it (it keeps Accept and Block so it can still be
 blocked). Reviews of canceled, done or past events are closed. Images of events
 older than PURGE_AFTER_DAYS are removed.
 
-reconcile, vote and new_background run under one lock: creating a version is not
-safe for concurrent calls. Rendering runs in a thread, one at a time. A poster
-failure is logged and never raises into the caller.
+reconcile and new_background run under one lock: creating a version is not safe
+for concurrent calls. vote runs without it (it creates no version), so a block
+never waits behind a long pass. Rendering runs in a thread, one at a time. A
+poster failure is logged and never raises into the caller.
 """
 import asyncio
 import datetime
@@ -643,7 +644,14 @@ class PosterService:
         return poster, event
 
     async def vote(self, message_id: int, admin_id: int, vote: str) -> str:
-        """Store an admin's vote; returns the private reply text. Never raises."""
+        """Store an admin's vote; returns the private reply text. Never raises.
+
+        Runs without the reconcile lock: a pass can hold it for minutes (downloads,
+        renders) and a block must not wait behind it. Nothing here creates a
+        version; the vote is an upsert and the review edit shows the stored votes.
+        A block is taken while posters are switched off, too (a public picture must
+        stay blockable); an accept is refused then.
+        """
         if vote not in VOTES:
             raise ValueError(f"Unknown vote: {vote!r}")
         if not self.ctx.is_admin(admin_id):
@@ -651,23 +659,21 @@ class PosterService:
         if getattr(self.ctx, "maintenance", None):
             return texts.MAINTENANCE
         try:
-            async with self._lock:
-                guild = self._guild()
-                if guild is None:
-                    return texts.POSTER_REVIEW_OFF
-                settings = await poster_settings.load(
-                    self.db, guild.id, self.ctx.poster_intent
-                )
+            guild = self._guild()
+            if guild is None:
+                return texts.POSTER_REVIEW_OFF
+            if vote != "block":
+                settings = await poster_settings.load(self.db, guild.id, self.ctx.poster_intent)
                 if not settings.enabled:
                     return texts.POSTER_REVIEW_OFF
-                found = await self._reviewable(message_id)
-                if isinstance(found, str):
-                    return found
-                poster, event = found
-                await db_posters.set_vote(self.db, poster.id, admin_id, vote)
-                poster = await db_posters.get_poster(self.db, poster.id) or poster
-                await self._edit_review(poster, event)
-                fresh = vote == "block" or poster.digest == await self._digest(event)
+            found = await self._reviewable(message_id)
+            if isinstance(found, str):
+                return found
+            poster, event = found
+            await db_posters.set_vote(self.db, poster.id, admin_id, vote)
+            poster = await db_posters.get_poster(self.db, poster.id) or poster
+            await self._edit_review(poster, event)
+            fresh = vote == "block" or poster.digest == await self._digest(event)
         except Exception:
             logger.exception("PosterService: vote on message %s failed", message_id)
             return texts.POSTER_ACTION_FAILED

@@ -1168,3 +1168,36 @@ async def test_no_background_is_not_reported_while_the_channel_is_scanned(monkey
     env.backgrounds.running = False
     await env.service.reconcile()
     env.ctx.log_service.log_attention.assert_awaited_once()
+
+
+# --- final review fixes -----------------------------------------------------------------
+
+
+async def test_a_block_is_accepted_while_posters_are_switched_off(env) -> None:
+    msg = await _reviewed(env)
+    await env.service.vote(msg.id, ADMIN, "accept")
+    env.settings = dataclasses.replace(env.settings, enabled=False)
+    assert await env.service.vote(msg.id, ADMIN2, "block") == texts.POSTER_VOTE_BLOCKED
+    assert env.repo.versions("ev1")[0].votes == {ADMIN: "accept", ADMIN2: "block"}
+    assert f"Blocked by: <@{ADMIN2}>" in msg.edits[-1]["content"]
+    await asyncio.sleep(0)
+    assert env.ctx.announcement_service.tick.await_count == 2  # the picture goes soon
+    # an accept could make a poster public: refused while off
+    assert await env.service.vote(msg.id, ADMIN2, "accept") == texts.POSTER_REVIEW_OFF
+    assert env.repo.versions("ev1")[0].votes[ADMIN2] == "block"
+
+
+async def test_a_vote_does_not_wait_for_a_running_reconcile(env) -> None:
+    msg = await _reviewed(env)
+    async with env.service._lock:  # a pass downloading and rendering
+        reply = await asyncio.wait_for(env.service.vote(msg.id, ADMIN, "block"), 1)
+    assert reply == texts.POSTER_VOTE_BLOCKED
+    assert env.repo.versions("ev1")[0].votes == {ADMIN: "block"}
+
+
+async def test_a_vote_never_creates_a_version(env) -> None:
+    msg = await _reviewed(env)
+    env.rename_dj("ev1", "Changed")
+    await env.service.vote(msg.id, ADMIN, "accept")
+    await env.service.vote(msg.id, ADMIN, "block")
+    assert len(env.repo.posters) == 1 and len(env.sent) == 1
