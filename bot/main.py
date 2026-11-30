@@ -388,7 +388,7 @@ async def main() -> None:
     from bot.services.announcements import AnnouncementService
 
     ctx.announcement_service = AnnouncementService(
-        bot, ctx.db, ctx.log_service, posters=ctx.poster_service
+        bot, ctx.db, ctx.log_service, posters=ctx.poster_service, ctx=ctx
     )
 
     # Story 5.1: init OutreachService after log_service is ready

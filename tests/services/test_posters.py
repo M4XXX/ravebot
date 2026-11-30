@@ -1227,3 +1227,15 @@ async def test_missing_requirements_are_not_logged_while_posters_are_off(env) ->
     env.missing = ["no channel"]
     await env.service.reconcile()
     env.ctx.log_service.log_attention.assert_not_awaited()
+
+
+async def test_caches_keyed_by_row_ids_are_dropped_after_a_backup_import(env) -> None:
+    env.add_event()
+    env.repo.fail_set_review = 1
+    await env.service.reconcile()  # sent, id not stored: remembered for the next pass
+    assert len(env.sent) == 1 and env.service._unsaved
+    env.ctx.maintenance_starts += 1  # an import replaced the rows meanwhile
+    await env.service.reconcile()
+    assert len(env.sent) == 2  # the imported row gets its own review
+    assert env.repo.versions("ev1")[0].review_message_id == env.sent[1].id
+    assert env.service._verified == {env.sent[1].id}

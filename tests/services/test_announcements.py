@@ -1508,3 +1508,18 @@ async def test_a_version_superseded_before_the_send_is_not_attached(env: Env) ->
     await env.service.tick(DUE)
     assert _pictures(env) == [None]
     assert _post(env).poster_id is None
+
+
+@pytest.mark.asyncio
+async def test_remembered_refusals_are_dropped_after_a_backup_import(env: Env) -> None:
+    from types import SimpleNamespace
+
+    _posters, _old, new = await _shown_then_newer(env)
+    env.service.ctx = SimpleNamespace(maintenance_starts=0)
+    env.channel.file_error = _too_large()
+    await env.service.tick(LATER)
+    assert env.service._attach_failed
+    env.channel.file_error = None
+    env.service.ctx.maintenance_starts = 1  # post ids may now name other posts
+    await env.service.tick(LATER2)
+    assert _post(env).poster_id == new

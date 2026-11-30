@@ -136,6 +136,8 @@ class PosterService:
         # arrive as events, so they are not fetched again.
         self._verified: set[int] = set()
         self._check_failed: set[int] = set()  # messages whose failed check was logged
+        # ctx.maintenance_starts when the caches above were last checked against it
+        self._maintenance_seen = getattr(ctx, "maintenance_starts", 0)
 
     @property
     def db(self) -> Any:
@@ -177,6 +179,19 @@ class PosterService:
         except Exception:
             logger.exception("PosterService: scheduling an announcement tick failed")
 
+    def _drop_stale_caches(self) -> None:
+        """After a maintenance (a backup import replaces the rows), forget what is
+        keyed by poster or message ids: those ids may now name other rows."""
+        starts = getattr(self.ctx, "maintenance_starts", 0)
+        if starts == self._maintenance_seen:
+            return
+        self._maintenance_seen = starts
+        self._unsaved.clear()
+        self._verified.clear()
+        self._edit_failed.clear()
+        self._check_failed.clear()
+        self._reported = {k for k in self._reported if k[:1] != ("unblockable",)}
+
     async def _settings(self, guild: Any) -> PosterSettings | None:
         """The settings when posters can work now (active, enabled, ready), else None."""
         if getattr(self.ctx, "maintenance", None):
@@ -214,6 +229,7 @@ class PosterService:
                 guild = self._guild()
                 if guild is None or getattr(self.ctx, "maintenance", None):
                     return
+                self._drop_stale_caches()
                 await self._purge()  # also while posters are off or not ready
                 settings = await self._settings(guild)
                 if settings is None:
@@ -674,6 +690,7 @@ class PosterService:
         if getattr(self.ctx, "maintenance", None):
             return texts.MAINTENANCE
         try:
+            self._drop_stale_caches()
             guild = self._guild()
             if guild is None:
                 return texts.POSTER_REVIEW_OFF
@@ -705,6 +722,7 @@ class PosterService:
             return texts.MAINTENANCE
         try:
             async with self._lock:
+                self._drop_stale_caches()
                 return await self._new_background(message_id)
         except Exception:
             logger.exception("PosterService: new background for message %s failed", message_id)

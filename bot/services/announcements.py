@@ -145,11 +145,15 @@ class AnnouncementService:
         db: Any,
         log_service: "AdminLogService | None",
         posters: "PosterService | None" = None,
+        ctx: Any = None,
     ) -> None:
         self.bot = bot
         self.db = db
         self.log_service = log_service
         self.posters = posters
+        # For ctx.maintenance_starts: a backup import replaces the post rows
+        self.ctx = ctx
+        self._maintenance_seen = getattr(ctx, "maintenance_starts", 0)
         # Per tick: the poster settings (None: no poster service or not readable) and
         # the poster states asked so far, by (event, version or None for the newest).
         self._poster_settings: PosterSettings | None = None
@@ -188,6 +192,10 @@ class AnnouncementService:
                 await ann_db.release_claim(self.db, post.id)
         settings = await load_settings(self.db, guild_id)
         live_ids = {p.id for p in posts if p.state == POSTED}
+        starts = getattr(self.ctx, "maintenance_starts", 0)
+        if starts != self._maintenance_seen:  # post ids may now name other posts
+            self._maintenance_seen = starts
+            self._attach_failed = {}
         self._attach_failed = {
             key: when for key, when in self._attach_failed.items() if key[0] in live_ids
         }
