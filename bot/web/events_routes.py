@@ -100,7 +100,20 @@ def register(app: web.Application, service: Any) -> None:
     async def post_cancel(request: web.Request) -> web.Response:
         return await change(request, "cancel")
 
+    async def post_cancel_event(request: web.Request) -> web.Response:
+        form = await _read_form(request)
+        past, order = _view(form)
+        if refused := _maintenance(service):
+            return await page(request, past, order, refused, 503)
+        events = _events()
+        if events is None:
+            return _html(render_notice(NOT_READY), 503)
+        result: ActionResult = await events.cancel_event(_field(form, "uid") or "")
+        # The result names the DJs who got a DM and those to tell by hand: shown right here
+        return await page(request, past, order, result, 200 if result.ok else 400)
+
     app.router.add_get("/events", get_page)
+    app.router.add_post("/events/cancel-event", post_cancel_event)
     app.router.add_post("/events/book", post_book)
     app.router.add_post("/events/cancel", post_cancel)
     app.router.add_get(EVENTS_SCRIPT, _script_handler(EVENTS_SCRIPT))

@@ -232,7 +232,7 @@ class EventsOverviewService:
         dj_list = [(r["discord_user_id"], r["dj_name"]) for r in rows]
         return OverviewPage(view, dj_list, cards)
 
-    async def _target(self, uid: str, slot: int) -> EventInfo | str:
+    async def _target(self, uid: str, slot: int | None = None) -> EventInfo | str:
         """The event to change, or the error text. Reads the upcoming events only (the ones
         AdminBookingService searches), plus the clicked event when it is not among them."""
         events = await db_events.list_events(self._ctx.db)
@@ -242,9 +242,10 @@ class EventsOverviewService:
             return NO_EVENT if gone else PAST_EVENT
         if is_past(event, self._today()):
             return PAST_EVENT
-        if not 1 <= slot <= event.slot_count:
+        if slot is not None and not 1 <= slot <= event.slot_count:
             return BAD_SLOT
-        # AdminBookingService finds the event by its id, case-insensitive, first match
+        # AdminBookingService and EventCancelService find the event by its id,
+        # case-insensitive, first match
         key = event.event_id.casefold()
         if any(e.page_id != uid and e.event_id.casefold() == key for e in events):
             return AMBIGUOUS
@@ -293,3 +294,14 @@ class EventsOverviewService:
         return ActionResult(
             True, f"{name}'s booking in slot {slot} of {event.event_id} is cancelled."
         )
+
+    async def cancel_event(self, uid: str) -> ActionResult:
+        """Cancel the whole event through EventCancelService, like /cancel event."""
+        service = getattr(self._ctx, "event_cancel_service", None)
+        if service is None or self._ctx.db is None:
+            return ActionResult(False, NOT_READY)
+        event = await self._target(uid)
+        if isinstance(event, str):
+            return ActionResult(False, event)
+        result = await service.cancel_event(ADMIN_NAME, event.event_id)
+        return ActionResult(bool(result.ok), result.message)

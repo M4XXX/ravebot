@@ -259,6 +259,8 @@ border-radius:4px;font:inherit;cursor:pointer}
 font-size:12.5px}
 .ev-pop dt{opacity:.6}.ev-pop dd{margin:0}
 .ev-pop h4{margin:0 0 8px;font-size:15px}
+.ev-status{border:0;font:inherit;font-size:11px;color:inherit;cursor:pointer}
+.ev-status:hover,.ev-status:focus-visible{outline:1px solid #9d8cff;outline-offset:1px}
 """
 
 

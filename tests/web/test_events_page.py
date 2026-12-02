@@ -138,3 +138,33 @@ def test_one_separator_with_a_canceled_future_event() -> None:
     later = _ev("uid-l", TODAY + 3 * DAY)
     html = render_events(_page([FUTURE, OLD, canceled, later], past=True), "c")
     assert html.count('class="ev-sep"') == 1
+
+
+def test_status_is_a_cancel_button_only_on_upcoming_rows() -> None:
+    guest = _ev("uid-g", TODAY + 2 * DAY, slots=[_slot("uid-g", 1, -3, "Guesty"),
+                                                 _slot("uid-g", 2, 7, "Kix")])
+    html = render_events(_page([guest, OLD], past=True), "c")
+    found = re.search(r'<button type="button" class="ev-status ev-pill warn"([^>]*)>2 open<', html)
+    assert found
+    attrs = found.group(1)
+    assert 'data-uid="uid-g"' in attrs and 'data-event="uid-g"' in attrs
+    assert "data-date=\"" in attrs
+    assert 'data-dm="[&quot;Kix&quot;]"' in attrs and 'data-hand="[&quot;Guesty&quot;]"' in attrs
+    assert html.count('class="ev-status') == 1  # the Done row keeps a plain pill
+
+
+def test_event_cancel_form() -> None:
+    html = render_events(_page([FUTURE], past=True, order="desc"), "tok")
+    form = html[html.index('id="ev-event-form"'):]
+    form = form[: form.index("</form>")]
+    assert 'method="post" action="/events/cancel-event"' in form
+    assert 'name="csrf" value="tok"' in form and 'name="uid"' in form
+    assert 'name="past" value="1"' in form and 'name="order" value="desc"' in form
+    assert "Are you sure you want to cancel this event? This cannot be undone." in form
+    assert ">Yes, cancel event</button>" in form and ">Cancel event</button>" in form
+
+
+def test_status_button_escapes_names() -> None:
+    nasty = _ev("A<b>", TODAY + DAY, slots=[_slot("A<b>", 1, 9, '<b>"X"&')])
+    html = render_events(_page([nasty]), "c")
+    assert "<b>" not in html and "&lt;b&gt;" in html

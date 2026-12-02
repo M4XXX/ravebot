@@ -36,6 +36,10 @@ class FakeEvents:
         self.calls.append(("cancel", uid, slot, dj_id))
         return self.result
 
+    async def cancel_event(self, uid):
+        self.calls.append(("cancel_event", uid))
+        return self.result
+
 
 def _service() -> FakeService:
     service = FakeService()
@@ -71,7 +75,7 @@ async def test_page_lists_events_and_reads_view_params() -> None:
     assert service.events.views == [(True, "desc"), (False, "asc")]
 
 
-@pytest.mark.parametrize("path", ["/events/book", "/events/cancel"])
+@pytest.mark.parametrize("path", ["/events/book", "/events/cancel", "/events/cancel-event"])
 async def test_post_without_csrf_refused(path) -> None:
     sessions = SessionManager(secret=b"k" * 32)
     headers, _ = _auth(sessions)
@@ -218,3 +222,45 @@ async def test_dashboard_has_event_overview_tile() -> None:
     async with make_client(_service(), sessions) as client:
         dash = await (await client.get("/", headers=headers)).text()
     assert 'href="/events"' in dash and "Event overview" in dash
+
+
+async def test_cancel_event_shows_the_result_on_the_page() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.events.result = ActionResult(True, "2026-12-05 Rave is canceled. Kix <got> a DM.")
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/events/cancel-event", headers=headers,
+            data=_form(csrf, uid="uid-1", past="1", order="desc"),
+        )
+        text = await resp.text()
+    assert resp.status == 200 and 'class="msg ok"' in text
+    assert "Kix &lt;got&gt; a DM." in text
+    assert service.events.calls == [("cancel_event", "uid-1")]
+    assert service.events.views[-1] == (True, "desc")
+
+
+async def test_cancel_event_failure_400() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.events.result = ActionResult(False, "This event is over. Its slots cannot be changed.")
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/events/cancel-event", headers=headers, data=_form(csrf, uid="uid-1")
+        )
+        text = await resp.text()
+    assert resp.status == 400 and "This event is over." in text
+
+
+async def test_cancel_event_refused_in_maintenance_503() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.maintenance = lambda: "A backup import is running."
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/events/cancel-event", headers=headers, data=_form(csrf, uid="uid-1")
+        )
+    assert resp.status == 503 and service.events.calls == []

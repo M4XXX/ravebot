@@ -8,6 +8,7 @@
   var STORE = "ravebot.events.view";
   var bookForm = document.getElementById("ev-book-form");
   var cancelForm = document.getElementById("ev-cancel-form");
+  var eventForm = document.getElementById("ev-event-form");
   var cardsBox = document.getElementById("ev-cards");
   var cards = {};
   var openPop = null;
@@ -182,6 +183,35 @@
     place(cancelForm, button);
   }
 
+  function names(button, attr) {
+    try {
+      var list = JSON.parse(button.getAttribute(attr) || "[]");
+      return Array.isArray(list) ? list : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function openEvent(button) {
+    close();
+    setField(eventForm, "uid", button.getAttribute("data-uid"));
+    eventForm.querySelector("[data-title]").textContent =
+      button.getAttribute("data-event") + " \u00b7 " + button.getAttribute("data-date");
+    var people = eventForm.querySelector("[data-people]");
+    people.replaceChildren();
+    var dm = names(button, "data-dm");
+    var hand = names(button, "data-hand");
+    people.appendChild(el("dt", "", "Get a DM"));
+    people.appendChild(el("dd", "", dm.length ? dm.join(", ") : "-"));
+    if (hand.length) {
+      people.appendChild(el("dt", "", "Tell by hand"));
+      people.appendChild(el("dd", "", hand.join(", ")));
+    }
+    eventForm.querySelector("[data-info]").hidden = false;
+    eventForm.querySelector("[data-confirm]").hidden = true;
+    place(eventForm, button);
+  }
+
   document.addEventListener("click", function (event) {
     var target = event.target instanceof Element ? event.target : null;
     if (!target) {
@@ -189,7 +219,11 @@
     }
     var book = target.closest(".ev-book");
     var dj = target.closest(".ev-dj");
-    if (book && bookForm) {
+    var status = target.closest(".ev-status");
+    if (status && eventForm) {
+      event.stopPropagation();
+      openEvent(status);
+    } else if (book && bookForm) {
       event.stopPropagation();
       openBook(book);
     } else if (dj && cancelForm) {
@@ -197,9 +231,14 @@
       openDj(dj);
     } else if (target.closest("[data-close]")) {
       close();
+    } else if (target.closest("[data-ask]")) {
+      var askForm = target.closest("form");
+      askForm.querySelector("[data-info]").hidden = true;
+      askForm.querySelector("[data-confirm]").hidden = false;
     } else if (target.closest("[data-back]")) {
-      cancelForm.querySelector("[data-confirm]").hidden = true;
-      cancelForm.querySelector("[data-info]").hidden = false;
+      var backForm = target.closest("form");
+      backForm.querySelector("[data-confirm]").hidden = true;
+      backForm.querySelector("[data-info]").hidden = false;
     } else if (openPop && !openPop.contains(target)) {
       close();
     }

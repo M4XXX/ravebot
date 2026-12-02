@@ -189,6 +189,7 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             ("GET", "/events"),
             ("POST", "/events/book"),
             ("POST", "/events/cancel"),
+            ("POST", "/events/cancel-event"),
             ("GET", "/static/events.js"),
         }
         assert wanted <= found

@@ -189,3 +189,54 @@ async def test_post_reads_only_upcoming_events(booking) -> None:
 
 async def test_page_none_without_database(booking) -> None:
     assert await _svc(booking, db=False).page(False, "asc") is None
+
+
+class FakeEventCancel:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+        self.result = SimpleNamespace(ok=True, message="RaveBot canceled. Kix got a DM.")
+
+    async def cancel_event(self, admin_name, event_name):
+        self.calls.append((admin_name, event_name))
+        return self.result
+
+
+def _cancel_svc(booking, cancel=None) -> EventsOverviewService:
+    svc = _svc(booking)
+    svc._ctx.event_cancel_service = cancel
+    return svc
+
+
+async def test_cancel_event_calls_the_event_cancel_service(booking) -> None:
+    cancel = FakeEventCancel()
+    r = await _cancel_svc(booking, cancel).cancel_event("uid-1")
+    assert r.ok and r.message == "RaveBot canceled. Kix got a DM."
+    assert cancel.calls == [("The admin page", "2026-12-05 Rave")]
+
+
+async def test_cancel_event_passes_a_failure_through(booking) -> None:
+    cancel = FakeEventCancel()
+    cancel.result = SimpleNamespace(ok=False, message="This event cannot be canceled.")
+    r = await _cancel_svc(booking, cancel).cancel_event("uid-1")
+    assert not r.ok and r.message == "This event cannot be canceled."
+
+
+async def test_cancel_event_refuses_past_unknown_and_not_ready(booking) -> None:
+    cancel = FakeEventCancel()
+    svc = _cancel_svc(booking, cancel)
+    assert (await svc.cancel_event("uid-past")).message == PAST_EVENT
+    assert (await svc.cancel_event("nope")).message == NO_EVENT
+    assert (await _cancel_svc(booking, None).cancel_event("uid-1")).message == NOT_READY
+    assert cancel.calls == []
+
+
+async def test_cancel_event_refuses_ambiguous_event_id(booking, monkeypatch) -> None:
+    twin = make_event(event_id="2026-12-05 rave", page_id="uid-2", date=datetime.date(2026, 12, 6))
+
+    async def list_events(db, *, include_past=False):
+        return [EVENT, twin]
+
+    monkeypatch.setattr(eo.db_events, "list_events", list_events)
+    cancel = FakeEventCancel()
+    assert (await _cancel_svc(booking, cancel).cancel_event("uid-2")).message == eo.AMBIGUOUS
+    assert cancel.calls == []

@@ -14,6 +14,11 @@ from bot.web.pages import _csrf_field, _e, _message, _page, _sub_head
 
 EVENTS_SCRIPT = "/static/events.js"
 CANCEL_TEXT = "The slot becomes open again. The DJ gets a DM, like with /cancel dj slot."
+EVENT_INFO_TEXT = (
+    "Cancels the whole event, like /cancel event: the bookings are removed, booked DJs get "
+    "a DM and the DJ channel gets a notice."
+)
+EVENT_CONFIRM_TEXT = "Are you sure you want to cancel this event? This cannot be undone."
 
 
 def _href(past: bool, order: str) -> str:
@@ -74,6 +79,27 @@ def _slot_cell(row: EventRow, index: int) -> str:
     )
 
 
+def _status(row: EventRow, status_class: str) -> str:
+    """A plain pill; on an upcoming event a button that opens the cancel-event popup."""
+    if row.past:
+        return f'<span class="ev-pill {status_class}">{_e(row.status_text)}</span>'
+    dm: list[str] = []
+    hand: list[str] = []
+    for cell in row.slots:
+        if cell.dj_id is None:
+            continue
+        name = cell.dj_name or str(cell.dj_id)
+        target = dm if cell.dj_id > 0 else hand
+        if name not in target:
+            target.append(name)
+    return (
+        f'<button type="button" class="ev-status ev-pill {status_class}" '
+        f'data-uid="{_e(row.uid)}" data-event="{_e(row.event_id)}" '
+        f'data-date="{_e(row.date_text)}" data-dm="{_e(json.dumps(dm))}" '
+        f'data-hand="{_e(json.dumps(hand))}">{_e(row.status_text)}</button>'
+    )
+
+
 def _row(row: EventRow, width: int) -> str:
     status_class = "ok" if row.full else ("off" if row.past else "warn")
     tag = ' <span class="ev-tag">by hand</span>' if row.manual else ""
@@ -82,7 +108,7 @@ def _row(row: EventRow, width: int) -> str:
     css = ' class="ev-past-row"' if row.past else ""
     return (
         f"<tr{css}><td>{_e(row.date_text)}</td><td>{_e(row.event_id)}{tag}</td>"
-        f'<td><span class="ev-pill {status_class}">{_e(row.status_text)}</span></td>'
+        f"<td>{_status(row, status_class)}</td>"
         f"<td>{_e(row.genre or '')}</td><td>{_e(row.location or '')}</td>{cells}{blanks}"
         f'<td class="ev-notes">{_e(row.notes or "")}</td></tr>'
     )
@@ -138,6 +164,21 @@ def _cancel_form(page: OverviewPage, csrf: str) -> str:
     )
 
 
+def _event_form(page: OverviewPage, csrf: str) -> str:
+    return (
+        '<form id="ev-event-form" method="post" action="/events/cancel-event" class="ev-pop" '
+        f'hidden>{_csrf_field(csrf)}{_view_fields(page)}'
+        '<input type="hidden" name="uid" value="">'
+        f'<div data-info><h4 data-title></h4><p class="ev-cap">{_e(EVENT_INFO_TEXT)}</p>'
+        '<dl data-people></dl>'
+        '<div class="racts"><button type="button" class="btn red sm" data-ask>Cancel event'
+        '</button><button type="button" class="btn g sm" data-close>Close</button></div></div>'
+        f'<div data-confirm hidden><p class="ev-cap">{_e(EVENT_CONFIRM_TEXT)}</p>'
+        '<button type="submit" class="btn red sm">Yes, cancel event</button> '
+        '<button type="button" class="btn g sm" data-back>Back</button></div></form>'
+    )
+
+
 def _view_fields(page: OverviewPage) -> str:
     past = '<input type="hidden" name="past" value="1">' if page.view.past else ""
     return f'{past}<input type="hidden" name="order" value="{_e(page.view.order)}">'
@@ -168,5 +209,8 @@ def render_events(
             '<h3>Other events <small class="muted">(created by hand)</small></h3>'
             + _table(view.other, today_text)
         )
-    body += _book_form(page, csrf) + _cancel_form(page, csrf) + _cards(page)
+    body += (
+        _book_form(page, csrf) + _cancel_form(page, csrf) + _event_form(page, csrf)
+        + _cards(page)
+    )
     return _page(body, script=EVENTS_SCRIPT)
