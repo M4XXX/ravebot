@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Admin page: **Event overview** tile and page with all events as a table (one column per slot, slot times in the header). Book a DJ into an open slot and cancel a booking from the table, show past events, and switch between soonest and latest first.
+
 ### Fixed
 
 - Lineup posts: slot, time and DJ are now on one line. Before, they were two columns, which Discord's mobile app shows below each other, so slots and DJs could not be matched. The Discord lineup preview on the DJ page matches.
