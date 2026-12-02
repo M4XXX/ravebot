@@ -115,3 +115,10 @@ def test_message_and_script() -> None:
     assert 'class="msg err"' in html and "Nope &lt;x&gt;" in html
     assert '<script src="/static/events.js" defer>' in html
     assert "—" not in html
+
+
+def test_separator_wording_follows_the_order() -> None:
+    asc = render_events(_page([FUTURE, OLD], past=True, order="asc"), "c")
+    desc = render_events(_page([FUTURE, OLD], past=True, order="desc"), "c")
+    assert "past · today 02.12.2026 · upcoming" in asc
+    assert "upcoming · today 02.12.2026 · past" in desc

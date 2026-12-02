@@ -258,6 +258,7 @@ border-radius:4px;font:inherit;cursor:pointer}
 .ev-pop dl{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;margin:0 0 10px;
 font-size:12.5px}
 .ev-pop dt{opacity:.6}.ev-pop dd{margin:0}
+.ev-pop h4{margin:0 0 8px;font-size:15px}
 """
 
 

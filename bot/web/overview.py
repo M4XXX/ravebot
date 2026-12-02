@@ -251,6 +251,7 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
         Tile("Admins", "/admins", f"{admin_count} with bot commands", None),
         Tile("DJs", "/djs", djs, None),
         Tile("Schedule", "/schedule", schedule, None),
+        Tile("Event overview", "/events", schedule, None),
         Tile("Booking rules", "/booking-rules", _rules_text(facts.rules), None),
         Tile("Announcements", "/announcements", ann, ann_dot),
         Tile("Poster", "/poster", post, post_dot),

@@ -118,17 +118,19 @@ def _tiles(sync=None):
     return build_tiles(4, facts, sync)
 
 
-def test_eight_tiles_with_notion_seven_without() -> None:
+def test_nine_tiles_with_notion_eight_without() -> None:
     assert [t.title for t in _tiles(_status())] == [
-        "Admins", "DJs", "Schedule", "Booking rules", "Announcements", "Poster",
-        "Notion sync", "Data & backup",
+        "Admins", "DJs", "Schedule", "Event overview", "Booking rules", "Announcements",
+        "Poster", "Notion sync", "Data & backup",
     ]
     for sync in (None, _status(enabled=False)):
-        assert len(_tiles(sync)) == 7
+        assert len(_tiles(sync)) == 8
     tiles = {t.title: t for t in _tiles(_status(issues=[_issue()]))}
     assert tiles["Admins"].status == "4 with bot commands"
     assert tiles["DJs"].status == "23 DJs"
     assert tiles["Schedule"].status == "Next event Sat 05.12.2026"
+    assert tiles["Event overview"].status == "Next event Sat 05.12.2026"
+    assert tiles["Event overview"].href == "/events"
     assert "2 slots" in tiles["Booking rules"].status and "60" in tiles["Booking rules"].status
     assert (tiles["Announcements"].status, tiles["Announcements"].dot) == ("On", "on")
     assert (tiles["Poster"].status, tiles["Poster"].dot) == ("Off", "off")
@@ -191,7 +193,7 @@ def test_page_without_server() -> None:
 
 def test_page_tiles_are_links_and_alerts_are_bars() -> None:
     page = _render(tiles=_tiles(_status()), alerts=build_alerts(None, "gone <i>x"))
-    assert page.count('<a class="tile" href=') == 8
+    assert page.count('<a class="tile" href=') == 9
     assert '<a class="tile" href="/admins">' in page and 'href="/data"' in page
     assert '<a class="msg err" href="/notion/recreate">' in page
     assert "gone <i>x" not in page and "gone &lt;i&gt;x" in page
@@ -261,7 +263,7 @@ async def test_route_landing_page() -> None:
     sync = _status(issues=[_issue()])
     resp, text = await _get(Fake(sync=sync))
     assert resp.status == 200
-    assert text.count('<a class="tile" href=') == 8
+    assert text.count('<a class="tile" href=') == 9
     assert 'href="/sync"' in text and "1 open sync conflict" in text
     assert 'title="Missing in #dj-management"' in text
     assert "Add an admin" not in text and 'action="/admins/add"' not in text
@@ -290,4 +292,4 @@ async def test_route_without_server_and_with_failing_overview() -> None:
     assert resp.status == 200 and "The bot is not on a server yet." in text
     assert 'class="perm"' not in text
     resp, text = await _get(Fake(fail=True))
-    assert resp.status == 200 and text.count('<a class="tile" href=') == 7
+    assert resp.status == 200 and text.count('<a class="tile" href=') == 8

@@ -87,12 +87,13 @@ def _row(row: EventRow, width: int) -> str:
 
 def _table(table: Table, today_text: str) -> str:
     width = max(len(r.grid) for r in table.rows)
+    first, second = ("past", "upcoming") if table.rows[0].past else ("upcoming", "past")
     body = ""
     for index, row in enumerate(table.rows):
         if index and row.past != table.rows[index - 1].past:
             body += (
                 f'<tr class="ev-sep"><td colspan="{width + 6}">'
-                f"upcoming · today {_e(today_text)} · past</td></tr>"
+                f"{_e(first)} · today {_e(today_text)} · {_e(second)}</td></tr>"
             )
         if needs_header(table, index):
             body += _header(row, width)
