@@ -70,6 +70,7 @@ class OverviewView:
     other: Table
     past: bool
     order: str  # "asc" | "desc"
+    today: datetime.date | None = None
 
 
 def is_past(event: EventInfo, today: datetime.date) -> bool:
@@ -147,7 +148,7 @@ def build_view(
     if order == "desc":
         first.reverse()
         second.reverse()
-    return OverviewView(Table(first), Table(second), past, order)
+    return OverviewView(Table(first), Table(second), past, order, today)
 
 
 def needs_header(table: Table, index: int) -> bool:
