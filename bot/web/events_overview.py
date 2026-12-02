@@ -6,12 +6,34 @@ header. Booking and cancelling go through ``AdminBookingService`` like the slash
 """
 from __future__ import annotations
 
+import asyncio
 import datetime
+import logging
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
+from bot.db import djs, manual_events
+from bot.db import events as db_events
 from bot.notion.models import FINISHED_STATUSES, EventInfo
+from bot.results import ActionResult
+from bot.timezone import local_today
 from bot.ui import texts
+
+if TYPE_CHECKING:
+    from bot.web.service import UserInfo
+
+logger = logging.getLogger(__name__)
+
+ADMIN_NAME = "The admin page"
+GUEST_TEXT = "Guest (no Discord)"
+NO_EVENT = "This event no longer exists. Reload the page."
+PAST_EVENT = "This event is over. Its slots cannot be changed."
+BAD_SLOT = "This slot does not exist. Reload the page."
+NO_DJ = "This DJ is not in the DJ list anymore. Reload the page."
+CHANGED = "The booking changed meanwhile. Reload the page."
+NOT_READY = "The bot is not ready yet. Try again in a moment."
 
 
 @dataclass(frozen=True)
@@ -131,3 +153,129 @@ def build_view(
 def needs_header(table: Table, index: int) -> bool:
     """A header row goes before the first row and wherever the grid changes."""
     return index == 0 or table.rows[index].grid != table.rows[index - 1].grid
+
+
+@dataclass(frozen=True)
+class DjCard:
+    dj_id: int
+    name: str
+    discord: str | None  # Discord display name, GUEST_TEXT or None
+    bookings: list[str]  # upcoming bookings, soonest first
+
+
+@dataclass(frozen=True)
+class OverviewPage:
+    view: OverviewView
+    djs: list[tuple[int, str]]  # the DJ list (id, name) for the book popup
+    cards: dict[int, DjCard]  # every DJ that holds a slot in the shown rows
+
+
+def _booking_line(event: EventInfo, number: int) -> str:
+    return (
+        f"{event.event_id} · {event.date.strftime('%a %d.%m.%Y')} · Slot {number} · "
+        f"{texts.plain_time(event, number - 1)}"
+    )
+
+
+class EventsOverviewService:
+    """Reads the page data and books or cancels through ``AdminBookingService``."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        describe: Callable[[int], Awaitable[UserInfo]],
+        today: Callable[[], datetime.date] = local_today,
+    ) -> None:
+        self._ctx = ctx
+        self._describe = describe
+        self._today = today
+
+    async def _discord_name(self, dj_id: int) -> str | None:
+        if dj_id < 0:
+            return GUEST_TEXT
+        try:
+            return (await self._describe(dj_id)).name
+        except Exception:
+            logger.warning("Could not look up a DJ for the event overview", exc_info=True)
+            return None
+
+    async def page(self, past: bool, order: str) -> OverviewPage:
+        db = self._ctx.db
+        events = await db_events.list_events(db, include_past=True)
+        manual = await manual_events.get_manual_page_ids(db, [e.page_id for e in events])
+        rows = await djs.get_all_dj_rows(db)
+        today = self._today()
+        view = build_view(events, manual, today, past, order)
+        holders: dict[int, str] = {}
+        for row in [*view.scheduled.rows, *view.other.rows]:
+            for cell in row.slots:
+                if cell.dj_id is not None:
+                    holders.setdefault(cell.dj_id, cell.dj_name or str(cell.dj_id))
+        upcoming = sorted(
+            (e for e in events if not is_past(e, today)), key=lambda e: (e.date, e.start)
+        )
+        ids = list(holders)
+        names = await asyncio.gather(*(self._discord_name(i) for i in ids))
+        cards: dict[int, DjCard] = {}
+        for dj_id, discord in zip(ids, names, strict=True):
+            lines = [
+                _booking_line(e, number)
+                for e in upcoming
+                for number, slot in sorted(e.resolved_slots().items())
+                if slot.discord_id == dj_id and number <= e.slot_count
+            ]
+            cards[dj_id] = DjCard(dj_id, holders[dj_id], discord, lines)
+        dj_list = [(r["discord_user_id"], r["dj_name"]) for r in rows]
+        return OverviewPage(view, dj_list, cards)
+
+    async def _target(self, uid: str, slot: int) -> EventInfo | str:
+        """The event to change, or the error text."""
+        events = await db_events.list_events(self._ctx.db, include_past=True)
+        event = next((e for e in events if e.page_id == uid), None)
+        if event is None:
+            return NO_EVENT
+        if is_past(event, self._today()):
+            return PAST_EVENT
+        if not 1 <= slot <= event.slot_count:
+            return BAD_SLOT
+        return event
+
+    async def book(self, uid: str, slot: int, dj_id: int) -> ActionResult:
+        booking = self._ctx.admin_booking_service
+        if booking is None or self._ctx.db is None:
+            return ActionResult(False, NOT_READY)
+        event = await self._target(uid, slot)
+        if isinstance(event, str):
+            return ActionResult(False, event)
+        rows = await djs.get_all_dj_rows(self._ctx.db)
+        name = next((r["dj_name"] for r in rows if r["discord_user_id"] == dj_id), None)
+        if name is None:
+            return ActionResult(False, NO_DJ)
+        ok, message = await booking.book_slot_override(
+            admin_name=ADMIN_NAME, dj_id=dj_id, dj_name=name,
+            event_name=event.event_id, slot_num=slot,
+        )
+        if not ok:
+            return ActionResult(False, message)
+        return ActionResult(True, f"{name} is booked into slot {slot} of {event.event_id}.")
+
+    async def cancel(self, uid: str, slot: int, dj_id: int) -> ActionResult:
+        booking = self._ctx.admin_booking_service
+        if booking is None or self._ctx.db is None:
+            return ActionResult(False, NOT_READY)
+        event = await self._target(uid, slot)
+        if isinstance(event, str):
+            return ActionResult(False, event)
+        holder = event.resolved_slots().get(slot)
+        if holder is None or holder.discord_id != dj_id:
+            return ActionResult(False, CHANGED)
+        name = holder.dj_name or str(dj_id)
+        ok, message = await booking.cancel_slot_override(
+            admin_name=ADMIN_NAME, dj_id=dj_id, dj_name=name,
+            event_name=event.event_id, slot_num=slot,
+        )
+        if not ok:
+            return ActionResult(False, message)
+        return ActionResult(
+            True, f"{name}'s booking in slot {slot} of {event.event_id} is cancelled."
+        )

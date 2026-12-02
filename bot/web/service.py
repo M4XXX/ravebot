@@ -417,6 +417,13 @@ class AdminPageService:
 
         return SchedulePageService(self._ctx, self._bot)
 
+    @property
+    def events(self) -> Any:
+        """The event overview service (table data, admin book and cancel)."""
+        from bot.web.events_overview import EventsOverviewService
+
+        return EventsOverviewService(self._ctx, self.describe)
+
     async def booking_rules(self) -> BookingRules:
         """The stored booking rules of the first server, or the defaults."""
         return await current_rules(self._ctx.db, self._bot)
