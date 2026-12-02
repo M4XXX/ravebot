@@ -186,6 +186,21 @@ async def test_not_ready_without_service_503() -> None:
     assert resp.status == 503 and "The event overview is not ready yet." in text
 
 
+async def test_page_not_ready_when_service_has_no_data_503() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    service = _service()
+
+    async def no_page(past, order):
+        return None
+
+    service.events.page = no_page
+    async with make_client(service, sessions) as client:
+        resp = await client.get("/events", headers=headers)
+        text = await resp.text()
+    assert resp.status == 503 and "The event overview is not ready yet." in text
+
+
 async def test_script_served_behind_login() -> None:
     sessions = SessionManager(secret=b"k" * 32)
     headers, _ = _auth(sessions)

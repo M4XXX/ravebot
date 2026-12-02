@@ -422,7 +422,20 @@ class AdminPageService:
         """The event overview service (table data, admin book and cancel)."""
         from bot.web.events_overview import EventsOverviewService
 
-        return EventsOverviewService(self._ctx, self.describe)
+        return EventsOverviewService(self._ctx, self.cached_name)
+
+    def cached_name(self, user_id: int) -> str | None:
+        """The Discord name from a described user or the member cache; never asks Discord."""
+        cached = self._cache.get(user_id)
+        if cached is not None and cached[0] > self._clock() and cached[1].name:
+            return cached[1].name
+        try:
+            guild = home_guild(self._bot)
+            member = guild.get_member(user_id) if guild is not None else None
+        except Exception:
+            logger.warning("Could not read the member cache for the admin page", exc_info=True)
+            return None
+        return clean_name(member.display_name) if member is not None else None
 
     async def booking_rules(self) -> BookingRules:
         """The stored booking rules of the first server, or the defaults."""

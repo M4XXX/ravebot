@@ -6,13 +6,12 @@ header. Booking and cancelling go through ``AdminBookingService`` like the slash
 """
 from __future__ import annotations
 
-import asyncio
 import datetime
 import logging
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from bot.db import djs, manual_events
 from bot.db import events as db_events
@@ -20,13 +19,10 @@ from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.results import ActionResult
 from bot.timezone import local_today
 from bot.ui import texts
-
-if TYPE_CHECKING:
-    from bot.web.service import UserInfo
+from bot.web.app import ADMIN_NAME
 
 logger = logging.getLogger(__name__)
 
-ADMIN_NAME = "The admin page"
 GUEST_TEXT = "Guest (no Discord)"
 NO_EVENT = "This event no longer exists. Reload the page."
 PAST_EVENT = "This event is over. Its slots cannot be changed."
@@ -134,9 +130,10 @@ def build_view(
     order: str,
 ) -> OverviewView:
     order = "desc" if order == "desc" else "asc"
+    # Finished events (also a canceled one dated later) sort with the past ones
     shown = sorted(
         (e for e in events if past or not is_past(e, today)),
-        key=lambda e: (e.date, e.start, e.page_id),
+        key=lambda e: (not is_past(e, today), e.date, e.start, e.page_id),
     )
     scheduled = [e for e in shown if e.page_id not in manual_ids]
     reference = _reference_grid(scheduled)
@@ -188,25 +185,28 @@ class EventsOverviewService:
     def __init__(
         self,
         ctx: Any,
-        describe: Callable[[int], Awaitable[UserInfo]],
+        name_of: Callable[[int], str | None],
         today: Callable[[], datetime.date] = local_today,
     ) -> None:
         self._ctx = ctx
-        self._describe = describe
+        self._name_of = name_of  # cached Discord name only: no Discord call per DJ
         self._today = today
 
-    async def _discord_name(self, dj_id: int) -> str | None:
+    def _discord_name(self, dj_id: int) -> str | None:
         if dj_id < 0:
             return GUEST_TEXT
         try:
-            return (await self._describe(dj_id)).name
+            return self._name_of(dj_id)
         except Exception:
             logger.warning("Could not look up a DJ for the event overview", exc_info=True)
             return None
 
-    async def page(self, past: bool, order: str) -> OverviewPage:
+    async def page(self, past: bool, order: str) -> OverviewPage | None:
+        """The page data, or None while the database is not open yet."""
         db = self._ctx.db
-        events = await db_events.list_events(db, include_past=True)
+        if db is None:
+            return None
+        events = await db_events.list_events(db, include_past=past)
         manual = await manual_events.get_manual_page_ids(db, [e.page_id for e in events])
         rows = await djs.get_all_dj_rows(db)
         today = self._today()
@@ -219,10 +219,9 @@ class EventsOverviewService:
         upcoming = sorted(
             (e for e in events if not is_past(e, today)), key=lambda e: (e.date, e.start)
         )
-        ids = list(holders)
-        names = await asyncio.gather(*(self._discord_name(i) for i in ids))
         cards: dict[int, DjCard] = {}
-        for dj_id, discord in zip(ids, names, strict=True):
+        for dj_id in holders:
+            discord = self._discord_name(dj_id)
             lines = [
                 _booking_line(e, number)
                 for e in upcoming
@@ -234,11 +233,13 @@ class EventsOverviewService:
         return OverviewPage(view, dj_list, cards)
 
     async def _target(self, uid: str, slot: int) -> EventInfo | str:
-        """The event to change, or the error text."""
-        events = await db_events.list_events(self._ctx.db, include_past=True)
+        """The event to change, or the error text. Reads the upcoming events only (the ones
+        AdminBookingService searches), plus the clicked event when it is not among them."""
+        events = await db_events.list_events(self._ctx.db)
         event = next((e for e in events if e.page_id == uid), None)
         if event is None:
-            return NO_EVENT
+            gone = await db_events.get_event(self._ctx.db, uid) is None
+            return NO_EVENT if gone else PAST_EVENT
         if is_past(event, self._today()):
             return PAST_EVENT
         if not 1 <= slot <= event.slot_count:

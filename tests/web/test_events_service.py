@@ -15,7 +15,6 @@ from bot.web.events_overview import (
     PAST_EVENT,
     EventsOverviewService,
 )
-from bot.web.service import UserInfo
 from tests.notion.factories import make_event
 
 TODAY = datetime.date(2026, 12, 2)
@@ -46,11 +45,18 @@ class FakeBooking:
         return self.result
 
 
+reads: list[bool] = []
+
+
 @pytest.fixture
 def booking(monkeypatch) -> FakeBooking:
+    reads.clear()
     async def list_events(db, *, include_past=False):
-        assert include_past
-        return [PAST, EVENT]
+        reads.append(include_past)
+        return [PAST, EVENT] if include_past else [EVENT]
+
+    async def get_event(db, uid):
+        return {e.page_id: e for e in (PAST, EVENT)}.get(uid)
 
     async def manual_ids(db, ids):
         return set()
@@ -59,19 +65,20 @@ def booking(monkeypatch) -> FakeBooking:
         return DJS
 
     monkeypatch.setattr(eo.db_events, "list_events", list_events)
+    monkeypatch.setattr(eo.db_events, "get_event", get_event)
     monkeypatch.setattr(eo.manual_events, "get_manual_page_ids", manual_ids)
     monkeypatch.setattr(eo.djs, "get_all_dj_rows", dj_rows)
     return FakeBooking()
 
 
-def _svc(booking: FakeBooking, ready: bool = True) -> EventsOverviewService:
-    async def describe(user_id: int) -> UserInfo:
-        if user_id == 7:
-            return UserInfo(7, "kix.disc", None, True)
-        raise RuntimeError("lookup failed")
+def _svc(booking: FakeBooking, ready: bool = True, db: bool = True) -> EventsOverviewService:
+    def name_of(user_id: int) -> str | None:
+        return "kix.disc" if user_id == 7 else None
 
-    ctx = SimpleNamespace(db=object(), admin_booking_service=booking if ready else None)
-    return EventsOverviewService(ctx, describe, today=lambda: TODAY)
+    ctx = SimpleNamespace(
+        db=object() if db else None, admin_booking_service=booking if ready else None
+    )
+    return EventsOverviewService(ctx, name_of, today=lambda: TODAY)
 
 
 async def test_book_calls_override_with_event_id_and_dj_list_name(booking) -> None:
@@ -164,3 +171,21 @@ async def test_book_and_cancel_refuse_ambiguous_event_id(booking, monkeypatch) -
     assert (await svc.book("uid-2", 2, 5)).message == eo.AMBIGUOUS
     assert (await svc.cancel("uid-2", 1, 7)).message == eo.AMBIGUOUS
     assert booking.calls == []
+
+
+async def test_page_reads_past_events_only_when_shown(booking) -> None:
+    await _svc(booking).page(False, "asc")
+    await _svc(booking).page(True, "asc")
+    assert reads == [False, True]
+
+
+async def test_post_reads_only_upcoming_events(booking) -> None:
+    svc = _svc(booking)
+    assert (await svc.book("uid-past", 1, 5)).message == PAST_EVENT
+    assert (await svc.book("uid-1", 2, -3)).ok
+    assert (await svc.cancel("uid-past", 1, 7)).message == PAST_EVENT
+    assert reads == [False, False, False]
+
+
+async def test_page_none_without_database(booking) -> None:
+    assert await _svc(booking, db=False).page(False, "asc") is None

@@ -100,3 +100,14 @@ def test_slot_cells_carry_holder() -> None:
     row = event_row(ev, False, TODAY)
     assert row.slots == (SlotCell(1, -3, "Guesty"), SlotCell(2, None, None))
     assert row.date_text == ev.date.strftime("%a %d.%m.%Y")
+
+
+def test_finished_future_event_groups_with_past() -> None:
+    old = _sched("old", TODAY - DAY, status="Done")
+    canceled = _sched("canceled", TODAY + 2 * DAY, status="Canceled")
+    soon = _sched("soon", TODAY + DAY)
+    later = _sched("later", TODAY + 3 * DAY)
+    asc = build_view([old, canceled, soon, later], set(), TODAY, True, "asc")
+    assert [r.uid for r in asc.scheduled.rows] == ["old", "canceled", "soon", "later"]
+    desc = build_view([old, canceled, soon, later], set(), TODAY, True, "desc")
+    assert [r.uid for r in desc.scheduled.rows] == ["later", "soon", "canceled", "old"]

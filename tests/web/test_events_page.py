@@ -131,3 +131,10 @@ def test_bar_carries_the_current_view_for_the_script() -> None:
     assert '<div class="ev-bar" data-past="1" data-order="desc">' in render_events(
         _page([FUTURE], past=True, order="desc"), "c"
     )
+
+
+def test_one_separator_with_a_canceled_future_event() -> None:
+    canceled = _ev("uid-c", TODAY + 2 * DAY, status="Canceled")
+    later = _ev("uid-l", TODAY + 3 * DAY)
+    html = render_events(_page([FUTURE, OLD, canceled, later], past=True), "c")
+    assert html.count('class="ev-sep"') == 1

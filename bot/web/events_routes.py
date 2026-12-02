@@ -6,21 +6,19 @@ so they are refused during maintenance.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from aiohttp import web
 
 from bot.results import ActionResult
-from bot.web.app import _field, _html, _maintenance, _read_form, _redirect
+from bot.web.app import _field, _html, _maintenance, _read_form, _redirect, _script_handler
 from bot.web.events_overview import BAD_SLOT, NO_DJ
 from bot.web.events_page import EVENTS_SCRIPT, render_events
 from bot.web.pages import render_notice
 
 logger = logging.getLogger(__name__)
 
-_SCRIPT_FILE = Path(__file__).resolve().parent / "static" / "events.js"
 NOT_READY = "The event overview is not ready yet."
 _DONE = {"booked": "The DJ is booked.", "cancelled": "The booking is cancelled."}
 
@@ -40,8 +38,6 @@ def _int(raw: str | None) -> int | None:
 
 
 def register(app: web.Application, service: Any) -> None:
-    script = _SCRIPT_FILE.read_text(encoding="utf-8")
-
     def _events() -> Any:
         try:
             return getattr(service, "events", None)
@@ -59,6 +55,8 @@ def register(app: web.Application, service: Any) -> None:
         if events is None:
             return _html(render_notice(NOT_READY), 503)
         data = await events.page(past, order)
+        if data is None:
+            return _html(render_notice(NOT_READY), 503)
         return _html(render_events(data, request["session"].csrf, message), status)
 
     async def get_page(request: web.Request) -> web.Response:
@@ -102,10 +100,7 @@ def register(app: web.Application, service: Any) -> None:
     async def post_cancel(request: web.Request) -> web.Response:
         return await change(request, "cancel")
 
-    async def get_script(request: web.Request) -> web.Response:
-        return web.Response(text=script, content_type="text/javascript", charset="utf-8")
-
     app.router.add_get("/events", get_page)
     app.router.add_post("/events/book", post_book)
     app.router.add_post("/events/cancel", post_cancel)
-    app.router.add_get(EVENTS_SCRIPT, get_script)
+    app.router.add_get(EVENTS_SCRIPT, _script_handler(EVENTS_SCRIPT))
