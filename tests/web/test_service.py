@@ -702,3 +702,36 @@ async def test_booking_rules_save_failure_returns_fixed_message() -> None:
         )
     assert not result.ok
     assert result.message == "The booking rules could not be saved. Please try again."
+
+
+def test_cached_name_uses_member_cache_without_network() -> None:
+    bot = _bot(_guild(member=_member(name="Nova")))
+    svc = _svc(bot=bot)
+    assert svc.cached_name(UID) == "Nova"
+    bot.guilds[0].fetch_member.assert_not_awaited()
+    bot.fetch_user.assert_not_awaited()
+
+
+def test_cached_name_none_when_unknown_or_failing() -> None:
+    assert _svc(bot=_bot(_guild(member=None))).cached_name(UID) is None
+    assert _svc(bot=_bot(None)).cached_name(UID) is None
+    g = _guild()
+    g.get_member.side_effect = RuntimeError("boom")
+    assert _svc(bot=_bot(g)).cached_name(UID) is None
+
+
+async def test_cached_name_prefers_a_described_user() -> None:
+    bot = _bot(_guild(), user=_user())
+    svc = _svc(bot=bot)
+    await svc.describe(UID)  # not on the server: fetched user "Glob", now cached
+    assert svc.cached_name(UID) == "Glob"
+
+
+def test_events_property_wires_the_overview_service() -> None:
+    from bot.web.events_overview import EventsOverviewService
+
+    ctx = _ctx()
+    svc = _svc(ctx=ctx, bot=_bot(_guild(member=_member(name="Nova"))))
+    events = svc.events
+    assert isinstance(events, EventsOverviewService)
+    assert events._ctx is ctx and events._name_of(UID) == "Nova"

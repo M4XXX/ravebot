@@ -1077,6 +1077,9 @@ def create_app(
     from bot.web import dj_add
 
     dj_add.register(app, service)
+    from bot.web import events_routes
+
+    events_routes.register(app, service)
     app.router.add_get("/schedule", get_schedule)
     app.router.add_post("/schedule/defaults", post_schedule_defaults)
     app.router.add_post("/schedule/rules/add", post_rule_add)
