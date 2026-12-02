@@ -152,8 +152,7 @@ margin:0 4px}
 .dc .em{margin-top:6px;border-left:4px solid #9d8cff;background:#2b2d31;border-radius:4px;
 padding:10px 12px;max-width:420px}
 .dc .em b{color:#fff}
-.dc .cols{display:grid;grid-template-columns:auto 1fr;gap:2px 18px;margin-top:8px;font-size:13.5px}
-.dc .cols .h{font-weight:700;color:#fff}
+.dc .rows{display:flex;flex-direction:column;gap:2px;margin-top:8px;font-size:13.5px}
 .dc .new{background:#9d8cff33;border-radius:3px;padding:0 4px;color:#fff}
 .fld small{opacity:.6;font-size:11.5px;margin-top:4px;line-height:1.35}
 .sub{margin-top:16px;padding:14px 14px 4px;border:1px solid #9d8cff44;border-radius:8px;

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Lineup posts: slot, time and DJ are now on one line. Before, they were two columns, which Discord's mobile app shows below each other, so slots and DJs could not be matched. The Discord lineup preview on the DJ page matches.
+
 ### Security
 
 - Mako 1.4.3 (via Alembic): fixes a path traversal that only affects Windows; RaveBot was not exposed.

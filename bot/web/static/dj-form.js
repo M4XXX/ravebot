@@ -142,21 +142,20 @@
     date.style.fontSize = "13px";
     date.style.marginTop = "2px";
     em.appendChild(date);
-    var cols = el("div", "cols");
+    var rows = el("div", "rows");
     // The sample event comes from the server (same one as the poster preview).
     var data = discordBox.dataset;
     var times = (data.times || "").split("|");
     var names = (data.names || "").split("|");
-    var cells = [
-      ["Slot", "h"], ["DJ", "h"],
-      [times[0] || "", ""], [names[0] || "", ""],
-      [times[1] || "", ""], [shown, "new"],
-      [times[2] || "", ""], [names[1] || "", ""]
-    ];
-    cells.forEach(function (cell) {
-      cols.appendChild(el("span", cell[1], cell[0]));
+    var djs = [[names[0] || "", ""], [shown, "new"], [names[1] || "", ""]];
+    djs.forEach(function (dj, index) {
+      var row = el("div");
+      row.appendChild(el("b", "", "Slot " + (index + 1)));
+      row.appendChild(el("span", "", " \u00b7 " + (times[index] || "") + " \u00b7 "));
+      row.appendChild(el("span", dj[1], dj[0]));
+      rows.appendChild(row);
     });
-    em.appendChild(cols);
+    em.appendChild(rows);
     main.appendChild(em);
     bot.appendChild(main);
     dc.appendChild(bot);
