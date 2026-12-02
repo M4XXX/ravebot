@@ -41,7 +41,10 @@ def _top_bar(page: OverviewPage) -> str:
             f'<a class="ev-sort{on}" data-order="{order}" '
             f'href="{_e(_href(view.past, order))}">{label}</a>'
         )
-    return f'<div class="ev-bar">{past_link}<span class="ev-seg">{sorts}</span></div>'
+    return (
+        f'<div class="ev-bar" data-past="{1 if view.past else 0}" data-order="{view.order}">'
+        f'{past_link}<span class="ev-seg">{sorts}</span></div>'
+    )
 
 
 def _header(row: EventRow, width: int) -> str:

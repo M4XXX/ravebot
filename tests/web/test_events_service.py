@@ -143,3 +143,24 @@ async def test_page_guest_card_and_failed_lookup(booking, monkeypatch) -> None:
     page = await _svc(booking).page(False, "asc")
     assert page.cards[-3].discord == "Guest (no Discord)"
     assert page.cards[5].discord is None
+
+
+async def test_book_refuses_slot_taken_since_page_load(booking) -> None:
+    r = await _svc(booking).book("uid-1", 1, 5)  # slot 1 is held by Kix (7)
+    assert not r.ok and r.message == CHANGED and booking.calls == []
+
+
+async def test_book_and_cancel_refuse_ambiguous_event_id(booking, monkeypatch) -> None:
+    twin = make_event(
+        event_id="2026-12-05 RAVE", page_id="uid-2", date=datetime.date(2026, 12, 6),
+        slot_count=3, slots=[SlotInfo("uid-2:1", 1, "7", "Kix", 7)],
+    )
+
+    async def list_events(db, *, include_past=False):
+        return [EVENT, twin]
+
+    monkeypatch.setattr(eo.db_events, "list_events", list_events)
+    svc = _svc(booking)
+    assert (await svc.book("uid-2", 2, 5)).message == eo.AMBIGUOUS
+    assert (await svc.cancel("uid-2", 1, 7)).message == eo.AMBIGUOUS
+    assert booking.calls == []

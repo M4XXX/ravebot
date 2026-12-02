@@ -122,3 +122,12 @@ def test_separator_wording_follows_the_order() -> None:
     desc = render_events(_page([FUTURE, OLD], past=True, order="desc"), "c")
     assert "past · today 02.12.2026 · upcoming" in asc
     assert "upcoming · today 02.12.2026 · past" in desc
+
+
+def test_bar_carries_the_current_view_for_the_script() -> None:
+    assert '<div class="ev-bar" data-past="0" data-order="asc">' in render_events(
+        _page([FUTURE]), "c"
+    )
+    assert '<div class="ev-bar" data-past="1" data-order="desc">' in render_events(
+        _page([FUTURE], past=True, order="desc"), "c"
+    )

@@ -28,14 +28,19 @@
     }
   }
 
+  // The view the server rendered (also right on an error page shown at /events/book).
   function currentView() {
-    var params = new URLSearchParams(location.search);
-    return { past: params.get("past") === "1", order: params.get("order") === "desc" ? "desc" : "asc" };
+    var bar = document.querySelector(".ev-bar");
+    return {
+      past: bar ? bar.getAttribute("data-past") === "1" : false,
+      order: bar && bar.getAttribute("data-order") === "desc" ? "desc" : "asc"
+    };
   }
 
   (function applyStored() {
+    // Only the plain page: an error page keeps the POST URL and its message.
     var params = new URLSearchParams(location.search);
-    if (params.has("past") || params.has("order") || params.has("done")) {
+    if (location.pathname !== "/events" || params.has("past") || params.has("order") || params.has("done")) {
       return;
     }
     var stored = null;
@@ -52,7 +57,7 @@
       next.set("past", "1");
     }
     next.set("order", stored.order === "desc" ? "desc" : "asc");
-    location.replace(location.pathname + "?" + next.toString());
+    location.replace("/events?" + next.toString());
   })();
 
   document.querySelectorAll(".ev-past").forEach(function (link) {
@@ -88,10 +93,10 @@
   }
 
   function place(pop, anchor) {
+    pop.hidden = false; // offsetParent is null while the popup is hidden
     var host = pop.offsetParent || document.body;
     var hostBox = host.getBoundingClientRect();
     var box = anchor.getBoundingClientRect();
-    pop.hidden = false;
     var left = box.left - hostBox.left;
     var maxLeft = hostBox.width - pop.offsetWidth - 4;
     pop.style.left = Math.max(0, Math.min(left, maxLeft)) + "px";

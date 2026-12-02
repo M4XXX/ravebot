@@ -34,6 +34,10 @@ BAD_SLOT = "This slot does not exist. Reload the page."
 NO_DJ = "This DJ is not in the DJ list anymore. Reload the page."
 CHANGED = "The booking changed meanwhile. Reload the page."
 NOT_READY = "The bot is not ready yet. Try again in a moment."
+AMBIGUOUS = (
+    "Another event has the same name (apart from upper and lower case), so the bot cannot "
+    "tell them apart. Rename one of them first."
+)
 
 
 @dataclass(frozen=True)
@@ -239,6 +243,10 @@ class EventsOverviewService:
             return PAST_EVENT
         if not 1 <= slot <= event.slot_count:
             return BAD_SLOT
+        # AdminBookingService finds the event by its id, case-insensitive, first match
+        key = event.event_id.casefold()
+        if any(e.page_id != uid and e.event_id.casefold() == key for e in events):
+            return AMBIGUOUS
         return event
 
     async def book(self, uid: str, slot: int, dj_id: int) -> ActionResult:
@@ -248,6 +256,10 @@ class EventsOverviewService:
         event = await self._target(uid, slot)
         if isinstance(event, str):
             return ActionResult(False, event)
+        held = event.resolved_slots().get(slot)
+        if held is not None and held.discord_id is not None:
+            # force_slot_holder would replace a DJ who booked after the page was loaded
+            return ActionResult(False, CHANGED)
         rows = await djs.get_all_dj_rows(self._ctx.db)
         name = next((r["dj_name"] for r in rows if r["discord_user_id"] == dj_id), None)
         if name is None:
