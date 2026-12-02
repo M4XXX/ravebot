@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-02
+
 ### Added
 
 - Admin page: **Event overview** tile and page with all events as a table (one column per slot, slot times in the header). Book a DJ into an open slot and cancel a booking from the table, show past events, and switch between soonest and latest first. Click the status of an upcoming event to cancel the whole event after a confirmation, the same way as `/cancel event`.
