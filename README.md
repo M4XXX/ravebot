@@ -237,7 +237,7 @@ Every release publishes a new image to GitHub Container Registry and a GitHub re
 | You want | Set the repository to | Update by |
 |---|---|---|
 | Always the newest release | `ghcr.io/m4xxx/ravebot:latest` | Unraid **Docker** tab → **Check for Updates** → **apply update** |
-| A fixed version | `ghcr.io/m4xxx/ravebot:1.3.0` | Change the version number in the container and **Apply** |
+| A fixed version | `ghcr.io/m4xxx/ravebot:1.3.1` | Change the version number in the container and **Apply** |
 
 The database updates itself: migrations run at every start. Read the [release notes](https://github.com/M4XXX/ravebot/releases) before you update. To go back to an older version, undo the database changes with the newer image first: see [Going back to an older version](docs/user-guide.md#going-back-to-an-older-version).
 
