@@ -132,7 +132,7 @@ class TestLineupUpdateEmbed:
         )
         assert lineup_text(event) == "1 of 3 slots booked \u00b7 2 open"
 
-    def test_rows_are_one_line_per_slot_in_two_columns(self) -> None:
+    def test_one_line_per_slot_with_time_and_dj(self) -> None:
         from bot.ui.embeds import lineup_rows
 
         event = self._event(
@@ -140,43 +140,41 @@ class TestLineupUpdateEmbed:
         )
         t = [texts.slot_time(event, i) for i in range(3)]
         assert lineup_rows(event) == [
-            (f"**Slot 1** \u00b7 {t[0]}", "\U0001f7e2 *open slot*"),
-            (f"**Slot 2** \u00b7 {t[1]}", "Nova"),
-            (f"**Slot 3** \u00b7 {t[2]}", "\U0001f7e2 *open slot*"),
+            f"**Slot 1** \u00b7 {t[0]} \u00b7 \U0001f7e2 *open slot*",
+            f"**Slot 2** \u00b7 {t[1]} \u00b7 Nova",
+            f"**Slot 3** \u00b7 {t[2]} \u00b7 \U0001f7e2 *open slot*",
         ]
 
-    def test_embed_shows_slots_as_two_aligned_columns(self) -> None:
+    def test_embed_has_no_side_by_side_columns(self) -> None:
+        """Discord mobile stacks inline fields, so a slot and its DJ share one line."""
         from bot.ui.embeds import LineupUpdateEmbed, lineup_rows
 
         event = self._event(
             [make_slot(1), make_slot(2, dj_page_id="d1", dj_name="Nova")]
         )
         embed = LineupUpdateEmbed(event)
-        rows = lineup_rows(event)
-        columns = [f for f in embed.fields if f.name in ("Slot", "DJ")]
-        assert [f.name for f in columns] == ["Slot", "DJ"]
-        assert all(f.inline for f in columns)
-        for index, field in enumerate(columns):
-            assert field.value.split("\n") == [row[index] for row in rows]
+        assert not any(f.inline for f in embed.fields)
+        assert [(f.name, f.value) for f in embed.fields] == [
+            ("\u200b", "\n".join(lineup_rows(event)))
+        ]
         assert "**Slot" not in (embed.description or "")
 
     def test_no_headphone_icon_in_front_of_a_name(self) -> None:
         from bot.ui.embeds import lineup_rows
 
         event = self._event([make_slot(1, dj_page_id="d1", dj_name="Nova")], slot_count=1)
-        cell = lineup_rows(event)[0][1]
-        assert cell == "Nova" and "\U0001f3a7" not in cell
+        line = lineup_rows(event)[0]
+        assert line.endswith(" \u00b7 Nova") and "\U0001f3a7" not in line
 
-    def test_long_name_is_cut_so_it_cannot_wrap(self) -> None:
+    def test_long_name_is_cut(self) -> None:
         from bot.ui.embeds import lineup_rows
 
         name = "The Incredibly Long Stage Name Collective"
         event = self._event([make_slot(1, dj_page_id="d1", dj_name=name)], slot_count=1)
-        cell = lineup_rows(event)[0][1]
-        assert cell == name[:24] + "\u2026"
+        assert lineup_rows(event)[0].endswith(" \u00b7 " + name[:24] + "\u2026")
         exact = "x" * 24
         event = self._event([make_slot(1, dj_page_id="d1", dj_name=exact)], slot_count=1)
-        assert lineup_rows(event)[0][1] == exact  # at the limit: not cut
+        assert lineup_rows(event)[0].endswith(" \u00b7 " + exact)  # at the limit: not cut
 
     def test_summary_when_fully_booked_and_when_empty_single_slot(self) -> None:
         from bot.ui.embeds import lineup_text
@@ -194,7 +192,7 @@ class TestLineupUpdateEmbed:
         event = self._event(
             [make_slot(1, dj_page_id="d1", dj_name="**x** @everyone <@1>")], slot_count=1
         )
-        cell = lineup_rows(event)[0][1]
+        cell = lineup_rows(event)[0]
         assert "@everyone" not in cell.replace("@\u200beveryone", "")
         assert "<@1>" not in cell
 
@@ -207,8 +205,7 @@ class TestLineupUpdateEmbed:
                 make_slot(3, dj_page_id="d1", dj_name="Nova"),
             ]
         )
-        dj_column = next(f for f in LineupUpdateEmbed(event).fields if f.name == "DJ")
-        assert dj_column.value.count("Nova") == 2
+        assert LineupUpdateEmbed(event).fields[0].value.count("Nova") == 2
 
     def test_truncation_stays_within_discord_limits(self) -> None:
         from bot.ui.embeds import LineupUpdateEmbed
@@ -220,23 +217,15 @@ class TestLineupUpdateEmbed:
         assert len(embed.fields) <= 25
         assert all(len(f.value) <= 1024 for f in embed.fields)
         assert embed.description is not None and len(embed.description) <= 4096
-        shown = len(next(f for f in embed.fields if f.name == "Slot").value.split("\n"))
-        rows_after = sum(
-            len(f.value.split("\n")) for f in embed.fields if f.name == "\u200b"
-        ) // 2
-        total_shown = shown + rows_after
-        assert total_shown < 100
-        assert embed.description.splitlines()[-1] == f"{100 - total_shown} slots not shown"
-
-    def test_both_columns_stay_the_same_length(self) -> None:
-        from bot.ui.embeds import LineupUpdateEmbed
-
-        slots = [make_slot(i, dj_page_id=f"d{i}", dj_name="n" * 100) for i in range(1, 41)]
-        embed = LineupUpdateEmbed(self._event(slots, slot_count=40))
-        columns = [f for f in embed.fields if f.name in ("Slot", "DJ", "\u200b")]
-        for start in range(0, len(columns), 2):
-            lengths = {len(f.value.split("\n")) for f in columns[start : start + 2]}
-            assert len(lengths) == 1
+        lines = [
+            line
+            for f in embed.fields
+            if f.name == "\u200b"
+            for line in f.value.split("\n")
+        ]
+        assert 0 < len(lines) < 100
+        assert all(line.startswith("**Slot ") and line.endswith("\u2026") for line in lines)
+        assert embed.description.splitlines()[-1] == f"{100 - len(lines)} slots not shown"
 
     def test_no_note_when_nothing_is_cut(self) -> None:
         from bot.ui.embeds import LineupUpdateEmbed
@@ -272,7 +261,7 @@ class TestLineupUpdateEmbed:
             slot_count=1,
         )
         assert lineup_rows(event)[0] == (
-            f"**Slot 1** \u00b7 {texts.slot_time(event, 0)}", "\U0001f7e2 *open slot*"
+            f"**Slot 1** \u00b7 {texts.slot_time(event, 0)} \u00b7 \U0001f7e2 *open slot*"
         )
 
     def test_embed_title_footer_color(self) -> None:
@@ -328,8 +317,8 @@ class TestLineupLayout:
         text = lineup_text(e)
         assert text.startswith("\U0001f3b5 Techno \u00b7 \U0001f4cd Club Vortex\n\n")
         assert text.endswith("\n\n**Notes**\nDoors 19:30")
-        assert re.fullmatch(r"\*\*Slot 1\*\* \u00b7 <t:\d+:t>", lineup_rows(e)[0][0])
-        assert [f.name for f in LineupUpdateEmbed(e).fields][:2] == ["Slot", "DJ"]
+        assert re.fullmatch(r"\*\*Slot 1\*\* \u00b7 <t:\d+:t> \u00b7 .+", lineup_rows(e)[0])
+        assert LineupUpdateEmbed(e).fields[0].value == "\n".join(lineup_rows(e))
 
     def test_without_meta_or_notes_has_nothing_extra(self) -> None:
         from bot.ui.embeds import lineup_text

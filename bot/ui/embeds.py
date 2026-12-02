@@ -91,7 +91,7 @@ _MAX_DESCRIPTION = 4096
 _TITLE_ICON = "\U0001f3b6"
 _BOOKED_ICON = "\U0001f3a7"
 _OPEN_ICON = "\U0001f7e2"
-# A longer name would wrap inside its half-width column and shift the rows below it
+# Keeps a slot line short on narrow phone screens
 _MAX_LINEUP_NAME = 24
 _MAX_TITLE = 256
 
@@ -114,24 +114,24 @@ def _lineup_summary(booked: int, total: int) -> str:
     return f"{booked} of {total} {noun} booked \u00b7 {total - booked} open"
 
 
-def lineup_rows(event: EventInfo) -> list[tuple[str, str]]:
-    """One (slot and time, DJ) cell pair per slot; each cell is a single short line."""
+def lineup_rows(event: EventInfo) -> list[str]:
+    """One line per slot: slot, time and DJ together, as Discord mobile has no columns."""
     by_number = event.resolved_slots()
-    rows: list[tuple[str, str]] = []
+    rows: list[str] = []
     for index in range(event.slot_count):
         slot = by_number.get(index + 1)
         if slot is not None and slot.dj_page_id is not None:
             dj = _safe_dj_name(slot.dj_name, _MAX_LINEUP_NAME)
         else:
             dj = f"{_OPEN_ICON} *open slot*"
-        rows.append((f"**Slot {index + 1}** \u00b7 {texts.slot_time(event, index)}", dj))
+        rows.append(f"**Slot {index + 1}** \u00b7 {texts.slot_time(event, index)} \u00b7 {dj}")
     return rows
 
 
 def lineup_text(event: EventInfo, hidden: int = 0) -> str:
     """Lineup description: meta line, summary, a "not shown" note, notes; at most 4096 chars.
 
-    The slot rows are the embed's columns (see LineupUpdateEmbed). An overlong Notes
+    The slot lines are the embed's fields (see LineupUpdateEmbed). An overlong Notes
     block is dropped, never cut.
     """
     by_number = event.resolved_slots()
@@ -154,44 +154,41 @@ def lineup_text(event: EventInfo, hidden: int = 0) -> str:
 _FIELD_MAX = 1024
 _EMBED_MAX = 6000
 _EMBED_MARGIN = 100  # room for the "not shown" line and rounding
-_MAX_COLUMN_SETS = 12  # two fields each; one more field is left for the Events list
+_MAX_ROW_FIELDS = 24  # one more field is left for the Events list
 _BLANK = "\u200b"
-_COLUMN_NAMES = (texts.LINEUP_COL_SLOT, texts.LINEUP_COL_DJ)
 
 
-def _column_sets(
-    rows: list[tuple[str, str]], budget: int
-) -> tuple[list[list[tuple[str, str]]], int]:
-    """Group rows into sets of two columns that fit the field and embed limits.
+def _row_fields(rows: list[str], budget: int) -> tuple[list[list[str]], int]:
+    """Group slot lines into field values that fit the field and embed limits.
 
-    Returns (sets, number of rows that did not fit).
+    Returns (groups, number of rows that did not fit).
     """
-    sets: list[list[tuple[str, str]]] = []
+    groups: list[list[str]] = []
+    size = 0  # length of the last group's value, each line with its newline
     used = 0
     taken = 0
     for row in rows:
-        cost = sum(len(cell) + 1 for cell in row)
-        current = sets[-1] if sets else None
-        fits_set = current is not None and all(
-            sum(len(r[i]) + 1 for r in current) + len(row[i]) + 1 <= _FIELD_MAX for i in range(2)
-        )
-        if not fits_set:
-            if len(sets) >= _MAX_COLUMN_SETS:
+        cost = len(row) + 1
+        new_field = not groups or size + cost > _FIELD_MAX
+        if new_field:
+            if len(groups) >= _MAX_ROW_FIELDS:
                 break
-            cost += len(_COLUMN_NAMES[0] + _COLUMN_NAMES[1])
+            cost += len(_BLANK)
         if used + cost > budget:
             break
         used += cost
         taken += 1
-        if fits_set and current is not None:
-            current.append(row)
+        if new_field:
+            groups.append([row])
+            size = len(row) + 1
         else:
-            sets.append([row])
-    return sets, len(rows) - taken
+            groups[-1].append(row)
+            size += cost
+    return groups, len(rows) - taken
 
 
 class LineupUpdateEmbed(disnake.Embed):
-    """Public lineup post for one event: "Slot and time" and "DJ" as two aligned columns."""
+    """Public lineup post for one event: one full-width line per slot."""
 
     def __init__(self, event: EventInfo, shown: list[EventInfo] | None = None) -> None:
         title = lineup_title(event)
@@ -212,19 +209,14 @@ class LineupUpdateEmbed(disnake.Embed):
             - len(events_value)
             - len(texts.EVENTS_FIELD)
         )
-        sets, hidden = _column_sets(rows, budget)
+        groups, hidden = _row_fields(rows, budget)
         super().__init__(
             title=title,
             description=lineup_text(event, hidden),
             colour=EmbedColors.MISSION_GOLD,
         )
-        for position, group in enumerate(sets):
-            for column in range(2):
-                self.add_field(
-                    name=_COLUMN_NAMES[column] if position == 0 else _BLANK,
-                    value="\n".join(row[column] for row in group),
-                    inline=True,
-                )
+        for group in groups:
+            self.add_field(name=_BLANK, value="\n".join(group), inline=False)
         if events_value:
             self.add_field(name=texts.EVENTS_FIELD, value=events_value, inline=False)
         self.set_footer(text=event.event_id)
