@@ -1807,3 +1807,28 @@ def poster_review_channel_problem(channel_id: int, reason: str) -> str:
         "A poster review could not be posted: the bot may not send messages or attach "
         f"files in channel <#{channel_id}>."
     )
+
+
+DISCORD_EVENT_PERMISSION_WHAT = (
+    "Discord events are switched on, but the bot may not create scheduled events."
+)
+DISCORD_EVENT_PERMISSION_TODO = (
+    "Give the bot the Manage Events or Create Events permission. The next check creates "
+    "the events."
+)
+DISCORD_EVENT_CREATE_TODO = (
+    "Check that the bot has the Manage Events or Create Events permission. The next check "
+    "tries again."
+)
+DISCORD_EVENT_RECORD_TODO = (
+    "The Discord event exists but could not be saved. Check the database; the next check "
+    "may create a duplicate that you can delete by hand."
+)
+
+
+def discord_event_create_failed(error: Exception) -> str:
+    return f"A Discord event could not be created ({type(error).__name__})."
+
+
+def discord_event_not_recorded(name: str) -> str:
+    return f"The Discord event for {name} was created but could not be saved."
