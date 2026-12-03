@@ -709,7 +709,7 @@ The same settings and the template editor are on the Poster page of the admin pa
 
 The bot can add every fully booked event to the server's **Events** tab as a Discord scheduled event (an external event with the start and end time, the location and a description). It is off by default.
 
-**Switch.** Turn it on or off in the optional **Discord events** step of `/setup` or on the **Discord events** page of the [admin page](#77-the-admin-page) (`/discord-events`, tile **Discord events** on the landing page). Off creates no new Discord events.
+**Switch.** Turn it on or off in the optional **Discord events** step of `/setup` or on the **Discord events** page of the [admin page](#77-the-admin-page) (`/discord-events`, tile **Discord events** on the landing page). Off stops all work: the bot creates no new Discord events and does not edit or delete existing ones (they stay as they are).
 
 **Permission.** The bot needs the server-wide **Create Events** or **Manage Events** permission: Server Settings, Roles, the bot's role. The landing page lists it as **Create Events**, and the Discord events page and the `/setup` step show whether it is granted, with the same hint. The bot only edits and deletes its own events.
 
