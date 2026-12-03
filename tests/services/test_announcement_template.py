@@ -143,3 +143,103 @@ def test_default_templates_are_valid():
         res = at.check_template(template, kind, None)
         assert res.ok, res.problems
         assert not res.warnings
+
+
+def test_fit_description_short_and_exact_unchanged():
+    assert at.fit_description("short") == "short"
+    exact = "x" * 1000
+    assert at.fit_description(exact) == exact
+
+
+def test_fit_description_cuts_at_line_boundary():
+    lines = [f"{n:02d} " + "a" * 57 for n in range(40)]
+    out = at.fit_description("\n".join(lines))
+    assert len(out) <= at.DISCORD_EVENT_LIMIT
+    got = out.split("\n")
+    assert got[-1] == "…"
+    assert got[:-1] == lines[: len(got) - 1]
+    assert len(got) > 1
+
+
+def test_fit_description_single_long_line():
+    out = at.fit_description("y" * 3000)
+    assert len(out) == 1000
+    assert out.endswith("…")
+    assert out[:-1] == "y" * 999
+
+
+def test_discord_event_kind_shares_general_setup():
+    assert at.DISCORD_EVENT == "discord_event"
+    assert at.DISCORD_EVENT_LIMIT == 1000
+    assert at.PLACEHOLDERS[at.DISCORD_EVENT] == at._COMMON
+    assert at.DEFAULT_TEMPLATES[at.DISCORD_EVENT] == at.DEFAULT_TEMPLATES[at.GENERAL]
+
+
+def test_discord_event_render_matches_general_and_shows_open_slot():
+    ev = _event(slots=3, booked=(1, 3))
+    now = ev.slot_start(0) - datetime.timedelta(hours=1)
+    tpl = at.DEFAULT_TEMPLATES[at.DISCORD_EVENT]
+    out = at.render(tpl, ev, at.DISCORD_EVENT, now)
+    assert out == at.render(at.DEFAULT_TEMPLATES[at.GENERAL], ev, at.GENERAL, now)
+    assert "open slot" in out
+
+
+def test_discord_event_keeps_live_placeholders_as_typed():
+    ev = _event()
+    out = at.render("{now_playing}", ev, at.DISCORD_EVENT, ev.slot_start(0))
+    assert out == "{now_playing}"
+
+
+def test_discord_event_check_warns_when_long_but_ok():
+    ev = _event(slots=40, booked=tuple(range(1, 41)))
+    res = at.check_template(at.DEFAULT_TEMPLATES[at.DISCORD_EVENT], at.DISCORD_EVENT, ev)
+    assert res.ok, res.problems
+    assert len(res.preview) > at.DISCORD_EVENT_LIMIT
+    assert any("will be shortened" in w for w in res.warnings)
+
+
+def test_discord_event_check_keeps_raw_limit():
+    res = at.check_template("a" * 2100, at.DISCORD_EVENT, None)
+    assert not res.ok
+
+
+def test_discord_event_kind_not_offered_elsewhere():
+    from bot.cogs.announcements_cog import KINDS
+    from bot.web.service import ANN_KINDS
+
+    assert at.DISCORD_EVENT not in ANN_KINDS
+    assert at.DISCORD_EVENT not in KINDS
+
+
+def _u16(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def test_fit_description_counts_utf16_units_for_emoji_lines():
+    lines = ["\U0001f7e2 *open slot*"] * 100
+    out = at.fit_description("\n".join(lines))
+    assert _u16(out) <= at.DISCORD_EVENT_LIMIT
+    assert len(out) < at.DISCORD_EVENT_LIMIT  # code points alone would have fit more
+    got = out.split("\n")
+    assert got[-1] == "…"
+    assert got[:-1] == lines[: len(got) - 1]
+
+
+def test_fit_description_hard_cut_never_splits_emoji():
+    out = at.fit_description("\U0001f7e2" * 1500)
+    assert _u16(out) <= at.DISCORD_EVENT_LIMIT
+    assert out.endswith("…")
+    assert set(out[:-1]) == {"\U0001f7e2"}
+    assert len(out) - 1 == 499  # 499 emoji = 998 units, a 500th would need 1000 + the ellipsis
+
+
+def test_discord_event_check_counts_utf16_units_for_the_shorten_warning():
+    res = at.check_template("\U0001f7e2" * 600, at.DISCORD_EVENT, None)
+    assert len(res.preview) < at.DISCORD_EVENT_LIMIT < at.utf16_len(res.preview)
+    assert any("will be shortened" in w for w in res.warnings)
+
+
+def test_discord_event_check_over_max_length_has_no_shorten_warning():
+    res = at.check_template("a" * 2100, at.DISCORD_EVENT, None)
+    assert not res.ok
+    assert not any("will be shortened" in w for w in res.warnings)

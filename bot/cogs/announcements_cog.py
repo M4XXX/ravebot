@@ -67,10 +67,17 @@ class AnnouncementsCog(commands.Cog):
         if self.ctx.maintenance:  # an import replaces the data: no writes until it is done
             logger.debug("announcements: maintenance, skipping cycle")
             return
-        service = self.ctx.announcement_service
-        if service is None:
-            return
-        await service.tick()
+        # Independent ticks: one failing (both services never raise) must not skip the other.
+        for name, service in (
+            ("announcements", self.ctx.announcement_service),
+            ("discord events", self.ctx.discord_event_service),
+        ):
+            if service is None:
+                continue
+            try:
+                await service.tick()
+            except Exception:
+                logger.exception("%s: tick failed", name)
 
     @_announce_loop.before_loop
     async def _before_announce_loop(self) -> None:

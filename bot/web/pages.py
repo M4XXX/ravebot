@@ -1392,7 +1392,9 @@ def _ann_rules_card(
     )
 
 
-def _ann_check_panel(check: TemplateCheck, event) -> str:
+def _ann_check_panel(check: TemplateCheck, event, limit: int = MAX_LENGTH) -> str:
+    """The check result and preview. A ``limit`` below the message limit is one Discord
+    shortens to (the event description), so going over it is a note, not an error."""
     if check.ok:
         verdict = '<p class="msg ok" role="status">The template is valid and can be posted.</p>'
     else:
@@ -1405,15 +1407,20 @@ def _ann_check_panel(check: TemplateCheck, event) -> str:
     if check.warnings:
         warnings = '<ul class="kv">' + "".join(f"<li>{_e(w)}</li>" for w in check.warnings)
         warnings += "</ul>"
-    left = MAX_LENGTH - check.length
-    rest = f"{left} left" if left >= 0 else f"{-left} over"
+    left = limit - check.length
+    if left >= 0:
+        rest = f"{left} left"
+    elif limit < MAX_LENGTH and check.length <= MAX_LENGTH:  # above it, refused instead
+        rest = f"{-left} over, will be shortened"
+    else:
+        rest = f"{-left} over"
     if event is None:
         source = "the sample event (there is no upcoming event)"
     else:
         source = f"the next event: {event.event_id} on {event.date.strftime('%d.%m.%Y')}"
     return (
         f'<div class="sub"><h4>Check</h4>{verdict}{warnings}'
-        f'<p class="muted">{check.length} / {MAX_LENGTH} characters ({rest})</p>'
+        f'<p class="muted">{check.length} / {limit} characters ({rest})</p>'
         f'<p class="muted">Preview filled with {_e(source)}. Times are Discord time codes '
         "(&lt;t:...&gt;); Discord shows them in each reader's time zone.</p>"
         f'<pre class="pv">{_e(check.preview)}</pre></div>'

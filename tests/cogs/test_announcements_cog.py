@@ -38,6 +38,8 @@ def _ctx(admins=frozenset({1})) -> MagicMock:
     ctx.db = MagicMock()
     ctx.announcement_service = MagicMock()
     ctx.announcement_service.tick = AsyncMock()
+    ctx.discord_event_service = MagicMock()
+    ctx.discord_event_service.tick = AsyncMock()
     return ctx
 
 
@@ -304,6 +306,41 @@ async def test_loop_calls_tick() -> None:
     cog = _cog(ctx)
     await cog._announce_cycle()
     ctx.announcement_service.tick.assert_awaited_once()
+    ctx.discord_event_service.tick.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_loop_ticks_announcements_before_discord_events() -> None:
+    ctx = _ctx()
+    order: list[str] = []
+    ctx.announcement_service.tick = AsyncMock(side_effect=lambda: order.append("a"))
+    ctx.discord_event_service.tick = AsyncMock(side_effect=lambda: order.append("d"))
+    await _cog(ctx)._announce_cycle()
+    assert order == ["a", "d"]
+
+
+@pytest.mark.asyncio
+async def test_loop_ticks_discord_events_without_announcement_service() -> None:
+    ctx = _ctx()
+    ctx.announcement_service = None
+    await _cog(ctx)._announce_cycle()
+    ctx.discord_event_service.tick.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_loop_survives_a_failing_announcement_tick() -> None:
+    ctx = _ctx()
+    ctx.announcement_service.tick.side_effect = RuntimeError("boom")
+    await _cog(ctx)._announce_cycle()
+    ctx.discord_event_service.tick.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_loop_survives_a_failing_discord_event_tick() -> None:
+    ctx = _ctx()
+    ctx.discord_event_service.tick.side_effect = RuntimeError("boom")
+    await _cog(ctx)._announce_cycle()
+    ctx.announcement_service.tick.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -313,8 +350,10 @@ async def test_loop_skips_in_maintenance_or_without_service() -> None:
     cog = _cog(ctx)
     await cog._announce_cycle()
     ctx.announcement_service.tick.assert_not_awaited()
+    ctx.discord_event_service.tick.assert_not_awaited()
     ctx.maintenance = None
     ctx.announcement_service = None
+    ctx.discord_event_service = None
     await cog._announce_cycle()
 
 

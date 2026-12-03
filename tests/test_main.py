@@ -860,6 +860,16 @@ async def test_startup_wires_the_poster_feature() -> None:
     assert s.ctx.announcement_service.posters is service
 
 
+async def test_startup_builds_the_discord_event_service() -> None:
+    from bot.services.discord_events import DiscordEventService
+
+    s = _Startup()
+    await s.run()
+    service = s.ctx.discord_event_service
+    assert isinstance(service, DiscordEventService)
+    assert service.posters is s.ctx.poster_service
+
+
 @pytest.mark.asyncio
 async def test_shutdown_closes_the_bot_and_installs_the_stop_handlers() -> None:
     s = _Startup()

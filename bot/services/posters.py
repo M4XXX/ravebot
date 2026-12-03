@@ -38,6 +38,7 @@ from bot.db import posters as db_posters
 from bot.db.posters import Poster
 from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES, EventInfo
+from bot.poster.cover import render_cover
 from bot.poster.data import ASSET_KEYS, PosterData, build_poster_data, input_digest
 from bot.poster.fonts import FontLibrary
 from bot.poster.render import render
@@ -844,6 +845,28 @@ class PosterService:
         inputs = await self._inputs(guild.id, template)
         data = None if event is None else (await self._content(event, inputs))[0]
         return data, inputs.assets, inputs.fonts
+
+    async def cover_for(self, poster_id: int, event: EventInfo) -> bytes | None:
+        """JPEG cover for the Discord event, drawn from the poster version's background.
+
+        None when the stored background copy is gone or there is no server.
+        Database errors are raised.
+        """
+        background = await db_posters.get_background_copy(self.db, poster_id)
+        if background is None:
+            return None
+        guild = self._guild()
+        if guild is None:
+            return None
+        inputs = await self._inputs(guild.id)
+        return await asyncio.to_thread(
+            render_cover,
+            background,
+            event.event_id,
+            event.genre or "",
+            event.location or "",
+            inputs.fonts,
+        )
 
     async def affected_events(self, template: Template) -> int:
         """How many upcoming fully booked events get a new review with this template."""

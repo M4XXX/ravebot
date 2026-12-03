@@ -158,6 +158,8 @@ class BotContext:
     # ScheduleService: schedule rules, defaults and per-event genre/location/note.
     schedule_service: "Any | None" = None
     announcement_service: "Any | None" = None
+    # DiscordEventService: mirrors upcoming events as Discord scheduled events.
+    discord_event_service: "Any | None" = None
     # PosterService: event posters and their review in the DJ management channel.
     poster_service: "Any | None" = None
     # True when the bot runs with the Message Content Intent (posters need it).

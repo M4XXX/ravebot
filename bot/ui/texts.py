@@ -1673,6 +1673,38 @@ def setup_poster_step(
     return "\n".join(lines)
 
 
+def discord_events_summary_line(enabled: bool) -> str:
+    """The Discord events switch, as in the wizard summary."""
+    return f"Discord events: {'on' if enabled else 'off'}"
+
+
+SETUP_DISCORD_EVENTS_QUESTION = (
+    "Optional: should I create a Discord event on the server's Events tab for every "
+    "event with its lineup? Switch it on or off here. Next is always possible."
+)
+SETUP_DISCORD_EVENTS_PERMISSION_OK = "Permission: I may create and edit events."
+SETUP_DISCORD_EVENTS_PERMISSION_MISSING = (
+    "Permission: missing. Give my role the \"Create Events\" or \"Manage Events\" "
+    "permission, otherwise no Discord events are created."
+)
+
+
+def setup_discord_events_step(
+    number: int, total: int, enabled: bool, permission_ok: bool
+) -> str:
+    return "\n".join(
+        [
+            f"**Step {number} of {total}: Discord events**",
+            SETUP_DISCORD_EVENTS_QUESTION,
+            "",
+            f"Discord events: {'on' if enabled else 'off'}",
+            SETUP_DISCORD_EVENTS_PERMISSION_OK
+            if permission_ok
+            else SETUP_DISCORD_EVENTS_PERMISSION_MISSING,
+        ]
+    )
+
+
 def announce_poster_changed(kind: str, on: bool) -> str:
     if on:
         return f"The approved poster is attached to new {kind} announcements."
@@ -1807,3 +1839,50 @@ def poster_review_channel_problem(channel_id: int, reason: str) -> str:
         "A poster review could not be posted: the bot may not send messages or attach "
         f"files in channel <#{channel_id}>."
     )
+
+
+DISCORD_EVENT_PERMISSION_WHAT = (
+    "Discord events are switched on, but the bot may not create scheduled events."
+)
+DISCORD_EVENT_PERMISSION_TODO = (
+    "Give the bot the Manage Events or Create Events permission. The next check creates "
+    "the events."
+)
+DISCORD_EVENT_CREATE_TODO = (
+    "Check that the bot has the Manage Events or Create Events permission. The next check "
+    "tries again."
+)
+DISCORD_EVENT_RECORD_TODO = (
+    "The Discord event exists but could not be saved. Check the database; the next check "
+    "may create a duplicate that you can delete by hand."
+)
+
+
+def discord_event_create_failed(error: Exception) -> str:
+    return f"A Discord event could not be created ({type(error).__name__})."
+
+
+def discord_event_not_recorded(name: str) -> str:
+    return f"The Discord event for {name} was created but could not be saved."
+
+
+DISCORD_EVENT_UPDATE_TODO = (
+    "Check that the bot has the Manage Events permission. The next check tries again."
+)
+
+
+def discord_event_update_failed(name: str, error: Exception) -> str:
+    return f"The Discord event for {name} could not be updated ({type(error).__name__})."
+
+
+def discord_event_delete_failed(name: str, error: Exception) -> str:
+    return f"The Discord event for {name} could not be deleted ({type(error).__name__})."
+
+
+DISCORD_EVENT_COVER_TODO = (
+    "The Discord event goes on without this cover. A new poster version is tried again."
+)
+
+
+def discord_event_cover_refused(name: str) -> str:
+    return f"Discord refused the cover picture for the Discord event of {name}."

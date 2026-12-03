@@ -51,6 +51,7 @@ BOTDATA_TABLES = (
     "manual_events",
     "setup_drafts",
     "schedule_rules",
+    "discord_events",
 )
 
 _PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
@@ -63,6 +64,7 @@ _PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "manual_events": ("page_id",),
     "setup_drafts": ("guild_id",),
     "schedule_rules": ("id",),
+    "discord_events": ("event_id",),
 }
 _EXCLUDED_COLUMNS = {"dj_conversations": {"logo_image"}}
 _WHERE = {"config": " WHERE guild_id <> 0"}

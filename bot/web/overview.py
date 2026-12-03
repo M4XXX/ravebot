@@ -11,6 +11,7 @@ from bot.db import events as db_events
 from bot.guild import home_guild
 from bot.policy import BookingRules, current_rules
 from bot.services import announcement_settings as ann_settings
+from bot.services import discord_event_settings as de_settings
 from bot.services import poster_settings
 from bot.services.lineup import future_events
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -79,6 +80,7 @@ class OverviewFacts:
     rules: BookingRules | None = None
     announcements_on: bool | None = None
     poster_on: bool | None = None
+    discord_events_on: bool | None = None
     permissions: list[Permission] = field(default_factory=list)
 
 
@@ -140,6 +142,11 @@ def check_permissions(guild: Any, settings: ChannelSettings) -> list[Permission]
     return lines
 
 
+def discord_events_permission(guild: Any) -> Permission:
+    """The server-wide permission line for Discord events, listed whether they are on or off."""
+    return Permission("Create Events", "Discord events", de_settings.can_manage_events(guild), ())
+
+
 def _int(raw: str | None) -> int | None:
     try:
         return int(raw) if raw else None
@@ -158,6 +165,7 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
     poster = await poster_settings.load(db, guild.id, getattr(ctx, "poster_intent", False))
     dj_channel = _int(await config.get_value(db, guild.id, DJ_CHANNEL_KEY))
     management = _int(await config.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY))
+    discord_events = await de_settings.load(db, guild.id)
     intents = getattr(bot, "intents", None)
     settings = ChannelSettings(
         dj_channel=dj_channel,
@@ -173,7 +181,8 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
         rules=await current_rules(db, bot),
         announcements_on=announce.general_enabled or announce.start_enabled,
         poster_on=poster.enabled,
-        permissions=check_permissions(guild, settings),
+        discord_events_on=discord_events.enabled,
+        permissions=[*check_permissions(guild, settings), discord_events_permission(guild)],
     )
 
 
@@ -247,6 +256,7 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
         schedule = f"Next event {facts.next_event.strftime('%a %d.%m.%Y')}"
     ann, ann_dot = _switch(facts.announcements_on)
     post, post_dot = _switch(facts.poster_on)
+    de, de_dot = _switch(facts.discord_events_on)
     tiles = [
         Tile("Admins", "/admins", f"{admin_count} with bot commands", None),
         Tile("DJs", "/djs", djs, None),
@@ -254,6 +264,7 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
         Tile("Event overview", "/events", schedule, None),
         Tile("Booking rules", "/booking-rules", _rules_text(facts.rules), None),
         Tile("Announcements", "/announcements", ann, ann_dot),
+        Tile("Discord events", "/discord-events", de, de_dot),
         Tile("Poster", "/poster", post, post_dot),
     ]
     if sync is not None and sync.enabled:

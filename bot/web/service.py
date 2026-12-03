@@ -30,16 +30,19 @@ from bot.notion.models import EventInfo
 from bot.policy import BookingRules, current_rules, parse_rules_form, save_rules
 from bot.results import ActionResult as ActionResult  # re-export; lives in bot.results
 from bot.services import announcement_settings as ann_settings
+from bot.services import discord_event_settings as de_settings
 from bot.services.admin_management import AdminManagementService, clean_name
 from bot.services.admin_registry import AdminRegistry
 from bot.services.announcement_settings import AnnouncementSettings
 from bot.services.announcement_template import (
     DEFAULT_TEMPLATES,
+    DISCORD_EVENT,
     GENERAL,
     START,
     TemplateCheck,
     check_template,
 )
+from bot.services.discord_event_settings import DiscordEventSettings, can_manage_events
 from bot.services.dj_admin import parse_discord_id
 from bot.services.lineup import upcoming_event
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -99,6 +102,9 @@ ANN_EMPTY_WARNING = (
     "The text is empty: saving it resets to the default template. "
     "The preview shows the default template."
 )
+DE_SETTINGS_SAVED = "The Discord events setting is saved."
+DE_TEMPLATE_SAVED = "The Discord event template is saved."
+DE_TEMPLATE_RESET = "The Discord event template is back to the default."
 _OPERATIONS = {
     "upgrade": "The import from Notion is running.",
     "rebuild": "A rebuild from Notion is running.",
@@ -165,6 +171,15 @@ class AnnouncementPageData:
     rules: list[AnnouncementRule]
     event: EventInfo | None
     channel_name: str | None = None
+
+
+@dataclass(frozen=True)
+class DiscordEventsPageData:
+    """What the Discord events page shows; ``event`` fills the preview (None: sample)."""
+
+    settings: DiscordEventSettings
+    permission_ok: bool
+    event: EventInfo | None
 
 
 def ann_template_saved(kind: str) -> str:
@@ -646,6 +661,69 @@ class AdminPageService:
         if not text.strip():
             return ActionResult(True, ann_template_reset(kind))
         message = ann_template_saved(kind)
+        if check.warnings:
+            message += " " + " ".join(check.warnings)
+        return ActionResult(True, message)
+
+    # --- Discord scheduled events ---
+
+    async def discord_events(self) -> DiscordEventsPageData | None:
+        """Setting, permission and the preview event, or None while the bot is not ready."""
+        target = self._ann_target()
+        if target is None:
+            return None
+        return DiscordEventsPageData(
+            settings=await de_settings.load(*target),
+            permission_ok=can_manage_events(home_guild(self._bot)),
+            event=await self._next_event(),
+        )
+
+    async def save_discord_events_enabled(self, raw: dict[str, str]) -> ActionResult:
+        """The on/off switch: the key ``enabled`` present means on."""
+        target = self._ann_target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        wanted = "enabled" in raw
+        try:
+            if (await de_settings.load(*target)).enabled != wanted:
+                await de_settings.set_enabled(*target, wanted)
+        except Exception:
+            logger.exception("Could not save the Discord events setting")
+            return ActionResult(False, ANN_SAVE_FAILED)
+        return ActionResult(True, DE_SETTINGS_SAVED)
+
+    async def check_discord_event_template(self, text: str) -> TemplateCheck:
+        """The same check a save runs, with the next event (or the sample) as preview."""
+        text = normalize_newlines(text)
+        event = await self._next_event()
+        if not text.strip():
+            check = check_template(DEFAULT_TEMPLATES[DISCORD_EVENT], DISCORD_EVENT, event)
+            return TemplateCheck(
+                check.ok, check.problems, [ANN_EMPTY_WARNING, *check.warnings],
+                check.length, check.preview,
+            )
+        sample = check_template(text, DISCORD_EVENT, None)
+        if event is None:
+            return sample
+        return _merge_checks(check_template(text, DISCORD_EVENT, event), sample)
+
+    async def save_discord_event_template(self, text: str) -> ActionResult:
+        """Check and store the template; an invalid one is refused, empty text resets it."""
+        target = self._ann_target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        text = normalize_newlines(text)
+        event = await self._next_event()
+        try:
+            check = await de_settings.save_template(*target, text, event=event)
+        except Exception:
+            logger.exception("Could not save the Discord event template")
+            return ActionResult(False, ANN_SAVE_FAILED)
+        if not check.ok:
+            return ActionResult(False, "The template was not saved: " + " ".join(check.problems))
+        if not text.strip():
+            return ActionResult(True, DE_TEMPLATE_RESET)
+        message = DE_TEMPLATE_SAVED
         if check.warnings:
             message += " " + " ".join(check.warnings)
         return ActionResult(True, message)

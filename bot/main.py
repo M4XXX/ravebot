@@ -423,6 +423,12 @@ async def main() -> None:
         bot, ctx.db, ctx.log_service, posters=ctx.poster_service, ctx=ctx
     )
 
+    from bot.services.discord_events import DiscordEventService
+
+    ctx.discord_event_service = DiscordEventService(
+        bot, ctx.db, ctx.log_service, posters=ctx.poster_service, ctx=ctx
+    )
+
     # Story 5.1: init OutreachService after log_service is ready
     from bot.services.outreach import OutreachService
     ctx.outreach_service = OutreachService(

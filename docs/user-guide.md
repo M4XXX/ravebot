@@ -421,7 +421,8 @@ Run `/setup` in the channel where you want to set up (admins only). The bot post
 8. **Announcement channel (optional).** Pick the channel for event announcements. Skip it or press **Clear** to keep announcements off. See [7.11](#711-event-announcements).
 9. **Event posters (optional).** Pick the poster image channel (text or announcement channel) and switch posters on with the **Posters** button. The step lists what is still missing (DJ Management channel, image channel, Message Content Intent, channel permissions); **Next** always works, and posters start once everything is met. When you set the channel or switch posters on, the bot starts reading the image channel at once. See [7.12](#712-event-posters).
 10. **Booking rules.** Two switches and two numbers: the slot limit per DJ and event, and the cancellation cutoff. Press a toggle button to switch a rule on or off and **Change** to set the numbers. See [7.10](#710-booking-rules).
-11. **Summary.** Lists everything (including the DJ Management channel, the announcement and poster settings and the booking rules). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
+11. **Discord events (optional).** Switch Discord events on or off. The step shows whether the bot has the Create Events or Manage Events permission. See [7.13](#713-discord-events).
+12. **Summary.** Lists everything (including the DJ Management channel, the announcement and poster settings, the booking rules and the Discord events switch). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
 
 Nothing is stored until Activate. Defaults: 6 slots, 20:00, 60 minutes, scheduling on, every 7 days, first event as soon as the interval allows, 6 events ahead, invites on, 14 days before, 12 hours wait, booking rules on (2 slots per DJ and event, cancellation closes 60 minutes before the start).
 
@@ -509,8 +510,8 @@ A small web page to manage admins, DJs, the schedule, booking rules, announcemen
 
 **The landing page.** It shows, from top to bottom:
 - **Warning bars** (only when something needs you): the Notion databases were not found (**Create new databases**, see 2.7), the one-time Notion import has not run, open conflicts or warnings, or the last sync failed (these three link to **Notion sync**).
-- **The server panel** with the server icon, name and ID, and a checklist of what the bot may do. Each line is green when the bot has the permission in every channel that needs it and red when not; hover over a red line to see the channel that lacks it. The lines are: View channels, Send messages, Embed links, Attach files (only while posters are on), Read history, Manage messages (deletes duplicated messages) and Members access (needed to find DJs; enable the Server Members Intent, see [section 1](#1-prerequisites)). A line whose channels are not set yet is left out.
-- **Tiles**, each a link to its page with a status line: **Admins**, **DJs**, **Schedule**, **Event overview**, **Booking rules**, **Announcements**, **Poster**, **Notion sync** (only with Notion set up) and **Data & backup**. On a phone, tiles and the checklist become one column.
+- **The server panel** with the server icon, name and ID, and a checklist of what the bot may do. Each line is green when the bot has the permission in every channel that needs it and red when not; hover over a red line to see the channel that lacks it. The lines are: View channels, Send messages, Embed links, Attach files (only while posters are on), Read history, Manage messages (deletes duplicated messages), Members access (needed to find DJs; enable the Server Members Intent, see [section 1](#1-prerequisites)) and Create Events (server-wide, needed for Discord events, see 7.13; always listed, whether Discord events are on or off). A line whose channels are not set yet is left out.
+- **Tiles**, each a link to its page with a status line: **Admins**, **DJs**, **Schedule**, **Event overview**, **Booking rules**, **Announcements**, **Discord events**, **Poster**, **Notion sync** (only with Notion set up) and **Data & backup**. On a phone, tiles and the checklist become one column.
 
 **Admins** (`/admins`): add an admin by Discord user ID (17 to 20 digits) at the top, then the list. The ID does not have to be a server member. Bot accounts are refused ("Bots cannot be admins."). An added admin can use every admin command, including `/setup`. The owners from `ADMIN_USER_IDS` cannot be removed here, and they are the only ones who can manage admins with the `/admins` commands (see 7.3). While the bot is active, adding or removing an admin writes an entry to the admin log channel; for changes made on the page it says "the admin page".
 
@@ -518,7 +519,7 @@ A small web page to manage admins, DJs, the schedule, booking rules, announcemen
 
 **Notion sync** (`/sync`, always reachable): an explanation of the sync, when the last sync ran, how many changes wait for Notion and since when, the last error, and the open conflicts and warnings. Per conflict choose **Keep Postgres** or **Keep Notion**; per warning choose **Resync Postgres to Notion** (see 2.9). **Resync all to Notion** and **Rebuild from Notion** are at the bottom (see 2.11). **Retry the import from Notion** appears when the import after an update failed, also while the Notion databases cannot be reached. The result of each action is shown on the page where you pressed it.
 
-**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11) and **Poster** (7.12) have their own pages. **Log out** clears the cookie in your browser only. Every sub page has a back link at the top left and a **← Back** button at the bottom left; both go to the same place (the overview, or the parent page such as the DJ list or Announcements).
+**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11), **Poster** (7.12) and **Discord events** (7.13) have their own pages. **Log out** clears the cookie in your browser only. Every sub page has a back link at the top left and a **← Back** button at the bottom left; both go to the same place (the overview, or the parent page such as the DJ list or Announcements).
 
 **Event overview** (`/events`): all upcoming events as a table, one row per event with date, event, status (`Full` or `n open`), genre, location, one column per slot and the note.
 - **Scheduled events** come first, in one table: the slot columns carry the slot times in their header and the DJ names in the cells.
@@ -703,6 +704,18 @@ Only admins can press the buttons; others get a private refusal.
 | `/announcements poster kind state` | Switches the poster for general or start announcements. |
 
 The same settings and the template editor are on the Poster page of the admin page.
+
+### 7.13 Discord events
+
+The bot can add every fully booked event to the server's **Events** tab as a Discord scheduled event (an external event with the start and end time, the location and a description). It is off by default.
+
+**Switch.** Turn it on or off in the optional **Discord events** step of `/setup` or on the **Discord events** page of the [admin page](#77-the-admin-page) (`/discord-events`, tile **Discord events** on the landing page). Off stops all work: the bot creates no new Discord events and does not edit or delete existing ones (they stay as they are).
+
+**Permission.** The bot needs the server-wide **Create Events** or **Manage Events** permission: Server Settings, Roles, the bot's role. The landing page lists it as **Create Events**, and the Discord events page and the `/setup` step show whether it is granted, with the same hint. The bot only edits and deletes its own events.
+
+**What happens.** A Discord event is created once every slot of an event is booked, not earlier. It follows changes of the event and the lineup; a slot that becomes free again is shown as open in the description. A canceled or deleted event deletes its Discord event. A Discord event deleted by hand is not created again. Once the event's poster is approved (see 7.12), it becomes the cover picture; until then, and while posters are off, the Discord event has no cover.
+
+**Template.** The Discord events page holds the description template, edited like the announcement templates (see 7.11): the same placeholders except `{now_playing}`, `{next_up}` and `{status}`, the general announcement text as default, **Check and preview** (shows the filled text and its length as `x / 1000`), **Save** (always checks first and refuses an invalid template) and **Reset to default** (an empty text means the default). Discord allows 1000 characters in an event description: a longer filled text is shortened by cutting whole lineup lines from the end and adding a `…` line, and the check warns when this happens for the preview.
 
 ---
 
