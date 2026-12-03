@@ -1082,6 +1082,32 @@ async def test_login_script_is_public_and_only_the_password_toggle() -> None:
     assert post.status in (303, 405)
 
 
+async def test_tab_icon_is_the_placeholder_without_a_server_icon() -> None:
+    async with make_client() as client:
+        resp = await client.get("/icon", allow_redirects=False)
+        body = await resp.read()
+        page = await (await client.get("/login")).text()
+    assert resp.status == 200 and resp.content_type == "image/png"
+    assert body.startswith(b"\x89PNG")
+    assert '<link rel="icon" href="/icon">' in page
+
+
+async def test_tab_icon_redirects_to_the_server_icon() -> None:
+    service = FakeService()
+    service.server_info = lambda: ServerInfo(
+        1, "Rave Galaxy", "https://cdn.discordapp.com/icons/1/abc.png?size=1024"
+    )
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(service=service, sessions=sessions) as client:
+        resp = await client.get("/icon", headers=headers, allow_redirects=False)
+        anon = await client.get("/icon", allow_redirects=False)
+    assert resp.status == 302
+    assert resp.headers["Location"] == "https://cdn.discordapp.com/icons/1/abc.png?size=64"
+    # Not logged in: only the placeholder, no CDN URL (it holds the server ID).
+    assert anon.status == 200 and anon.content_type == "image/png"
+
+
 async def test_every_sub_page_has_the_top_bar_and_back_link() -> None:
     sessions = SessionManager(secret=b"k" * 32)
     headers, _ = _auth(sessions)

@@ -39,6 +39,7 @@ _BRAND = "Rave<span>Bot</span>&nbsp;Admin&nbsp;Page"
 _AVATAR_VARIANTS = ("", " b", " c")
 FORMS_SCRIPT = "/static/admin-forms.js"
 LOGIN_SCRIPT = "/static/login.js"
+ICON_PATH = "/icon"
 
 CSS = """
 *{box-sizing:border-box}
@@ -292,6 +293,7 @@ def _page(body: str, script: str = FORMS_SCRIPT) -> str:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="referrer" content="no-referrer">'
+        f'<link rel="icon" href="{ICON_PATH}">'
         f"<title>RaveBot Admin Page</title><style>{CSS}</style>"
         f'<script src="{script}" defer></script></head>'
         f'<body><main class="space">{body}</main></body></html>'

@@ -19,6 +19,7 @@ import asyncio
 import datetime
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
@@ -47,6 +48,7 @@ from bot.web.overview import (
 )
 from bot.web.pages import (
     FORMS_SCRIPT,
+    ICON_PATH,
     LOGIN_SCRIPT,
     issue_choice_ok,
     render_announcements,
@@ -158,6 +160,8 @@ SECURITY_HEADERS = {
 _PUBLIC = {
     ("GET", "/login"), ("HEAD", "/login"), ("POST", "/login"),
     ("GET", LOGIN_SCRIPT), ("HEAD", LOGIN_SCRIPT),
+    ("GET", ICON_PATH), ("HEAD", ICON_PATH),
+    ("GET", "/favicon.ico"), ("HEAD", "/favicon.ico"),
 }
 _STATIC = Path(__file__).resolve().parent / "static"
 _SAFE_METHODS = {"GET", "HEAD"}
@@ -340,6 +344,7 @@ def create_app(
     fail_delay: float = 0.5,
 ) -> web.Application:
     """Build the admin page app. ``service`` is an ``AdminPageService`` (or a compatible fake)."""
+    placeholder_icon = (_STATIC / "icon.png").read_bytes()
     sessions = sessions if sessions is not None else SessionManager()
     throttle = throttle if throttle is not None else LoginThrottle()
 
@@ -375,6 +380,24 @@ def create_app(
             message,
         )
         return _html(page, status)
+
+    async def get_icon(request: web.Request) -> web.Response:
+        """The tab icon: the server's icon for a logged-in admin when it has one, else the
+        RaveBot placeholder. Without a session the placeholder is all anyone gets, so the
+        public route does not reveal the server (the CDN URL holds the server ID)."""
+        getter = getattr(service, "server_info", None)
+        info = getter() if callable(getter) and request["session"] is not None else None
+        icon_url = getattr(info, "icon_url", None)
+        if icon_url:
+            url = re.sub(r"([?&])size=\d+", "", icon_url).rstrip("?&")
+            url += ("&" if "?" in url else "?") + "size=64"
+            return web.Response(
+                status=302, headers={"Location": url, "Cache-Control": "private, max-age=300"}
+            )
+        return web.Response(
+            body=placeholder_icon, content_type="image/png",
+            headers={"Cache-Control": "private, max-age=300"},
+        )
 
     async def get_login(request: web.Request) -> web.Response:
         if request["session"] is not None:
@@ -1035,6 +1058,8 @@ def create_app(
         middlewares=[security_middleware, session_middleware], client_max_size=MAX_BACKUP
     )
     app.router.add_get("/login", get_login)
+    app.router.add_get(ICON_PATH, get_icon)
+    app.router.add_get("/favicon.ico", get_icon)
     for path in (FORMS_SCRIPT, LOGIN_SCRIPT):
         app.router.add_get(path, _script_handler(path))
     app.router.add_post("/login", post_login)

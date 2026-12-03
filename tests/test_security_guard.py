@@ -154,6 +154,11 @@ async def test_every_admin_page_route_needs_a_login() -> None:
                 resp = await client.get(raw, allow_redirects=False)
                 assert resp.status == 200 and resp.content_type == "text/javascript"
                 continue
+            if raw in ("/icon", "/favicon.ico"):
+                # Public on purpose: the tab icon, shown on the login page too.
+                resp = await client.get(raw, allow_redirects=False)
+                assert resp.status in (200, 302)
+                continue
             path = raw.replace("{id}", "1").replace("{uid}", "x")
             resp = await client.request(
                 route.method, path, data={"csrf": "x"}, allow_redirects=False
