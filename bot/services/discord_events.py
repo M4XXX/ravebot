@@ -94,6 +94,9 @@ class DiscordEventService:
         self.ctx = ctx
         self._lock = asyncio.Lock()
         self._reported: set[tuple[Any, ...]] = set()
+        # Events created on Discord in this process whose row could not be saved yet:
+        # {event id: Discord event id}. Never recreated; set_created is retried each tick.
+        self._unrecorded: dict[str, int] = {}
 
     async def tick(self, now: datetime.datetime | None = None) -> None:
         """Create due Discord events; never raises."""
@@ -118,16 +121,22 @@ class DiscordEventService:
                 texts.DISCORD_EVENT_PERMISSION_TODO,
             )
             return
+        self._reported.discard(("permission",))  # losing it again logs again
         rows = await self._read_rows()
         events = await db_events.list_events(self.db)
         for event in events:
             await self._tick_event(guild, settings.template, event, rows, now)
+        present = {e.page_id for e in events}
+        for event_id in [i for i in self._unrecorded if i not in present]:
+            del self._unrecorded[event_id]  # the bot event is gone: nothing to record
 
     async def _read_rows(self) -> dict[str, db_discord_events.DiscordEventRow]:
         """Rows by event id; a leftover claim is stale (ticks are serialised): dropped."""
         rows: dict[str, db_discord_events.DiscordEventRow] = {}
         for row in await db_discord_events.list_rows(self.db):
-            if row.state == db_discord_events.CLAIMED:
+            if row.state == db_discord_events.CLAIMED and row.event_id in self._unrecorded:
+                rows[row.event_id] = row  # created on Discord by this process: not stale
+            elif row.state == db_discord_events.CLAIMED:
                 await db_discord_events.delete_row(self.db, row.event_id)
             else:
                 rows[row.event_id] = row
@@ -142,7 +151,10 @@ class DiscordEventService:
         now: datetime.datetime,
     ) -> None:
         try:
-            if event.page_id not in rows:
+            if event.page_id in self._unrecorded:
+                fields = build_fields(event, template, now)
+                await self._record(event, self._unrecorded[event.page_id], fields)
+            elif event.page_id not in rows:
                 await self._create(guild, template, event, now)
         except Exception:
             logger.exception("DiscordEventService: event %s failed", event.page_id)
@@ -174,27 +186,37 @@ class DiscordEventService:
         except Exception as exc:
             logger.warning("DiscordEventService: create failed for %s", event.page_id,
                            exc_info=True)
-            await db_discord_events.delete_row(self.db, event.page_id)
+            try:
+                await db_discord_events.delete_row(self.db, event.page_id)
+            except Exception:
+                logger.exception("DiscordEventService: could not release the claim")
             await self._report(
                 ("create", type(exc).__name__), texts.discord_event_create_failed(exc),
                 texts.DISCORD_EVENT_CREATE_TODO,
             )
             return
+        await self._record(event, discord_event.id, fields)
+
+    async def _record(self, event: EventInfo, discord_event_id: int, fields: EventFields) -> None:
+        """Save the created Discord event; on failure remember it so it is never recreated."""
         try:
             await db_discord_events.set_created(
-                self.db, event.page_id, discord_event.id, fields_digest(fields, None), None
+                self.db, event.page_id, discord_event_id, fields_digest(fields, None), None
             )
         except Exception:
-            # The only duplicate risk: the Discord event exists but is not recorded.
+            # The Discord event exists but is not recorded: retried on every tick.
+            self._unrecorded[event.page_id] = discord_event_id
             logger.exception(
                 "DiscordEventService: Discord event %s for %s was created but not recorded",
-                discord_event.id, event.page_id,
+                discord_event_id, event.page_id,
             )
             await self._report(
                 ("record", event.page_id),
                 texts.discord_event_not_recorded(event.event_id),
                 texts.DISCORD_EVENT_RECORD_TODO,
             )
+        else:
+            self._unrecorded.pop(event.page_id, None)
 
     async def _report(self, key: tuple[Any, ...], what: str, todo: str) -> None:
         """One admin log entry per cause per process."""

@@ -225,6 +225,69 @@ async def test_set_created_failure_is_reported_and_never_raises(env):
     assert env.log.log_attention.await_count == 1
 
 
+async def test_unrecorded_event_is_not_recreated_and_is_recorded_later(env):
+    env.set_created_error = RuntimeError("db down")
+    env.events(full_event())
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    assert len(env.created) == 1
+    assert env.rows["page-1"].state == de_db.CLAIMED
+    assert env.log.log_attention.await_count == 1
+    env.set_created_error = None
+    await env.service.tick(NOW)
+    assert len(env.created) == 1
+    assert env.rows["page-1"].state == de_db.CREATED
+    assert env.rows["page-1"].discord_event_id == 900
+    await env.service.tick(NOW)
+    assert len(env.created) == 1
+    assert env.service._unrecorded == {}
+
+
+async def test_unrecorded_entry_is_dropped_when_event_disappears(env):
+    env.set_created_error = RuntimeError("db down")
+    env.events(full_event())
+    await env.service.tick(NOW)
+    env.events()
+    await env.service.tick(NOW)
+    assert env.service._unrecorded == {}
+
+
+async def test_restart_deletes_stale_claim_and_retries(env):
+    env.set_created_error = RuntimeError("db down")
+    env.events(full_event())
+    await env.service.tick(NOW)
+    env.set_created_error = None
+    restarted = de.DiscordEventService(env.bot, MagicMock(), env.log, ctx=env.ctx)
+    await restarted.tick(NOW)
+    assert len(env.created) == 2
+    assert env.rows["page-1"].state == de_db.CREATED
+
+
+async def test_delete_failure_still_reports_create_failure(env, monkeypatch):
+    env.create_error = _forbidden()
+
+    async def broken_delete(db, event_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr("bot.services.discord_events.db_discord_events.delete_row", broken_delete)
+    env.events(full_event())
+    await env.service.tick(NOW)
+    assert env.log.log_attention.await_count == 1
+
+
+async def test_permission_loss_logs_again_after_regaining(env):
+    env.events(full_event())
+    env.can_manage = False
+    await env.service.tick(NOW)
+    env.can_manage = True
+    env.events()
+    await env.service.tick(NOW)
+    env.can_manage = False
+    await env.service.tick(NOW)
+    assert env.log.log_attention.await_count == 2
+
+
 async def test_tick_never_raises(env):
     fake_events.list_events = AsyncMock(side_effect=RuntimeError("x"))
     await env.service.tick(NOW)
