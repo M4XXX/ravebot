@@ -290,14 +290,17 @@ def _open(
         return None
 
 
-def _background(data: bytes | None, darken: int) -> Image.Image:
-    image = _open(data, BACKGROUND_MAX_PIXELS, CANVAS)
+def _background(
+    data: bytes | None, darken: int, size: tuple[int, int] = CANVAS
+) -> Image.Image:
+    """Background filled and centre-cropped to size (default: the poster canvas)."""
+    image = _open(data, BACKGROUND_MAX_PIXELS, size)
     if image is None:
-        canvas = Image.new("RGB", CANVAS, FALLBACK_BACKGROUND)
+        canvas = Image.new("RGB", size, FALLBACK_BACKGROUND)
     else:
-        canvas = ImageOps.fit(image.convert("RGB"), CANVAS, Image.Resampling.LANCZOS)
+        canvas = ImageOps.fit(image.convert("RGB"), size, Image.Resampling.LANCZOS)
     if darken > 0:
-        canvas = Image.blend(canvas, Image.new("RGB", CANVAS, (0, 0, 0)), darken / 100)
+        canvas = Image.blend(canvas, Image.new("RGB", size, (0, 0, 0)), darken / 100)
     return canvas
 
 
