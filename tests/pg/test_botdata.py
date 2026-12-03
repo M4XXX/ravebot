@@ -82,3 +82,22 @@ async def test_insert_after_restore_gets_fresh_id(pool) -> None:
         " VALUES (7, 'location', 'Club', 1, '2026-01-02') RETURNING id"
     )
     assert new_id == 6
+
+
+async def test_discord_events_are_bot_data(pool) -> None:
+    await pool.execute(
+        "INSERT INTO discord_events (event_id, discord_event_id, state, digest, poster_id)"
+        " VALUES ('E1', 55, 'created', 'abc', 3)"
+    )
+    table, row = (await botdata_rows(pool))["discord_events:E1"]
+    assert table == "discord_events"
+    assert row["discord_event_id"] == 55 and row["state"] == "created"
+    page = {"id": "pg9", "properties": {
+        "Key": {"title": [{"plain_text": "discord_events:E1"}]},
+        "Table": {"select": {"name": table}},
+        "Payload": {"rich_text": [{"plain_text": __import__("json").dumps(row)}]},
+    }}
+    await pool.execute("DELETE FROM discord_events")
+    async with pool.acquire() as conn:
+        assert await restore_botdata(conn, [page]) == 1
+    assert await pool.fetchval("SELECT digest FROM discord_events WHERE event_id='E1'") == "abc"

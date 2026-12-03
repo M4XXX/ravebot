@@ -9,7 +9,7 @@ TABLES = (
     "manual_events, events, notion_mirror, notion_outbox, sync_issues, schedule_rules, "
     "management_lineup_messages, dj_channel_lineup_posts, dm_menus, announcement_rules, "
     "announcement_posts, poster_templates, poster_assets, poster_backgrounds, posters, "
-    "poster_votes"
+    "poster_votes, discord_events"
 )
 
 
