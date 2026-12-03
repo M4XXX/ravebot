@@ -4,13 +4,17 @@ One `tick` is a pipeline: gates (server active, setting on, no maintenance, perm
 then the reads (rows, events), then two passes. Creation: a fully booked upcoming event
 without a row is claimed, created on Discord and recorded. Ticks are serialised by a
 lock, so a row still `claimed` when a tick starts is stale: it is deleted and creation
-retried. A failed Discord call deletes the claim so a later tick retries. Follow-up: each
-`created` row is edited when its digest changed (no start time while running, nothing
-after the end), or deleted with its Discord event once the bot event is canceled or
-gone. Before any edit or delete the Discord event is fetched: one that is missing or was
-not created by the bot marks the row `gone`, and a `gone` row is never touched again.
-The cover follows the poster approval like the announcement picture. Nothing here raises
-into the caller.
+retried. Before creating, the gateway cache is searched for exactly one live Discord
+event of the bot with the same name and start that no row references: an earlier attempt
+that reached Discord (a crash, an ambiguous failure, a restore) is adopted, not
+duplicated, and edited once with the wanted cover. A failed Discord call deletes the claim
+so a later tick retries. Follow-up: each `created` row is edited when its digest changed
+(no start time once Discord runs the event, nothing after the end), or deleted with its
+Discord event once the bot event is canceled or gone. Before any edit or delete the
+Discord event is fetched: one that is missing, over or not created by the bot marks the
+row `gone`, and a `gone` row is never touched again. The cover follows the poster approval
+like the announcement picture; a cover Discord refuses is left out (once per version).
+Nothing here raises into the caller.
 """
 import asyncio
 import datetime
@@ -110,10 +114,15 @@ class DiscordEventService:
         self._lock = asyncio.Lock()
         self._reported: set[tuple[Any, ...]] = set()
         self._poster_logged: set[tuple[Any, ...]] = set()
-        self._posters_on = False  # read once per tick
+        self._posters_on: bool | None = False  # read once per tick; None: unreadable
         # Events created on Discord in this process whose row could not be saved yet,
         # by event id. Never recreated; set_created is retried each tick.
         self._unrecorded: dict[str, _Created] = {}
+        # (event id, poster version) whose cover Discord refused: treated as no cover
+        self._refused_covers: set[tuple[str, int]] = set()
+        # Event ids of adopted Discord events whose cover is not known yet: the next
+        # edit always sends the wanted cover (or None)
+        self._cover_unknown: set[str] = set()
 
     async def tick(self, now: datetime.datetime | None = None) -> None:
         """Create, update and delete Discord events; never raises."""
@@ -144,11 +153,13 @@ class DiscordEventService:
         all_events = await db_events.list_events(self.db, include_past=True)
         known = {e.page_id: e for e in all_events}
         events = await db_events.list_events(self.db)
+        referenced = {r.discord_event_id for r in rows.values() if r.discord_event_id}
+        referenced |= {c.discord_event_id for c in self._unrecorded.values()}
         for event in events:
             if event.page_id in rows or event.page_id in self._unrecorded:
                 continue
             try:
-                await self._create(guild, settings.template, event, now)
+                await self._create(guild, settings.template, event, now, referenced)
             except Exception:
                 logger.exception("DiscordEventService: event %s failed", event.page_id)
         for event_id in list(self._unrecorded):
@@ -179,8 +190,15 @@ class DiscordEventService:
     # --- creation -----------------------------------------------------------------
 
     async def _create(
-        self, guild: Any, template: str, event: EventInfo, now: datetime.datetime
+        self,
+        guild: Any,
+        template: str,
+        event: EventInfo,
+        now: datetime.datetime,
+        referenced: set[int],
     ) -> None:
+        """Create the Discord event (or adopt an earlier one); `referenced` holds the
+        Discord event ids that rows already link to and grows with each new link."""
         if event.status == STATUS_CANCELED or event.status in FINISHED_STATUSES:
             return
         if not is_fully_booked(event):
@@ -190,19 +208,24 @@ class DiscordEventService:
             return
         if not await db_discord_events.claim(self.db, event.page_id):
             return
+        adoptable = self._adoptable(guild, fields, referenced)
+        if adoptable is not None:
+            referenced.add(adoptable.id)
+            await self._adopt(guild, template, event, adoptable, fields, now)
+            return
         poster_id, image = await self._cover_choice(event, None)
-        cover: dict[str, Any] = {} if image is None else {"image": image}
         try:
-            discord_event = await guild.create_scheduled_event(
-                name=fields.name,
-                scheduled_start_time=fields.start,
-                scheduled_end_time=fields.end,
-                entity_type=disnake.GuildScheduledEventEntityType.external,
-                entity_metadata=disnake.GuildScheduledEventMetadata(location=fields.location),
-                privacy_level=disnake.GuildScheduledEventPrivacyLevel.guild_only,
-                description=fields.description,
-                **cover,
-            )
+            try:
+                discord_event = await self._create_event(guild, fields, image)
+            except disnake.HTTPException as exc:
+                if image is None or exc.status != 400:
+                    raise
+                logger.warning("DiscordEventService: cover refused for %s, created without",
+                               event.page_id, exc_info=True)
+                discord_event = await self._create_event(guild, fields, None)
+                assert poster_id is not None
+                await self._cover_refused(event, poster_id)
+                poster_id = None
         except Exception as exc:
             logger.warning("DiscordEventService: create failed for %s", event.page_id,
                            exc_info=True)
@@ -215,7 +238,62 @@ class DiscordEventService:
                 texts.DISCORD_EVENT_CREATE_TODO,
             )
             return
+        referenced.add(discord_event.id)
         await self._record(event, _Created(discord_event.id, fields, poster_id))
+
+    @staticmethod
+    async def _create_event(guild: Any, fields: EventFields, image: bytes | None) -> Any:
+        cover: dict[str, Any] = {} if image is None else {"image": image}
+        return await guild.create_scheduled_event(
+            name=fields.name,
+            scheduled_start_time=fields.start,
+            scheduled_end_time=fields.end,
+            entity_type=disnake.GuildScheduledEventEntityType.external,
+            entity_metadata=disnake.GuildScheduledEventMetadata(location=fields.location),
+            privacy_level=disnake.GuildScheduledEventPrivacyLevel.guild_only,
+            description=fields.description,
+            **cover,
+        )
+
+    def _adoptable(self, guild: Any, fields: EventFields, referenced: set[int]) -> Any:
+        """The one live Discord event of the bot in the gateway cache (no API call) with
+        this name and start that no row links to, else None (also when several match)."""
+        live = (
+            disnake.GuildScheduledEventStatus.scheduled,
+            disnake.GuildScheduledEventStatus.active,
+        )
+        matches = [
+            e for e in guild.scheduled_events
+            if e.creator_id == self.bot.user.id
+            and e.status in live
+            and e.name == fields.name
+            and e.scheduled_start_time == fields.start
+            and e.id not in referenced
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    async def _adopt(
+        self,
+        guild: Any,
+        template: str,
+        event: EventInfo,
+        discord_event: Any,
+        fields: EventFields,
+        now: datetime.datetime,
+    ) -> None:
+        """Link an earlier attempt's Discord event instead of creating a duplicate, then
+        edit it once with the wanted cover (its cover is unknown)."""
+        logger.info("DiscordEventService: adopting Discord event %s for %s",
+                    discord_event.id, event.page_id)
+        self._cover_unknown.add(event.page_id)
+        await self._record(event, _Created(discord_event.id, fields, None))
+        if event.page_id in self._unrecorded:
+            return  # the edit waits until the row is saved
+        row = db_discord_events.DiscordEventRow(
+            event.page_id, discord_event.id, db_discord_events.CREATED,
+            fields_digest(fields, None), None,
+        )
+        await self._update(guild, template, event, row, now)
 
     async def _record(self, event: EventInfo, created: _Created) -> None:
         """Save the created Discord event; on failure remember it so it is never recreated.
@@ -289,23 +367,44 @@ class DiscordEventService:
         fields = build_fields(event, template, now)
         wanted, image = await self._cover_choice(event, row)
         new_digest = fields_digest(fields, wanted)
-        if new_digest == row.digest:
+        cover_unknown = row.event_id in self._cover_unknown
+        if new_digest == row.digest and not cover_unknown:
             return
-        changes: dict[str, Any] = {
-            "name": fields.name,
-            "scheduled_end_time": fields.end,
-            "entity_metadata": disnake.GuildScheduledEventMetadata(location=fields.location),
-            "description": fields.description,
-        }
-        if fields.start > now:  # Discord refuses a new start once the event runs
-            changes["scheduled_start_time"] = fields.start
-        if wanted != row.poster_id:
-            changes["image"] = image  # None removes the cover
+        refused: int | None = None
         try:
             discord_event = await self._own_event(guild, row.event_id, row.discord_event_id)
             if discord_event is None:
                 return
-            await discord_event.edit(**changes)
+            changes: dict[str, Any] = {
+                "name": fields.name,
+                "scheduled_end_time": fields.end,
+                "entity_metadata": disnake.GuildScheduledEventMetadata(
+                    location=fields.location
+                ),
+                "description": fields.description,
+            }
+            # Discord refuses a new start once it runs the event
+            if (
+                discord_event.status == disnake.GuildScheduledEventStatus.scheduled
+                and fields.start > now
+            ):
+                changes["scheduled_start_time"] = fields.start
+            if cover_unknown or wanted != row.poster_id:
+                changes["image"] = image  # None removes the cover
+            try:
+                await discord_event.edit(**changes)
+            except disnake.HTTPException as exc:
+                if image is None or exc.status != 400:
+                    raise
+                logger.warning("DiscordEventService: cover refused for %s, edited without",
+                               row.event_id, exc_info=True)
+                if cover_unknown or row.poster_id is not None:
+                    changes["image"] = None  # the old cover goes too
+                else:
+                    del changes["image"]
+                await discord_event.edit(**changes)
+                refused, wanted = wanted, None
+                new_digest = fields_digest(fields, None)
         except disnake.NotFound:
             await self._mark_gone(row.event_id, row.discord_event_id)
             return
@@ -319,6 +418,9 @@ class DiscordEventService:
             )
             return
         await db_discord_events.set_edited(self.db, row.event_id, new_digest, wanted)
+        self._cover_unknown.discard(row.event_id)
+        if refused is not None:
+            await self._cover_refused(event, refused)
 
     async def _delete(self, guild: Any, event_id: str, name: str, discord_event_id: int) -> bool:
         """Delete the Discord event and the row. True when done (also when the Discord
@@ -366,17 +468,28 @@ class DiscordEventService:
         )
         await db_discord_events.set_state(self.db, event_id, db_discord_events.GONE)
         self._unrecorded.pop(event_id, None)
+        self._cover_unknown.discard(event_id)
+
+    async def _cover_refused(self, event: EventInfo, poster_id: int) -> None:
+        """Discord refused this cover: the version counts as having none from now on."""
+        self._refused_covers.add((event.page_id, poster_id))
+        await self._report(
+            ("cover", event.page_id, poster_id),
+            texts.discord_event_cover_refused(event.event_id),
+            texts.DISCORD_EVENT_COVER_TODO,
+        )
 
     # --- cover ----------------------------------------------------------------------
 
-    async def _load_posters_on(self, guild_id: int) -> bool:
+    async def _load_posters_on(self, guild_id: int) -> bool | None:
+        """Whether posters are on; None when the settings cannot be read."""
         if self.posters is None:
             return False
         try:
             settings = await poster_settings.load(self.db, guild_id, False)
         except Exception:
             self._poster_problem(("settings",), "loading the poster settings")
-            return False
+            return None
         self._poster_logged.discard(("settings",))
         return settings.enabled
 
@@ -389,18 +502,14 @@ class DiscordEventService:
         Like the announcement picture: a version is added only while approved, fresh and
         its review open, and asked again right before. Unlike there, a shown version is
         kept only while it is the newest: a new version removes the cover until it is
-        approved. Poster feature off (or its settings unreadable): nothing is added, an
-        approved cover stays, an unapproved one goes. A poster error changes nothing."""
+        approved. Poster feature off: no cover (a shown one is removed). A poster error,
+        unreadable poster settings included, changes nothing."""
         shown_id = None if row is None else row.poster_id
-        if self.posters is None:
+        if self.posters is None or self._posters_on is None:
             return shown_id, None
+        if not self._posters_on:
+            return None, None
         try:
-            if not self._posters_on:
-                if shown_id is None:
-                    return None, None
-                shown = await self.posters.state_for(event, shown_id)
-                self._poster_logged.discard(("state", event.page_id))
-                return (shown_id if shown is not None and shown.approved else None), None
             latest = await self.posters.state_for(event)
         except Exception:
             self._poster_problem(("state", event.page_id), f"poster state of {event.page_id}")
@@ -416,8 +525,11 @@ class DiscordEventService:
 
     async def _checked_cover(self, event: EventInfo, poster_id: int) -> bytes | None:
         """The cover of a version that may be attached now: its state is asked again
-        right before, and it must still be the event's newest version."""
+        right before, and it must still be the event's newest version. A version whose
+        cover Discord refused has none."""
         assert self.posters is not None
+        if (event.page_id, poster_id) in self._refused_covers:
+            return None
         try:
             state = await self.posters.state_for(event, poster_id)
             if picture_for_new(state) != poster_id:

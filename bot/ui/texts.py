@@ -1877,3 +1877,12 @@ def discord_event_update_failed(name: str, error: Exception) -> str:
 
 def discord_event_delete_failed(name: str, error: Exception) -> str:
     return f"The Discord event for {name} could not be deleted ({type(error).__name__})."
+
+
+DISCORD_EVENT_COVER_TODO = (
+    "The Discord event goes on without this cover. A new poster version is tried again."
+)
+
+
+def discord_event_cover_refused(name: str) -> str:
+    return f"Discord refused the cover picture for the Discord event of {name}."
