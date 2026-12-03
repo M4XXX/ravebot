@@ -1832,3 +1832,16 @@ def discord_event_create_failed(error: Exception) -> str:
 
 def discord_event_not_recorded(name: str) -> str:
     return f"The Discord event for {name} was created but could not be saved."
+
+
+DISCORD_EVENT_UPDATE_TODO = (
+    "Check that the bot has the Manage Events permission. The next check tries again."
+)
+
+
+def discord_event_update_failed(name: str, error: Exception) -> str:
+    return f"The Discord event for {name} could not be updated ({type(error).__name__})."
+
+
+def discord_event_delete_failed(name: str, error: Exception) -> str:
+    return f"The Discord event for {name} could not be deleted ({type(error).__name__})."

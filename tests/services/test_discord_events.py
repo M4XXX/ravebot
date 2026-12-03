@@ -1,4 +1,4 @@
-"""Tests for DiscordEventService: gating and creation."""
+"""Tests for DiscordEventService: gating, creation, update, delete and cover."""
 import dataclasses
 import datetime
 import itertools
@@ -9,6 +9,7 @@ import pytest
 
 from bot.db import discord_events as de_db
 from bot.db.discord_events import DiscordEventRow
+from bot.poster.rules import PosterState
 from bot.services import discord_events as de
 from bot.services.discord_event_settings import DiscordEventSettings
 from bot.timezone import get_timezone
@@ -20,6 +21,10 @@ ZONE = get_timezone()
 EVENT_DATE = datetime.date(2026, 12, 5)
 NOW = datetime.datetime(2026, 12, 1, 12, 0, tzinfo=ZONE)
 TEMPLATE = "{title}"
+LINEUP_TEMPLATE = "{title}\n{lineup}"
+BOT_ID = 777
+RUNNING = datetime.datetime(2026, 12, 5, 21, 0, tzinfo=ZONE)
+ENDED = datetime.datetime(2026, 12, 5, 23, 30, tzinfo=ZONE)
 
 
 def _forbidden() -> disnake.Forbidden:
@@ -28,6 +33,10 @@ def _forbidden() -> disnake.Forbidden:
 
 def _http() -> disnake.HTTPException:
     return disnake.HTTPException(MagicMock(status=500, reason="x"), "boom")
+
+
+def _not_found() -> disnake.NotFound:
+    return disnake.NotFound(MagicMock(status=404, reason="x"), "Unknown Guild Scheduled Event")
 
 
 def full_event(page_id: str = "page-1", **kw):
@@ -40,6 +49,61 @@ def full_event(page_id: str = "page-1", **kw):
 def open_event(page_id: str = "page-2"):
     slots = [make_slot(1, dj_page_id="dj-1"), make_slot(2), make_slot(3)]
     return make_event(page_id=page_id, date=EVENT_DATE, slot_count=3, slots=slots)
+
+
+def gap_event(page_id: str = "page-1"):
+    """`full_event` after slot 2 was freed."""
+    slots = [make_slot(1, dj_page_id="dj-1"), make_slot(3, dj_page_id="dj-3")]
+    return make_event(
+        event_id="Rave", page_id=page_id, date=EVENT_DATE, slot_count=3, slots=slots
+    )
+
+
+class FakeDiscordEvent:
+    def __init__(self, env: "Env", event_id: int, creator_id: int) -> None:
+        self.env = env
+        self.id = event_id
+        self.creator_id = creator_id
+        self.status = disnake.GuildScheduledEventStatus.scheduled
+        self.edits: list[dict] = []
+        self.edit_error: Exception | None = None
+        self.delete_error: Exception | None = None
+        self.deleted = False
+
+    async def edit(self, **kwargs):
+        if self.edit_error is not None:
+            raise self.edit_error
+        self.edits.append(kwargs)
+        return self
+
+    async def delete(self):
+        if self.delete_error is not None:
+            raise self.delete_error
+        self.deleted = True
+        self.env.discord.pop(self.id, None)
+
+
+class FakePosters:
+    def __init__(self) -> None:
+        self.versions: dict[int, PosterState] = {}
+        self.latest: int | None = None
+        self.covers: dict[int, bytes | None] = {}
+        self.cover_calls: list[int] = []
+        self.state_error: Exception | None = None
+
+    def add(self, poster_id: int, approved: bool, fresh: bool = True) -> None:
+        self.versions[poster_id] = PosterState(poster_id, approved, fresh)
+        self.latest = poster_id
+
+    async def state_for(self, event, poster_id=None):
+        if self.state_error is not None:
+            raise self.state_error
+        key = self.latest if poster_id is None else poster_id
+        return None if key is None else self.versions.get(key)
+
+    async def cover_for(self, poster_id, event):
+        self.cover_calls.append(poster_id)
+        return self.covers.get(poster_id, f"cover-{poster_id}".encode())
 
 
 class Env:
@@ -80,9 +144,16 @@ class Env:
         async def delete_row(db, event_id):
             self.rows.pop(event_id, None)
 
+        async def set_edited(db, event_id, digest, poster_id):
+            row = self.rows[event_id]
+            self.rows[event_id] = dataclasses.replace(row, digest=digest, poster_id=poster_id)
+
+        async def set_state(db, event_id, state):
+            self.rows[event_id] = dataclasses.replace(self.rows[event_id], state=state)
+
         mp.setattr("bot.services.discord_events.activation.is_active", is_active)
         mp.setattr("bot.services.discord_events.settings_store.load", load)
-        for fn in (list_rows, claim, set_created, delete_row):
+        for fn in (list_rows, claim, set_created, delete_row, set_edited, set_state):
             mp.setattr(f"bot.services.discord_events.db_discord_events.{fn.__name__}", fn)
 
         self.can_manage = True
@@ -91,22 +162,49 @@ class Env:
             lambda guild: self.can_manage,
         )
 
+        self.poster_enabled = True
+
+        async def load_posters(db, guild_id, intent):
+            assert guild_id == GUILD and intent is False
+            return MagicMock(enabled=self.poster_enabled)
+
+        mp.setattr("bot.services.discord_events.poster_settings.load", load_posters)
+
         self.create_error: Exception | None = None
         self.created: list[dict] = []
+        self.discord: dict[int, FakeDiscordEvent] = {}
+        self.fetch_error: Exception | None = None
 
         async def create_scheduled_event(**kwargs):
             if self.create_error is not None:
                 raise self.create_error
             self.created.append(kwargs)
-            return MagicMock(id=next(self.ids))
+            discord_event = FakeDiscordEvent(self, next(self.ids), BOT_ID)
+            self.discord[discord_event.id] = discord_event
+            return discord_event
+
+        async def fetch_scheduled_event(event_id):
+            if self.fetch_error is not None:
+                raise self.fetch_error
+            if event_id not in self.discord:
+                raise _not_found()
+            return self.discord[event_id]
 
         self.guild = MagicMock(id=GUILD)
         self.guild.create_scheduled_event = create_scheduled_event
+        self.guild.fetch_scheduled_event = fetch_scheduled_event
         self.bot = MagicMock()
         self.bot.guilds = [self.guild]
+        self.bot.user.id = BOT_ID
         self.log = MagicMock(log_attention=AsyncMock())
         self.ctx = MagicMock(maintenance=False)
-        self.service = de.DiscordEventService(self.bot, MagicMock(), self.log, ctx=self.ctx)
+        self.posters = FakePosters()
+        self.service = de.DiscordEventService(
+            self.bot, MagicMock(), self.log, posters=self.posters, ctx=self.ctx
+        )
+
+    def edits(self, discord_id: int = 900) -> list[dict]:
+        return self.discord[discord_id].edits
 
     def events(self, *events) -> None:
         fake_events.list_events = AsyncMock(return_value=list(events))
@@ -291,3 +389,423 @@ async def test_permission_loss_logs_again_after_regaining(env):
 async def test_tick_never_raises(env):
     fake_events.list_events = AsyncMock(side_effect=RuntimeError("x"))
     await env.service.tick(NOW)
+
+
+# --- update -------------------------------------------------------------------------
+
+
+async def _created(env, event=None, now=NOW):
+    """Tick once so `event` (default `full_event()`) gets its Discord event 900."""
+    env.events(event or full_event())
+    await env.service.tick(now)
+    assert env.rows["page-1"].state == de_db.CREATED
+
+
+async def test_open_slot_edits_once_with_open_line(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    edit = env.edits()[0]
+    fields = de.build_fields(gap_event(), LINEUP_TEMPLATE, NOW)
+    assert "open slot" in edit["description"]
+    assert edit["description"] == fields.description
+    assert edit["name"] == fields.name
+    assert edit["scheduled_start_time"] == fields.start
+    assert edit["scheduled_end_time"] == fields.end
+    assert edit["entity_metadata"].location == fields.location
+    assert "image" not in edit
+    assert env.rows["page-1"].digest == de.fields_digest(fields, None)
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    assert len(env.created) == 1
+
+
+async def test_unchanged_event_makes_no_call(env):
+    await _created(env)
+    env.guild.fetch_scheduled_event = AsyncMock(side_effect=AssertionError("no call"))
+    await env.service.tick(NOW)
+    assert env.edits() == []
+    env.log.log_attention.assert_not_awaited()
+
+
+async def test_running_event_edit_omits_start(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    env.events(gap_event())
+    await env.service.tick(RUNNING)
+    assert len(env.edits()) == 1
+    assert "scheduled_start_time" not in env.edits()[0]
+    assert "open slot" in env.edits()[0]["description"]
+
+
+async def test_ended_event_makes_no_call(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    env.guild.fetch_scheduled_event = AsyncMock(side_effect=AssertionError("no call"))
+    env.events(gap_event())
+    await env.service.tick(ENDED)
+    env.events(dataclasses.replace(gap_event(), status="Canceled"))
+    await env.service.tick(ENDED)
+    assert env.edits() == []
+    assert not env.discord[900].deleted
+    env.log.log_attention.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [_forbidden(), _http(), RuntimeError("x")])
+async def test_edit_failure_reports_once_and_retries(env, error):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    digest = env.rows["page-1"].digest
+    env.discord[900].edit_error = error
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    assert env.rows["page-1"].digest == digest
+    assert env.log.log_attention.await_count == 1
+    env.discord[900].edit_error = None
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    assert env.rows["page-1"].digest != digest
+
+
+async def test_failure_of_one_event_does_not_stop_others(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    env.events(full_event("page-1"), full_event("page-3"))
+    await env.service.tick(NOW)
+    env.discord[900].edit_error = _http()
+    env.events(gap_event("page-1"), gap_event("page-3"))
+    await env.service.tick(NOW)
+    assert env.discord[900].edits == []
+    assert len(env.discord[901].edits) == 1
+
+
+# --- gone -----------------------------------------------------------------------------
+
+
+async def test_not_found_on_edit_marks_gone_and_never_recreates(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    env.discord[900].edit_error = _not_found()
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    assert env.rows["page-1"].state == de_db.GONE
+    env.discord[900].edit_error = None
+    env.events(full_event())
+    await env.service.tick(NOW)
+    env.events(full_event(status="Canceled"))
+    await env.service.tick(NOW)
+    env.events()
+    await env.service.tick(NOW)
+    assert len(env.created) == 1
+    assert env.edits() == [] and not env.discord[900].deleted
+    assert env.rows["page-1"].state == de_db.GONE
+    env.log.log_attention.assert_not_awaited()
+
+
+async def test_deleted_by_hand_marks_gone(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    del env.discord[900]
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    assert env.rows["page-1"].state == de_db.GONE
+    env.events(full_event())
+    await env.service.tick(NOW)
+    assert len(env.created) == 1
+
+
+async def test_foreign_creator_is_never_edited_or_deleted(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    env.discord[900].creator_id = 1234
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    assert env.edits() == []
+    assert env.rows["page-1"].state == de_db.GONE
+    env.events(full_event(status="Canceled"))
+    await env.service.tick(NOW)
+    env.events()
+    await env.service.tick(NOW)
+    assert not env.discord[900].deleted
+    assert len(env.created) == 1
+
+
+async def test_foreign_creator_is_not_deleted_on_cancel(env):
+    await _created(env)
+    env.discord[900].creator_id = 1234
+    env.events(full_event(status="Canceled"))
+    await env.service.tick(NOW)
+    assert not env.discord[900].deleted
+    assert env.rows["page-1"].state == de_db.GONE
+
+
+# --- delete ---------------------------------------------------------------------------
+
+
+async def test_canceled_event_deletes_discord_event_and_row(env):
+    await _created(env)
+    env.events(full_event(status="Canceled"))
+    await env.service.tick(NOW)
+    assert 900 not in env.discord
+    assert env.rows == {}
+    await env.service.tick(NOW)
+    assert len(env.created) == 1
+
+
+async def test_deleted_bot_event_deletes_discord_event_and_row(env):
+    await _created(env)
+    env.events()
+    await env.service.tick(NOW)
+    assert 900 not in env.discord
+    assert env.rows == {}
+
+
+async def test_running_canceled_event_is_deleted(env):
+    await _created(env)
+    env.events(full_event(status="Canceled"))
+    await env.service.tick(RUNNING)
+    assert 900 not in env.discord and env.rows == {}
+
+
+async def test_delete_of_missing_discord_event_does_not_raise(env):
+    await _created(env)
+    del env.discord[900]
+    env.events()
+    await env.service.tick(NOW)
+    assert env.rows == {}
+    env.log.log_attention.assert_not_awaited()
+
+
+async def test_not_found_on_delete_call_removes_row(env):
+    await _created(env)
+    env.discord[900].delete_error = _not_found()
+    env.events()
+    await env.service.tick(NOW)
+    assert env.rows == {}
+    env.log.log_attention.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [_forbidden(), _http()])
+async def test_delete_failure_keeps_row_and_reports_once(env, error):
+    await _created(env)
+    env.discord[900].delete_error = error
+    env.events()
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    assert env.rows["page-1"].state == de_db.CREATED
+    assert env.log.log_attention.await_count == 1
+    env.discord[900].delete_error = None
+    await env.service.tick(NOW)
+    assert env.rows == {}
+
+
+async def test_unrecorded_event_is_deleted_when_bot_event_is_canceled(env):
+    env.set_created_error = RuntimeError("db down")
+    env.events(full_event())
+    await env.service.tick(NOW)
+    env.events(full_event(status="Canceled"))
+    await env.service.tick(NOW)
+    assert 900 not in env.discord
+    assert env.service._unrecorded == {}
+    assert env.rows == {}
+
+
+async def test_unrecorded_retry_stores_digest_of_creation_fields(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    env.set_created_error = RuntimeError("db down")
+    env.events(full_event())
+    await env.service.tick(NOW)
+    env.set_created_error = None
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    created_fields = de.build_fields(full_event(), LINEUP_TEMPLATE, NOW)
+    assert env.rows["page-1"].digest == de.fields_digest(created_fields, None)
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    assert "open slot" in env.edits()[0]["description"]
+
+
+# --- setting off ----------------------------------------------------------------------
+
+
+async def test_setting_off_after_creation_edits_and_deletes_nothing(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    await _created(env)
+    env.settings = dataclasses.replace(env.settings, enabled=False)
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    env.events()
+    await env.service.tick(NOW)
+    assert env.edits() == [] and 900 in env.discord
+    assert env.rows["page-1"].state == de_db.CREATED
+
+
+# --- cover ----------------------------------------------------------------------------
+
+
+async def test_unapproved_poster_is_not_attached_at_creation(env):
+    env.posters.add(1, approved=False)
+    await _created(env)
+    assert "image" not in env.created[0]
+    assert env.rows["page-1"].poster_id is None
+    assert env.posters.cover_calls == []
+
+
+async def test_stale_approved_poster_is_not_attached_at_creation(env):
+    env.posters.add(1, approved=True, fresh=False)
+    await _created(env)
+    assert "image" not in env.created[0]
+    assert env.rows["page-1"].poster_id is None
+
+
+async def test_approved_poster_is_attached_at_creation(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    assert env.created[0]["image"] == b"cover-1"
+    row = env.rows["page-1"]
+    assert row.poster_id == 1
+    assert row.digest == de.fields_digest(de.build_fields(full_event(), TEMPLATE, NOW), 1)
+    await env.service.tick(NOW)
+    assert env.edits() == []
+    assert env.posters.cover_calls == [1]
+
+
+async def test_cover_is_attached_on_edit_once_approved(env):
+    env.posters.add(1, approved=False)
+    await _created(env)
+    env.posters.add(1, approved=True)
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    assert env.edits()[0]["image"] == b"cover-1"
+    assert env.rows["page-1"].poster_id == 1
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+
+
+async def test_new_unapproved_version_removes_cover(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.posters.add(2, approved=False)
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    assert env.edits()[0]["image"] is None
+    assert env.rows["page-1"].poster_id is None
+    env.posters.add(2, approved=True)
+    await env.service.tick(NOW)
+    assert env.edits()[1]["image"] == b"cover-2"
+    assert env.rows["page-1"].poster_id == 2
+
+
+async def test_blocked_poster_removes_cover(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.posters.add(1, approved=False)
+    await env.service.tick(NOW)
+    assert env.edits()[0]["image"] is None
+    assert env.rows["page-1"].poster_id is None
+
+
+async def test_poster_off_keeps_approved_cover(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.poster_enabled = False
+    env.posters.add(1, approved=True, fresh=False)
+    await env.service.tick(NOW)
+    assert env.edits() == []
+    assert env.rows["page-1"].poster_id == 1
+
+
+async def test_poster_off_removes_unapproved_cover(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.poster_enabled = False
+    env.posters.add(1, approved=False)
+    await env.service.tick(NOW)
+    assert env.edits()[0]["image"] is None
+    assert env.rows["page-1"].poster_id is None
+
+
+async def test_poster_off_never_adds_cover(env):
+    env.poster_enabled = False
+    env.posters.add(1, approved=True)
+    await _created(env)
+    assert "image" not in env.created[0]
+    await env.service.tick(NOW)
+    assert env.edits() == [] and env.posters.cover_calls == []
+
+
+async def test_missing_cover_image_leaves_event_without_cover(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    env.posters.add(1, approved=False)
+    await _created(env)
+    env.posters.add(1, approved=True)
+    env.posters.covers[1] = None
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    assert "image" not in env.edits()[0]
+    assert "open slot" in env.edits()[0]["description"]
+    assert env.rows["page-1"].poster_id is None
+    env.log.log_attention.assert_not_awaited()
+
+
+async def test_version_blocked_right_before_attaching_is_not_attached(env):
+    env.posters.add(1, approved=True)
+    calls = 0
+    original = env.posters.state_for
+
+    async def flip(event, poster_id=None):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            env.posters.versions[1] = PosterState(1, False, True)
+        return await original(event, poster_id)
+
+    env.posters.state_for = flip
+    await _created(env)
+    assert "image" not in env.created[0]
+    assert env.rows["page-1"].poster_id is None
+
+
+async def test_closed_review_version_is_not_attached(env):
+    env.posters.versions[1] = PosterState(1, True, True, closed=True)
+    env.posters.latest = 1
+    await _created(env)
+    assert "image" not in env.created[0]
+
+
+async def test_poster_error_goes_on_without_cover_changes(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.posters.state_error = RuntimeError("db down")
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1
+    assert "image" not in env.edits()[0]
+    assert env.rows["page-1"].poster_id == 1
+    env.log.log_attention.assert_not_awaited()
+
+
+async def test_poster_error_at_creation_creates_without_cover(env):
+    env.posters.state_error = RuntimeError("db down")
+    await _created(env)
+    assert "image" not in env.created[0]
+
+
+async def test_cover_render_error_does_not_fail_edit(env):
+    env.posters.add(1, approved=False)
+    await _created(env)
+    env.posters.add(1, approved=True)
+
+    async def broken(poster_id, event):
+        raise RuntimeError("render")
+
+    env.posters.cover_for = broken
+    await env.service.tick(NOW)
+    assert env.edits() == []
+    assert env.rows["page-1"].poster_id is None
+    assert env.rows["page-1"].state == de_db.CREATED
