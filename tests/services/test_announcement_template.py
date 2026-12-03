@@ -231,3 +231,15 @@ def test_fit_description_hard_cut_never_splits_emoji():
     assert out.endswith("…")
     assert set(out[:-1]) == {"\U0001f7e2"}
     assert len(out) - 1 == 499  # 499 emoji = 998 units, a 500th would need 1000 + the ellipsis
+
+
+def test_discord_event_check_counts_utf16_units_for_the_shorten_warning():
+    res = at.check_template("\U0001f7e2" * 600, at.DISCORD_EVENT, None)
+    assert len(res.preview) < at.DISCORD_EVENT_LIMIT < at.utf16_len(res.preview)
+    assert any("will be shortened" in w for w in res.warnings)
+
+
+def test_discord_event_check_over_max_length_has_no_shorten_warning():
+    res = at.check_template("a" * 2100, at.DISCORD_EVENT, None)
+    assert not res.ok
+    assert not any("will be shortened" in w for w in res.warnings)

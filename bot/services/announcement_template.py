@@ -268,9 +268,10 @@ def check_template(template: str, kind: str, event: EventInfo | None) -> Templat
             f"Too long: {length} characters filled, the limit is {MAX_LENGTH} "
             f"({length - MAX_LENGTH} over)."
         )
-    if kind == DISCORD_EVENT and length > DISCORD_EVENT_LIMIT:
+    units = utf16_len(preview)  # Discord counts UTF-16 units
+    if kind == DISCORD_EVENT and length <= MAX_LENGTH and units > DISCORD_EVENT_LIMIT:
         warnings.append(
-            f"Long: {length} characters filled, Discord allows {DISCORD_EVENT_LIMIT} in an "
+            f"Long: {units} characters filled, Discord allows {DISCORD_EVENT_LIMIT} in an "
             "event description, so it will be shortened."
         )
     return TemplateCheck(not problems, problems, warnings, length, preview)

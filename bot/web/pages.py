@@ -1410,7 +1410,7 @@ def _ann_check_panel(check: TemplateCheck, event, limit: int = MAX_LENGTH) -> st
     left = limit - check.length
     if left >= 0:
         rest = f"{left} left"
-    elif limit < MAX_LENGTH:
+    elif limit < MAX_LENGTH and check.length <= MAX_LENGTH:  # above it, refused instead
         rest = f"{-left} over, will be shortened"
     else:
         rest = f"{-left} over"

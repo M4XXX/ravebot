@@ -389,3 +389,15 @@ async def test_overview_route_shows_the_tile(store) -> None:
     assert '<a class="tile" href="/discord-events">' in text
     assert "Create Events <small>· Discord events</small>" in text
 
+
+
+def test_check_panel_over_the_message_limit_does_not_say_shortened() -> None:
+    from bot.services.announcement_template import TemplateCheck
+    from bot.web.pages import _ann_check_panel
+
+    check = TemplateCheck(False, ["Too long"], [], 2100, "x")
+    text = _ann_check_panel(check, None, 1000)
+    assert "2100 / 1000 characters (1100 over)" in text
+    assert "will be shortened" not in text
+    check = TemplateCheck(True, [], [], 1500, "x")
+    assert "(500 over, will be shortened)" in _ann_check_panel(check, None, 1000)
