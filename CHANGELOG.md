@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Discord events: the bot can add every fully booked event to the server's Events tab as a Discord scheduled event with time, location, a description from a template and, once the poster is approved, the poster picture as cover. It follows changes of the event and the lineup and is deleted when the event is canceled. Off by default; switch it on in `/setup` or on the new **Discord events** page of the admin page, which also holds the description template (check and preview with the 1000-character Discord limit, save, reset to default). The landing page lists the server-wide **Create Events** permission and a **Discord events** tile.
+
 ## [1.3.1] - 2026-12-02
 
 ### Added

@@ -37,6 +37,7 @@ from bot.web.auth import (
     SessionManager,
     check_password,
 )
+from bot.web.discord_events_page import render_discord_events
 from bot.web.overview import (
     OverviewFacts,
     build_alerts,
@@ -83,6 +84,9 @@ from bot.web.service import (
     ANN_RULE_UPDATED,
     ANN_SETTINGS_RULE,
     ANN_SETTINGS_SAVED,
+    DE_SETTINGS_SAVED,
+    DE_TEMPLATE_RESET,
+    DE_TEMPLATE_SAVED,
     FORMAT_MESSAGE,
     ActionResult,
     ann_template_reset,
@@ -104,11 +108,19 @@ UPLOAD_PATHS = frozenset(
 # A template of up to 6000 characters, url-encoded: a BMP character of 3 UTF-8 bytes becomes
 # 9 bytes (%XX%XX%XX), so 6000 characters need at most 54000 bytes of the 64 KiB
 MAX_TEMPLATE = 64 * 1024
+DE_TEMPLATE_CHECK = "/discord-events/template/check"
+DE_TEMPLATE_SAVE = "/discord-events/template/save"
 TEMPLATE_PATHS = frozenset(
     f"/announcements/templates/{kind}/{action}"
     for kind in ANN_KINDS
     for action in ("check", "save")
-) | {"/poster/preview", "/poster/template/save", "/poster/template/reset"}
+) | {
+    "/poster/preview",
+    "/poster/template/save",
+    "/poster/template/reset",
+    DE_TEMPLATE_CHECK,
+    DE_TEMPLATE_SAVE,
+}
 _DONE_TEXT = {
     "defaults-saved": "The defaults are saved.",
     "rule-added": "The rule was added.",
@@ -130,6 +142,13 @@ _ANN_DONE = {
     **{f"{kind}-reset": ann_template_reset(kind) for kind in ANN_KINDS},
 }
 _ANN_DONE_KEYS = {text: key for key, text in _ANN_DONE.items()}
+# Discord events page: ?done= keys and their fixed texts
+_DE_DONE = {
+    "settings-saved": DE_SETTINGS_SAVED,
+    "template-saved": DE_TEMPLATE_SAVED,
+    "template-reset": DE_TEMPLATE_RESET,
+}
+_DE_DONE_KEYS = {text: key for key, text in _DE_DONE.items()}
 NO_TEMPLATE_TEXT = "The template text is missing. Reload the page and try again."
 ADMIN_NAME = "The admin page"
 WRONG_PASSWORD = "Wrong password."
@@ -961,6 +980,58 @@ def create_app(
             request, result, 400, view=kind, drafts={kind: text}, checked=(kind, check)
         )
 
+    # --- Discord scheduled events ---
+
+    async def discord_events_page(
+        request: web.Request,
+        message: ActionResult | None = None,
+        status: int = 200,
+        **values: Any,
+    ) -> web.Response:
+        data = await service.discord_events()
+        if data is None:
+            return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
+        page = render_discord_events(data, request["session"].csrf, message, **values)
+        return _html(page, status)
+
+    async def de_after(request: web.Request, result: ActionResult, **values: Any) -> web.Response:
+        """Post/redirect/get with a fixed ?done= text; any other result shows the page."""
+        key = _DE_DONE_KEYS.get(result.message)
+        if result.ok and key is not None:
+            return _redirect(f"/discord-events?done={key}")
+        return await discord_events_page(request, result, 200 if result.ok else 400, **values)
+
+    async def get_discord_events(request: web.Request) -> web.Response:
+        text = _DE_DONE.get(request.query.get("done", ""))
+        return await discord_events_page(request, ActionResult(True, text) if text else None)
+
+    async def post_discord_events_settings(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await discord_events_page(request, refused, 503)
+        form = await _read_form(request)
+        enabled = _field(form, "enabled")
+        raw = {} if enabled is None else {"enabled": enabled}
+        return await de_after(request, await service.save_discord_events_enabled(raw))
+
+    async def post_discord_event_check(request: web.Request) -> web.Response:
+        text = await _template_text(request)
+        if text is None:
+            return await discord_events_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
+        check = await service.check_discord_event_template(text)
+        return await discord_events_page(request, draft=text, checked=check)
+
+    async def post_discord_event_save(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await discord_events_page(request, refused, 503)
+        text = await _template_text(request)
+        if text is None:
+            return await discord_events_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
+        result = await service.save_discord_event_template(text)
+        if result.ok:
+            return await de_after(request, result)
+        check = await service.check_discord_event_template(text)
+        return await discord_events_page(request, result, 400, draft=text, checked=check)
+
     # --- Notion databases ---
 
     async def get_notion_recreate(request: web.Request) -> web.Response:
@@ -1096,6 +1167,10 @@ def create_app(
     ann_template = "/announcements/templates/{kind:" + "|".join(ANN_KINDS) + "}"
     app.router.add_post(f"{ann_template}/check", post_template_check)
     app.router.add_post(f"{ann_template}/save", post_template_save)
+    app.router.add_get("/discord-events", get_discord_events)
+    app.router.add_post("/discord-events/settings", post_discord_events_settings)
+    app.router.add_post(DE_TEMPLATE_CHECK, post_discord_event_check)
+    app.router.add_post(DE_TEMPLATE_SAVE, post_discord_event_save)
     from bot.web import poster_routes  # after this module: the routes use its helpers
 
     poster_routes.register(app, service)
