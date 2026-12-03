@@ -53,11 +53,15 @@ async def set_created(
     digest: str,
     poster_id: int | None,
 ) -> None:
+    """Record the created (or adopted) Discord event. An upsert, so a row that vanished
+    meanwhile (a restore, a manual delete) does not lose the link."""
     await pool.execute(
         """
-        UPDATE discord_events
-        SET state = 'created', discord_event_id = $2, digest = $3, poster_id = $4
-        WHERE event_id = $1
+        INSERT INTO discord_events (event_id, discord_event_id, state, digest, poster_id)
+        VALUES ($1, $2, 'created', $3, $4)
+        ON CONFLICT (event_id) DO UPDATE SET state = 'created',
+            discord_event_id = EXCLUDED.discord_event_id,
+            digest = EXCLUDED.digest, poster_id = EXCLUDED.poster_id
         """,
         event_id,
         discord_event_id,
