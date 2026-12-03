@@ -51,6 +51,7 @@ class Store:
             data.setdefault(sw.STEPS_V5_MARKER, True)
             data.setdefault(sw.STEPS_V6_MARKER, True)
             data.setdefault(sw.STEPS_V7_MARKER, True)
+            data.setdefault(sw.STEPS_V8_MARKER, True)
         return SetupDraft(d.guild_id, d.message_id, d.channel_id, d.step, data)
 
     async def save_draft(self, db, guild_id, message_id, channel_id, step, data):
@@ -62,6 +63,7 @@ class Store:
             data.pop(sw.STEPS_V5_MARKER, None)
             data.pop(sw.STEPS_V6_MARKER, None)
             data.pop(sw.STEPS_V7_MARKER, None)
+            data.pop(sw.STEPS_V8_MARKER, None)
         self.drafts[guild_id] = SetupDraft(guild_id, message_id, channel_id, step, data)
 
     async def delete_draft(self, db, guild_id):
@@ -175,7 +177,9 @@ def make_guild(
     perms = perms or {"send_messages": True, "embed_links": True}
     guild = MagicMock()
     guild.id = GUILD
-    guild.me.guild_permissions = SimpleNamespace(manage_roles=manage_roles)
+    guild.me.guild_permissions = SimpleNamespace(
+        manage_roles=manage_roles, manage_events=False, create_events=False
+    )
     guild.me.top_role = SimpleNamespace(position=10)
 
     def get_role(rid):
@@ -265,6 +269,7 @@ async def test_every_control_refuses_non_admin(store):
         sw.ID_SLOT_LIMIT_TOGGLE, sw.ID_CUTOFF_TOGGLE, sw.ID_RULES_CHANGE,
         sw.ID_ANN_CHANNEL, sw.ID_ANN_CLEAR,
         sw.ID_POSTER_TOGGLE, sw.ID_POSTER_CHANNEL, sw.ID_POSTER_CLEAR,
+        sw.ID_DEVENTS_TOGGLE,
     }
     assert all(v.timeout is None for v in sw.registered_views(ctx))
     for _ in sorted(registered):
@@ -365,13 +370,13 @@ async def test_navigation_back_next_and_summary(store):
 
 
 def test_total_steps_follows_step_list():
-    assert sw.total_steps() == len(sw.STEPS) - 1 == 20
+    assert sw.total_steps() == len(sw.STEPS) - 1 == 21
     assert sw.STEPS[-1] == "summary"
     assert sw.STEPS == [
         "welcome", "dj_channel", "log_channel", "roles", "slots", "start_time", "slot_length",
         "schedule", "interval", "first_date", "lookahead", "default_genre", "default_location",
         "rules", "timezone", "invites", "management_channel", "announcement_channel",
-        "posters", "booking_rules", "summary",
+        "posters", "booking_rules", "discord_events", "summary",
     ]
 
 
@@ -521,6 +526,7 @@ async def test_change_settings_prefills_all_stored_values(store):
         "orig_event_interval_days": 14, "orig_first_event_date": "",
         "orig_management_channel": None,
         "poster_enabled": False, "orig_poster_enabled": False, "orig_poster_channel": None,
+        "discord_events_enabled": False,
         "slot_limit_enabled": True, "slot_limit_max": 2,
         "cancel_cutoff_enabled": True, "cancel_cutoff_minutes": 60,
     }
@@ -548,7 +554,7 @@ async def test_save_writes_all_keys_applies_zone_and_runs_no_effects(store):
         "default_start_time", "slot_duration_minutes", "event_interval_days",
         "event_lookahead_count", "timezone", "outreach_enabled", "outreach_days_before",
         "outreach_cooldown_hours", "event_schedule_enabled", "first_event_date",
-        "poster_enabled",
+        "poster_enabled", "discord_events_enabled",
         "slot_limit_enabled", "slot_limit_max", "cancel_cutoff_enabled",
         "cancel_cutoff_minutes",
     }
@@ -1307,7 +1313,7 @@ def test_next_step_clamps_at_both_ends():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("data", "total"), [({}, 20), (OFF, 14)])
+@pytest.mark.parametrize(("data", "total"), [({}, 21), (OFF, 15)])
 async def test_step_numbers_are_consecutive(store, data, total):
     ctx = make_ctx()
     guild = make_guild()
@@ -1446,8 +1452,10 @@ async def test_old_invites_draft_goes_next_to_summary_and_back_to_invites(store)
     await view._navigate(make_inter(guild), 1)
     assert store.drafts[GUILD].step == STEP["booking_rules"]
     await view._navigate(make_inter(guild), 1)
+    assert store.drafts[GUILD].step == STEP["discord_events"]
+    await view._navigate(make_inter(guild), 1)
     assert store.drafts[GUILD].step == SUMMARY
-    for _ in range(5):
+    for _ in range(6):
         await view._navigate(make_inter(guild), -1)
     assert store.drafts[GUILD].step == INVITES
 
@@ -2091,11 +2099,12 @@ def _button(view, cid):
 
 
 def test_management_step_sits_right_before_booking_rules_and_summary():
-    assert sw.STEPS[-5:] == [
-        "management_channel", "announcement_channel", "posters", "booking_rules", "summary"
+    assert sw.STEPS[-6:] == [
+        "management_channel", "announcement_channel", "posters", "booking_rules",
+        "discord_events", "summary",
     ]
-    assert sw.total_steps() == 20
-    assert sw.total_steps({"event_schedule_enabled": False}) == 14
+    assert sw.total_steps() == 21
+    assert sw.total_steps({"event_schedule_enabled": False}) == 15
 
 
 @pytest.mark.asyncio
@@ -2236,7 +2245,7 @@ async def test_old_summary_draft_loads_at_the_new_summary(store):
     )
     store.legacy.add(GUILD)  # keep the stored markers as they are
     await sw.SetupWizardView(ctx)._navigate(make_inter(make_guild()), -1)
-    assert store.drafts[GUILD].step == STEP["booking_rules"]
+    assert store.drafts[GUILD].step == STEP["discord_events"]
 
 
 @pytest.mark.asyncio
@@ -2417,9 +2426,10 @@ def _rule_config(store):
 
 
 def test_booking_rules_step_sits_right_before_summary():
-    assert sw.STEPS.index("booking_rules") == len(sw.STEPS) - 2
+    assert sw.STEPS.index("booking_rules") == len(sw.STEPS) - 3
     assert sw.STEPS[sw.STEPS.index("booking_rules") - 1] == "posters"
-    assert sw.step_number("booking_rules") == sw.total_steps() == 20
+    assert sw.STEPS[sw.STEPS.index("booking_rules") + 1] == "discord_events"
+    assert sw.step_number("booking_rules") == sw.total_steps() - 1 == 20
     assert (sw.ID_SLOT_LIMIT_TOGGLE, sw.ID_CUTOFF_TOGGLE, sw.ID_RULES_CHANGE) == (
         "setup:slot_limit_toggle", "setup:cutoff_toggle", "setup:rules_change",
     )
@@ -2630,7 +2640,7 @@ async def test_v4_summary_draft_loads_at_the_new_summary(store):
     })
     store.legacy.add(GUILD)  # keep the stored markers as they are
     await sw.SetupWizardView(ctx)._navigate(make_inter(make_guild()), -1)
-    assert store.drafts[GUILD].step == BOOKING
+    assert store.drafts[GUILD].step == STEP["discord_events"]
     assert store.drafts[GUILD].data[sw.STEPS_V5_MARKER] is True
 
 
@@ -3049,3 +3059,118 @@ async def test_an_older_draft_remembers_the_stored_poster_state_as_original(stor
     draft = await sw._load_draft(MagicMock(), GUILD)
     assert draft.data["orig_poster_enabled"] is True
     assert draft.data["orig_poster_channel"] == POSTER_CH
+
+
+# ---------- Discord events step ----------
+
+DEVENTS = STEP.get("discord_events", -1)
+
+
+def devents_guild(*, manage=False, create=False):
+    guild = make_guild()
+    guild.me.guild_permissions = SimpleNamespace(
+        manage_roles=True, manage_events=manage, create_events=create
+    )
+    return guild
+
+
+def test_discord_events_step_sits_right_before_summary():
+    assert sw.STEPS[-2:] == ["discord_events", "summary"]
+    assert sw.ID_DEVENTS_TOGGLE == "setup:devents_toggle"
+    assert sw.DISCORD_EVENTS_KEY == "discord_events_enabled"
+    assert sw.step_number("discord_events") == sw.total_steps() == 21
+
+
+@pytest.mark.asyncio
+async def test_discord_events_layout_and_registered_views_carry_every_control():
+    wanted = {sw.ID_DEVENTS_TOGGLE, sw.ID_BACK, sw.ID_NEXT}
+    assert set(sw._layout(SetupDraft(0, 0, 0, DEVENTS, {})).visible) == wanted
+    registered = set()
+    for view in sw.registered_views(make_ctx()):
+        registered |= ids(view)
+    assert sw.ID_DEVENTS_TOGGLE in registered
+
+
+def test_drafts_before_the_discord_events_step_move_past_it():
+    base = {sw.DRAFT_MARKER: True, sw.STEPS_MARKER: True, sw.STEPS_V4_MARKER: True,
+            sw.STEPS_V5_MARKER: True, sw.STEPS_V6_MARKER: True, sw.STEPS_V7_MARKER: True}
+    booking = SetupDraft(1, 2, 3, STEP["booking_rules"], dict(base))
+    old_summary = SetupDraft(1, 2, 3, 20, dict(base))
+    legacy = SetupDraft(1, 2, 3, 6, {"rerun": True})
+    for draft in (booking, old_summary, legacy):
+        sw.migrate_legacy_draft(draft)
+        assert draft.data[sw.STEPS_V8_MARKER] is True
+    assert booking.step == STEP["booking_rules"]
+    assert old_summary.step == STEP["summary"]
+    assert legacy.step == STEP["summary"]
+    again = SetupDraft(1, 2, 3, DEVENTS, dict(old_summary.data))
+    sw.migrate_legacy_draft(again)
+    assert again.step == DEVENTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manage", "create", "ok"),
+    [(False, False, False), (True, False, True), (False, True, True)],
+)
+async def test_discord_events_step_shows_permission_and_hint(store, manage, create, ok):
+    seed(store, DEVENTS, {**FULL, "discord_events_enabled": True})
+    guild = devents_guild(manage=manage, create=create)
+    step = await sw.render_step(make_ctx(), guild, store.drafts[GUILD])
+    assert f"Step {DEVENTS + 1} of {sw.total_steps()}: Discord events" in step.content
+    assert "Discord events: on" in step.content
+    assert ("Permission: missing" in step.content) is (not ok)
+    assert ('"Create Events" or "Manage Events"' in step.content) is (not ok)
+    assert step.toggle_label == "Discord events: on"
+    assert step.visible == [sw.ID_DEVENTS_TOGGLE, sw.ID_BACK, sw.ID_NEXT]
+    assert not step.next_disabled
+
+
+@pytest.mark.asyncio
+async def test_discord_events_toggle_flips_the_draft(store):
+    seed(store, DEVENTS, dict(FULL))
+    wizard = sw.SetupWizardView(make_ctx())
+    await wizard.on_devents_toggle(make_inter(devents_guild()))
+    assert store.drafts[GUILD].data["discord_events_enabled"] is True
+    await wizard.on_devents_toggle(make_inter(devents_guild()))
+    assert store.drafts[GUILD].data["discord_events_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_summary_lists_the_discord_events_switch(store):
+    lines = await sw.summary_lines(
+        make_ctx(), make_guild(), {**FULL, "discord_events_enabled": True}, GUILD
+    )
+    assert "Discord events: on" in lines
+    lines = await sw.summary_lines(make_ctx(), make_guild(), dict(FULL), GUILD)
+    assert "Discord events: off" in lines
+
+
+@pytest.mark.asyncio
+async def test_prefill_reads_the_discord_events_switch(store):
+    store.config[(GUILD, "discord_events_enabled")] = "true"
+    data = await sw.prefilled_data(MagicMock(), GUILD)
+    assert data["discord_events_enabled"] is True
+    assert data[sw.STEPS_V8_MARKER] is True
+    del store.config[(GUILD, "discord_events_enabled")]
+    data = await sw.prefilled_data(MagicMock(), GUILD)
+    assert data["discord_events_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_older_draft_gets_the_stored_discord_events_switch(store):
+    store.config[(GUILD, "discord_events_enabled")] = "true"
+    seed(store, STEP["booking_rules"], dict(FULL), legacy=True)
+    draft = await sw._load_draft(MagicMock(), GUILD)
+    assert draft.data["discord_events_enabled"] is True
+    seed(store, STEP["booking_rules"], {**FULL, sw.STEPS_V8_MARKER: True}, legacy=True)
+    draft = await sw._load_draft(MagicMock(), GUILD)
+    assert "discord_events_enabled" not in draft.data
+
+
+@pytest.mark.asyncio
+async def test_write_all_stores_the_discord_events_switch(store):
+    await sw._write_all(MagicMock(), GUILD, {**FULL, "discord_events_enabled": True})
+    assert store.config[(GUILD, "discord_events_enabled")] == "true"
+    await sw._write_all(MagicMock(), GUILD, dict(FULL))
+    assert store.config[(GUILD, "discord_events_enabled")] == "false"

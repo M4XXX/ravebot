@@ -33,7 +33,12 @@ from bot.policy import (
     rules_summary,
     save_rules,
 )
-from bot.services import activation, announcement_settings, poster_settings
+from bot.services import (
+    activation,
+    announcement_settings,
+    discord_event_settings,
+    poster_settings,
+)
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.event_replenish import replenish_events
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -82,6 +87,7 @@ STEPS: list[str] = [
     "announcement_channel",
     "posters",
     "booking_rules",
+    "discord_events",
     "summary",
 ]
 
@@ -133,6 +139,7 @@ MGMT_BACKFILL_KEY = "management_backfill"  # draft only, never stored as config
 ANN_KEY = ANNOUNCE_CHANNEL_KEY  # optional like MGMT_KEY; absent means off
 POSTER_ON_KEY = poster_settings.POSTER_ENABLED_KEY  # draft bool; the config key as well
 POSTER_CHANNEL_KEY = poster_settings.POSTER_CHANNEL_KEY  # optional; absent means not set
+DISCORD_EVENTS_KEY = discord_event_settings.ENABLED_KEY  # draft bool; the config key as well
 ROLE_KEYS = ("dj_role_id", "invites_role_id")
 
 _REQUIRED_PERMISSIONS = (("send_messages", "Send Messages"), ("embed_links", "Embed Links"))
@@ -168,6 +175,7 @@ ID_ANN_CLEAR = "setup:ann_clear"
 ID_POSTER_TOGGLE = "setup:poster_toggle"
 ID_POSTER_CHANNEL = "setup:poster_channel"
 ID_POSTER_CLEAR = "setup:poster_clear"
+ID_DEVENTS_TOGGLE = "setup:devents_toggle"
 ID_SLOT_LIMIT_TOGGLE = "setup:slot_limit_toggle"
 ID_CUTOFF_TOGGLE = "setup:cutoff_toggle"
 ID_RULES_CHANGE = "setup:rules_change"
@@ -414,7 +422,7 @@ async def _moved_rule_lines(ctx: "BotContext", guild_id: int, data: dict[str, An
     ]
 
 
-_ANNOUNCEMENT_LINES = 5  # announcement channel and switches, poster switch and channel
+_ANNOUNCEMENT_LINES = 6  # announcement lines, poster lines and the Discord events line
 
 
 async def _announcement_lines(ctx: "BotContext", guild_id: Any, channel: Any) -> list[str]:
@@ -452,6 +460,7 @@ async def summary_lines(
         f"DJ Management channel: {chan(MGMT_KEY)}",
         *await _announcement_lines(ctx, gid, data.get(ANN_KEY)),
         *texts.poster_summary_lines(bool(data.get(POSTER_ON_KEY)), data.get(POSTER_CHANNEL_KEY)),
+        texts.discord_events_summary_line(bool(data.get(DISCORD_EVENTS_KEY))),
         f"DJ role: {dj} \u00b7 Invites role: {inv}",
         f"Events: {v['slots_per_event']} slots, "
         f"{v['default_start_time']} {zone_abbr(v['timezone'])}, "
@@ -509,6 +518,9 @@ _FIRST_V6_SHIFTED_STEP = 17  # index of "booking_rules" before the Announcement 
 # Set in the data of every draft whose step number counts the Posters step.
 STEPS_V7_MARKER = "steps_v7"
 _FIRST_V7_SHIFTED_STEP = 18  # index of "booking_rules" before the Posters step
+# Set in the data of every draft whose step number counts the Discord events step.
+STEPS_V8_MARKER = "steps_v8"
+_V7_SUMMARY_STEP = 20  # index of "summary" before the Discord events step existed
 
 
 def migrate_legacy_draft(draft: SetupDraft) -> None:
@@ -537,6 +549,10 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
             if draft.step >= _FIRST_V7_SHIFTED_STEP:
                 draft.step += 1
             draft.data[STEPS_V7_MARKER] = True
+        if not draft.data.get(STEPS_V8_MARKER):
+            if draft.step == _V7_SUMMARY_STEP:
+                draft.step = STEPS.index("summary")
+            draft.data[STEPS_V8_MARKER] = True
         return
     if draft.step in _LEGACY_STEP_KEYS:
         draft.step = STEPS.index(_LEGACY_STEP_KEYS[draft.step])
@@ -546,6 +562,7 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
     draft.data[STEPS_V5_MARKER] = True
     draft.data[STEPS_V6_MARKER] = True
     draft.data[STEPS_V7_MARKER] = True
+    draft.data[STEPS_V8_MARKER] = True
     draft.data.setdefault("event_schedule_enabled", True)
     draft.data.setdefault("first_event_date", "")
 
@@ -554,7 +571,10 @@ async def load_draft(db: Any, guild_id: int) -> SetupDraft | None:
     draft = await get_draft(db, guild_id)
     if draft is not None:
         before_posters = not draft.data.get(STEPS_V7_MARKER)
+        before_devents = not draft.data.get(STEPS_V8_MARKER)
         migrate_legacy_draft(draft)
+        if before_devents:  # saved before the Discord events step: start from the stored switch
+            draft.data.update(await _stored_devents_data(db, guild_id))
         if before_posters:  # saved before the Posters step: start from the stored state
             stored = await _stored_poster_data(db, guild_id)
             draft.data.update(stored)
@@ -752,6 +772,22 @@ async def _render_posters(ctx: "BotContext", guild: Any, draft: SetupDraft) -> S
     )
 
 
+def _render_discord_events(guild: Any, draft: SetupDraft) -> StepView:
+    data = draft.data
+    enabled = bool(data.get(DISCORD_EVENTS_KEY))
+    content = texts.setup_discord_events_step(
+        step_number("discord_events", data),
+        total_steps(data),
+        enabled,
+        discord_event_settings.can_manage_events(guild),
+    )
+    return StepView(
+        content,
+        [ID_DEVENTS_TOGGLE, ID_BACK, ID_NEXT],
+        toggle_label=f"Discord events: {'on' if enabled else 'off'}",
+    )
+
+
 async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepView:
     key = step_key(draft.step)
     data = draft.data
@@ -810,6 +846,8 @@ async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepV
         return _render_announcement(guild, draft)
     if key == "posters":
         return await _render_posters(ctx, guild, draft)
+    if key == "discord_events":
+        return _render_discord_events(guild, draft)
     if key == "booking_rules":
         rules = await draft_rules(_db(ctx), draft.guild_id, data)
         return StepView(
@@ -930,6 +968,11 @@ class SetupWizardView(disnake.ui.View):
                 self.on_poster_toggle,
             ),
             ID_POSTER_CLEAR: ("Clear", disnake.ButtonStyle.secondary, self.on_poster_clear),
+            ID_DEVENTS_TOGGLE: (
+                step.toggle_label,
+                disnake.ButtonStyle.secondary,
+                self.on_devents_toggle,
+            ),
             ID_MGMT_ALL: (
                 texts.setup_mgmt_all_label(step.backfill_count),
                 disnake.ButtonStyle.success
@@ -1383,6 +1426,12 @@ class SetupWizardView(disnake.ui.View):
             inter, lambda data: data.__setitem__(POSTER_ON_KEY, not data.get(POSTER_ON_KEY))
         )
 
+    async def on_devents_toggle(self, inter: Any) -> None:
+        await self._update_draft(
+            inter,
+            lambda data: data.__setitem__(DISCORD_EVENTS_KEY, not data.get(DISCORD_EVENTS_KEY)),
+        )
+
     async def on_poster_clear(self, inter: Any) -> None:
         await self._update_draft(inter, lambda data: data.pop(POSTER_CHANNEL_KEY, None))
 
@@ -1504,6 +1553,7 @@ def _layout(draft: SetupDraft) -> StepView:
         "booking_rules": [
             ID_SLOT_LIMIT_TOGGLE, ID_CUTOFF_TOGGLE, ID_RULES_CHANGE, ID_BACK, ID_NEXT,
         ],
+        "discord_events": [ID_DEVENTS_TOGGLE, ID_BACK, ID_NEXT],
         "summary": [ID_BACK, ID_SAVE if draft.data.get("rerun") else ID_ACTIVATE],
     }
     if key in VALUE_STEPS:
@@ -1552,6 +1602,7 @@ async def prefilled_data(
         STEPS_V5_MARKER: True,
         STEPS_V6_MARKER: True,
         STEPS_V7_MARKER: True,
+        STEPS_V8_MARKER: True,
     }
     for key in (*CHANNEL_KEYS, *ROLE_KEYS):
         raw = await db_config.get_value(db, guild_id, key)
@@ -1598,6 +1649,7 @@ async def prefilled_data(
     data.update(await _stored_poster_data(db, guild_id))
     data["orig_poster_enabled"] = data[POSTER_ON_KEY]
     data["orig_poster_channel"] = data.get(POSTER_CHANNEL_KEY)
+    data.update(await _stored_devents_data(db, guild_id))
     data["orig_invites_role_id"] = data.get("invites_role_id")
     data["outreach_enabled"] = parse_outreach_enabled(
         await db_config.get_value(db, guild_id, "outreach_enabled")
@@ -1635,6 +1687,12 @@ async def _stored_poster_data(db: Any, guild_id: int) -> dict[str, Any]:
     return found
 
 
+async def _stored_devents_data(db: Any, guild_id: int) -> dict[str, Any]:
+    """The stored Discord events switch as draft data (a missing key means off)."""
+    raw = await db_config.get_value(db, guild_id, DISCORD_EVENTS_KEY)
+    return {DISCORD_EVENTS_KEY: (raw or "").strip().lower() == "true"}
+
+
 def _complete(data: dict[str, Any]) -> bool:
     return all(data.get(key) is not None for key in (*CHANNEL_KEYS, *ROLE_KEYS))
 
@@ -1664,6 +1722,9 @@ async def _write_all(db: Any, guild_id: int, data: dict[str, Any]) -> None:
         await db_config.set_value(db, guild_id, POSTER_CHANNEL_KEY, str(data[POSTER_CHANNEL_KEY]))
     else:
         await db_config.delete_value(db, guild_id, POSTER_CHANNEL_KEY)  # skipped or cleared
+    await db_config.set_value(
+        db, guild_id, DISCORD_EVENTS_KEY, "true" if data.get(DISCORD_EVENTS_KEY) else "false"
+    )
     await save_rules(db, guild_id, await draft_rules(db, guild_id, data))
     set_timezone(v["timezone"])
 
