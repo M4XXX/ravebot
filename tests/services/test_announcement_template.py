@@ -209,3 +209,25 @@ def test_discord_event_kind_not_offered_elsewhere():
 
     assert at.DISCORD_EVENT not in ANN_KINDS
     assert at.DISCORD_EVENT not in KINDS
+
+
+def _u16(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def test_fit_description_counts_utf16_units_for_emoji_lines():
+    lines = ["\U0001f7e2 *open slot*"] * 100
+    out = at.fit_description("\n".join(lines))
+    assert _u16(out) <= at.DISCORD_EVENT_LIMIT
+    assert len(out) < at.DISCORD_EVENT_LIMIT  # code points alone would have fit more
+    got = out.split("\n")
+    assert got[-1] == "…"
+    assert got[:-1] == lines[: len(got) - 1]
+
+
+def test_fit_description_hard_cut_never_splits_emoji():
+    out = at.fit_description("\U0001f7e2" * 1500)
+    assert _u16(out) <= at.DISCORD_EVENT_LIMIT
+    assert out.endswith("…")
+    assert set(out[:-1]) == {"\U0001f7e2"}
+    assert len(out) - 1 == 499  # 499 emoji = 998 units, a 500th would need 1000 + the ellipsis

@@ -177,20 +177,42 @@ def render(template: str, event: EventInfo, kind: str, now: datetime.datetime) -
     return "\n".join(out)
 
 
+def utf16_len(text: str) -> int:
+    """Length in UTF-16 code units, the way Discord counts text limits."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def cut_utf16(text: str, limit: int) -> str:
+    """The longest prefix of at most `limit` UTF-16 units, never splitting a code point."""
+    used = 0
+    for index, char in enumerate(text):
+        used += 2 if ord(char) > 0xFFFF else 1
+        if used > limit:
+            return text[:index]
+    return text
+
+
+def fit_text(text: str, limit: int) -> str:
+    """Fit text into `limit` UTF-16 units: a cut text ends in `…` (included in the limit)."""
+    if utf16_len(text) <= limit:
+        return text
+    return cut_utf16(text, limit - 1) + "…"
+
+
 def fit_description(text: str, limit: int = DISCORD_EVENT_LIMIT) -> str:
-    """Fit text into `limit` characters: cut at a line boundary and end with a `…` line.
+    """Fit text into `limit` UTF-16 units: cut at a line boundary and end with a `…` line.
 
     A first line that alone does not fit is cut hard and ends in `…`.
     """
-    if len(text) <= limit:
+    if utf16_len(text) <= limit:
         return text
     kept: list[str] = []
     for line in text.split("\n"):
-        if len("\n".join([*kept, line, "…"])) > limit:
+        if utf16_len("\n".join([*kept, line, "…"])) > limit:
             break
         kept.append(line)
     if not kept:
-        return text[: limit - 1] + "…"
+        return fit_text(text, limit)
     return "\n".join([*kept, "…"])
 
 
