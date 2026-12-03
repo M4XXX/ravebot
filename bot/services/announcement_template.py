@@ -9,7 +9,9 @@ from bot.ui.texts import escape_text, slot_time, ts
 
 GENERAL = "general"
 START = "start"
+DISCORD_EVENT = "discord_event"
 MAX_LENGTH = 2000
+DISCORD_EVENT_LIMIT = 1000
 
 _COMMON = (
     "title",
@@ -27,6 +29,7 @@ _LIVE = ("now_playing", "next_up", "status")
 PLACEHOLDERS: dict[str, tuple[str, ...]] = {
     GENERAL: _COMMON + _LIVE,
     START: _COMMON + _LIVE,
+    DISCORD_EVENT: _COMMON,
 }
 
 DEFAULT_TEMPLATES: dict[str, str] = {
@@ -48,6 +51,7 @@ DEFAULT_TEMPLATES: dict[str, str] = {
         "{lineup}"
     ),
 }
+DEFAULT_TEMPLATES[DISCORD_EVENT] = DEFAULT_TEMPLATES[GENERAL]
 
 _TOKEN = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
 _BAD_ROLE = re.compile(r"<@&(?!\d+>)")
@@ -173,6 +177,23 @@ def render(template: str, event: EventInfo, kind: str, now: datetime.datetime) -
     return "\n".join(out)
 
 
+def fit_description(text: str, limit: int = DISCORD_EVENT_LIMIT) -> str:
+    """Fit text into `limit` characters: cut at a line boundary and end with a `…` line.
+
+    A first line that alone does not fit is cut hard and ends in `…`.
+    """
+    if len(text) <= limit:
+        return text
+    kept: list[str] = []
+    for line in text.split("\n"):
+        if len("\n".join([*kept, line, "…"])) > limit:
+            break
+        kept.append(line)
+    if not kept:
+        return text[: limit - 1] + "…"
+    return "\n".join([*kept, "…"])
+
+
 def sample_event() -> EventInfo:
     """A plausible event: 4 slots, two booked (one with a long DJ name), two open."""
     slots = (
@@ -224,5 +245,10 @@ def check_template(template: str, kind: str, event: EventInfo | None) -> Templat
         problems.append(
             f"Too long: {length} characters filled, the limit is {MAX_LENGTH} "
             f"({length - MAX_LENGTH} over)."
+        )
+    if kind == DISCORD_EVENT and length > DISCORD_EVENT_LIMIT:
+        warnings.append(
+            f"Long: {length} characters filled, Discord allows {DISCORD_EVENT_LIMIT} in an "
+            "event description, so it will be shortened."
         )
     return TemplateCheck(not problems, problems, warnings, length, preview)
