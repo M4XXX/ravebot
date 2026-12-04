@@ -48,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 # Leaves a field of set_event_values unchanged.
 UNSET: Any = object()
+# upcoming_dates without a first_date: the stored first event date is used.
+STORED_FIRST_DATE: Any = object()
 
 FIELDS: tuple[Field, ...] = ("genre", "location")
 _MIN_EVERY, _MAX_EVERY = 1, 52
@@ -204,13 +206,14 @@ class ScheduleService:
         count: int = 10,
         *,
         interval_days: int | None = None,
-        first_date: datetime.date | None = None,
+        first_date: datetime.date | None = STORED_FIRST_DATE,
     ) -> list[ScheduleDate]:
         """Upcoming scheduled events, then projected dates continuing the grid.
 
         The projection follows replenish: one interval after max(latest scheduled
         date, today), or from the first date when no scheduled event exists, skipping
-        dates whose event ID a manual event holds.
+        dates whose event ID a manual event holds. ``first_date`` left out uses the
+        stored first date; None means "as soon as the interval allows".
         """
         db = self._db
         interval = (
@@ -223,11 +226,13 @@ class ScheduleService:
         out = [ScheduleDate(e.date, e) for e in upcoming]
         if scheduled:
             first = None
+        elif first_date is STORED_FIRST_DATE:
+            raw = await get_value(db, guild_id, event_replenish.FIRST_DATE_KEY)
+            first = event_replenish.parse_first_date(raw, today)
         elif first_date is not None:
             first = first_date if first_date >= today else None
         else:
-            raw = await get_value(db, guild_id, event_replenish.FIRST_DATE_KEY)
-            first = event_replenish.parse_first_date(raw, today)
+            first = None
         base = max([e.date for e in scheduled] + [today])
         dates: Iterable[datetime.date] = event_replenish._candidate_dates(first, base, interval)
         for day in dates:
