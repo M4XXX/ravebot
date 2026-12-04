@@ -14,7 +14,7 @@ import dataclasses
 import datetime
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from bot.db import config as db_config
@@ -26,6 +26,7 @@ from bot.ui import texts
 
 if TYPE_CHECKING:
     from bot.context import BotContext
+    from bot.services.schedule import ScheduleDate
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,8 @@ class SchedulePlan:
     conflicts: list[tuple[Rule, Rule]]  # re-anchored (earlier, later) rule pairs
     new_events: int  # events replenish would create right after applying
     refusal: str | None  # the change cannot be applied (nothing to confirm)
+    # upcoming scheduled events whose dates are not on the new grid (they stay as they are)
+    off_grid_events: list[ScheduleDate] = field(default_factory=list)
 
 
 # --- reading and checking the grid ------------------------------------------------
@@ -139,14 +142,14 @@ def rule_numbers(rules: Sequence[Rule]) -> dict[int, int]:
 # --- moving rules onto a grid ------------------------------------------------------
 
 
-async def grid_origin(
+async def _grid_start(
     ctx: BotContext, guild_id: int, interval_days: int, first_date: datetime.date | None
-) -> datetime.date | None:
-    """The first date replenish will create on the given grid: the first projected
-    date after the existing upcoming events (None without a schedule service)."""
+) -> tuple[datetime.date | None, list[ScheduleDate]]:
+    """(the first projected date on the given grid, the upcoming events before it);
+    (None, []) without a schedule service or when no projected date is found."""
     service = ctx.schedule_service
     if service is None:
-        return None
+        return None, []
     count = ORIGIN_WINDOW
     while count <= ORIGIN_WINDOW_MAX:
         dates = await service.upcoming_dates(
@@ -154,9 +157,33 @@ async def grid_origin(
         )
         projected = next((d.date for d in dates if d.event is None), None)
         if projected is not None or len(dates) < count:
-            return projected
+            events = [d for d in dates if d.event is not None]
+            if projected is not None:
+                events = [d for d in events if d.date < projected]
+            return projected, events
         count *= 2
-    return None
+    return None, []
+
+
+async def grid_origin(
+    ctx: BotContext, guild_id: int, interval_days: int, first_date: datetime.date | None
+) -> datetime.date | None:
+    """The first date replenish will create on the given grid: the first projected
+    date after the existing upcoming events (None without a schedule service)."""
+    origin, _ = await _grid_start(ctx, guild_id, interval_days, first_date)
+    return origin
+
+
+async def off_grid_events(
+    ctx: BotContext, guild_id: int, grid: GridSettings
+) -> list[ScheduleDate]:
+    """Upcoming scheduled events whose dates are not on `grid` (origin + n * interval);
+    empty when the origin is unknown."""
+    origin, events = await _grid_start(ctx, guild_id, grid.interval_days, grid.first_date)
+    if origin is None:
+        return []
+    step = max(1, grid.interval_days)
+    return [d for d in events if (origin - d.date).days % step]
 
 
 async def reanchor_rules(
@@ -306,7 +333,8 @@ async def plan_schedule_change(
         pairs = _conflicts([(n, r) for n, _, r in rows], new.interval_days)
         conflicts = [(a, b) for (_, a), (_, b) in pairs]
     new_events = await _new_event_count(ctx, guild_id, new)
-    return SchedulePlan(changed, moves, conflicts, new_events, None)
+    off_grid = await off_grid_events(ctx, guild_id, new) if changed else []
+    return SchedulePlan(changed, moves, conflicts, new_events, None, off_grid)
 
 
 def _config_values(new: GridSettings) -> dict[str, str]:

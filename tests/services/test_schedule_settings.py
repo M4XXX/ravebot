@@ -181,6 +181,37 @@ async def test_plan_interval_change_reanchors_rules(store):
     assert store.saved == []
 
 
+def _ctx_with_events(*days):
+    """A schedule with upcoming events on `days`, projected dates continuing after the
+    last one (as `ScheduleService.upcoming_dates` does)."""
+    from tests.notion.factories import make_event
+
+    async def dates(guild_id, count=10, *, interval_days=None, first_date=None):
+        step = datetime.timedelta(days=interval_days or 7)
+        out = [ScheduleDate(d, make_event(date=d)) for d in days]
+        while len(out) < count:
+            out.append(ScheduleDate(days[-1] + step * (len(out) - len(days) + 1), None))
+        return out[:count]
+
+    ctx = make_ctx()
+    ctx.schedule_service.upcoming_dates = AsyncMock(side_effect=dates)
+    return ctx
+
+
+async def test_plan_lists_upcoming_events_left_off_the_new_grid(store):
+    ctx = _ctx_with_events(GRID_START, GRID_START + 7 * DAY)
+    plan = await ss.plan_schedule_change(ctx, GUILD, grid(14))
+    # the new grid continues 14 days after the last event: the first one is off it
+    assert [d.date for d in plan.off_grid_events] == [GRID_START]
+    assert plan.off_grid_events[0].event is not None
+
+
+async def test_plan_unchanged_grid_lists_no_off_grid_events(store):
+    ctx = _ctx_with_events(GRID_START, GRID_START + 7 * DAY)
+    plan = await ss.plan_schedule_change(ctx, GUILD, grid(7))
+    assert plan.grid_changed is False and plan.off_grid_events == []
+
+
 async def test_plan_two_rules_on_one_event_is_one_conflict(store):
     a = Rule(5, "genre", "A", 1, GRID_START + DAY)
     b = Rule(3, "genre", "B", 1, GRID_START + 13 * DAY)  # both land on GRID_START + 14

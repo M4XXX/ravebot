@@ -79,7 +79,8 @@ def _grid_key(grid: GridSettings | None) -> str:
 
 def plan_digest(plan: SchedulePlan, old: GridSettings | None, new: GridSettings) -> str:
     """A stable hash of what applying would do: the stored grid (``old``), the new one,
-    the moved rules, the conflicts and the number of new events. The confirmation step
+    the moved rules, the conflicts, the number of new events and the events left off
+    the new grid. The confirmation step
     sends it back; a different one at apply time means the data changed after the
     admin reviewed it."""
 
@@ -90,6 +91,10 @@ def plan_digest(plan: SchedulePlan, old: GridSettings | None, new: GridSettings)
     parts += [f"changed={plan.grid_changed}", f"new={plan.new_events}"]
     parts += [f"move={rule(old)}>{new.anchor.isoformat()}" for old, new in plan.moves]
     parts += [f"conflict={rule(a)}~{rule(b)}" for a, b in plan.conflicts]
+    parts += [
+        f"off={d.date.isoformat()}|{d.event.page_id if d.event else ''}"
+        for d in plan.off_grid_events
+    ]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 

@@ -671,6 +671,35 @@ async def test_non_ascii_digit_choice_is_ignored_not_a_crash() -> None:
     assert confirms == [("confirm", NEW_GRID, frozenset(), digest)]
 
 
+async def test_confirmation_lists_events_left_off_the_grid() -> None:
+    from tests.notion.factories import make_event
+
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    off = ScheduleDate(DAY, make_event(event_id="2026-12-05 <i>Club</i> Night", date=DAY))
+    service.schedule.plan = SchedulePlan(True, [], [], 0, None, [off])
+    async with make_client(service, sessions) as client:
+        text = await (await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS)
+        )).text()
+    assert "not on the new grid" in text and "they stay as they are" in text
+    assert "&lt;i&gt;Club&lt;/i&gt; Night \u00b7 05.12.2026" in text
+    assert "<i>Club</i>" not in text
+
+
+async def test_confirmation_without_off_grid_events_has_no_such_line() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    async with make_client(service, sessions) as client:
+        text = await (await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS)
+        )).text()
+    assert "Confirm schedule change" in text and "not on the new grid" not in text
+
+
 async def test_confirmation_escapes_rule_values() -> None:
     sessions = SessionManager(secret=b"k" * 32)
     headers, csrf = _auth(sessions)

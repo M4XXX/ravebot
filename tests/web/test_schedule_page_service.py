@@ -1,11 +1,12 @@
 """Tests for bot/web/schedule_page.py (parsing, messages, apply scope)."""
+import dataclasses
 import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from bot.results import ActionResult
 from bot.services import schedule_settings as ss
-from bot.services.schedule import PendingChange, RuleConflict
+from bot.services.schedule import PendingChange, RuleConflict, ScheduleDate
 from bot.services.schedule_rules import Rule
 from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.ui import texts
@@ -204,6 +205,10 @@ def test_plan_digest_is_stable_and_follows_the_effects() -> None:
     assert _digest(one, old=GridSettings(True, 7, None, 9)) != _digest(one)
     assert _digest(one, old=GridSettings(False, 7, None, 6)) != _digest(one)
     assert _digest(one, new=GridSettings(True, 14, None, 8)) != _digest(one)
+    # so are the events left off the new grid
+    off = ScheduleDate(DAY, make_event(date=DAY))
+    with_off = dataclasses.replace(one, off_grid_events=[off])
+    assert _digest(with_off) != _digest(one)
 
 
 async def test_confirm_with_a_stale_digest_stores_nothing() -> None:

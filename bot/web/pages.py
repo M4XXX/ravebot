@@ -1484,6 +1484,12 @@ def render_schedule_confirm(
         if count
         else "No new events will be created."
     )
+    if plan.off_grid_events:
+        effects.append(
+            "These upcoming events are not on the new grid; they stay as they are: "
+            + ", ".join(d.label for d in plan.off_grid_events)
+            + "."
+        )
     listing = "".join(f"<li>{_e(line)}</li>" for line in effects)
     conflicts = "".join(
         _conflict_box(i, a, b, numbers, choices.get(i)) for i, (a, b) in enumerate(plan.conflicts)

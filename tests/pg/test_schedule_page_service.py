@@ -227,6 +227,8 @@ async def test_schedule_change_is_confirmed_with_its_digest(pool, ctx) -> None:
     new = GridSettings(True, 14, None, 6)
     plan = await page.preview_change(new)
     assert plan.grid_changed and plan.refusal is None
+    # the new grid continues 14 days after the last event: the middle one is off it
+    assert [d.event.page_id for d in plan.off_grid_events] == [events[1].page_id]
     stale = await page.confirm_change(new, frozenset(), "stale")
     assert (stale.ok, stale.message) == (False, schedule_page.SCHEDULE_CHANGED)
     assert await get_value(pool, GUILD, "event_interval_days") == "7"
