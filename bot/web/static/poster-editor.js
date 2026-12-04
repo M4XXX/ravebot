@@ -31,6 +31,9 @@
   var MAX_ANGLE = 360;
   var MAX_TEXT_LENGTH = 200;
   var MAX_PREVIEW_COUNT = 100;
+  var MAX_IMAGES = 10;
+  var IMAGE_TYPE = "image";
+  var TITLE_SOURCES = [["text", "Text"], ["image", "Image"]];
   var TEXT_TYPE = "text";
   var TEXT_KINDS = ["title", "date", "subtitle", "footer", TEXT_TYPE];
   var SHAPE_TYPES = ["line", "frame"];
@@ -46,7 +49,8 @@
     footer: "Footer text",
     text: "Own text",
     line: "Line",
-    frame: "Frame"
+    frame: "Frame",
+    image: "Image"
   };
   var DATE_FORMATS = [
     ["weekday_dmy", "Saturday 14.11.2026"],
@@ -74,6 +78,8 @@
   }
   var template = JSON.parse(templateBlock.textContent);
   var fonts = JSON.parse(document.getElementById("poster-fonts").textContent);
+  var imagesBlock = document.getElementById("poster-images");
+  var images = imagesBlock ? JSON.parse(imagesBlock.textContent) : [];
 
   var list = document.getElementById("pe-elements");
   var addButton = document.getElementById("pe-add");
@@ -81,6 +87,7 @@
     line: document.getElementById("pe-add-line"),
     frame: document.getElementById("pe-add-frame")
   };
+  var addImageButton = document.getElementById("pe-add-image");
   var darken = document.getElementById("pe-darken");
   var outline = document.getElementById("pe-outline");
   var fontAll = document.getElementById("pe-font-all");
@@ -150,6 +157,22 @@
     }).length;
   }
 
+  function imageCount() {
+    return template.elements.filter(function (e) {
+      return e.type === IMAGE_TYPE;
+    }).length;
+  }
+
+  // The name of an uploaded image, or null when the id is not in the list.
+  function imageName(id) {
+    for (var i = 0; i < images.length; i++) {
+      if (images[i].id === id) {
+        return images[i].name;
+      }
+    }
+    return null;
+  }
+
   function isShape(element) {
     return SHAPE_TYPES.indexOf(element.type) >= 0;
   }
@@ -163,6 +186,18 @@
       return LABELS.text;
     }
     return shown.length > 24 ? shown.slice(0, 23) + "…" : shown;
+  }
+
+  // The text on the canvas box. Only the editor shows the image placeholders.
+  function canvasLabel(element) {
+    if (element.type === IMAGE_TYPE) {
+      var name = imageName(element.asset);
+      return "Image: " + (name === null ? "none" : name);
+    }
+    if (element.type === "title" && element.source === "image") {
+      return "Title (image)";
+    }
+    return label(element);
   }
 
   function changed() {
@@ -205,7 +240,8 @@
     box.style.height = (element.h / CANVAS_H) * 100 + "%";
     box.classList.toggle("off", !element.enabled);
     box.classList.toggle("sel", element.id === selectedId);
-    box.firstChild.textContent = label(element);
+    box.classList.toggle("ph", element.type === IMAGE_TYPE && imageName(element.asset) === null);
+    box.firstChild.textContent = canvasLabel(element);
   }
 
   function drawCanvas() {
@@ -475,7 +511,7 @@
       });
       item.appendChild(toggle);
       item.appendChild(pick);
-      if (element.type === TEXT_TYPE || isShape(element)) {
+      if (element.type === TEXT_TYPE || element.type === IMAGE_TYPE || isShape(element)) {
         var remove = node(
           "button",
           { type: "button", "class": "x", "aria-label": "Remove " + label(element) },
@@ -492,6 +528,7 @@
     SHAPE_TYPES.forEach(function (type) {
       addButtons[type].disabled = shapeCount(type) >= MAX_SHAPES;
     });
+    addImageButton.disabled = imageCount() >= MAX_IMAGES;
   }
 
   function newId(prefix) {
@@ -515,7 +552,9 @@
       shadow_opacity: 60,
       gradient: false,
       gradient_color: "#FFFFFF",
-      gradient_angle: 90
+      gradient_angle: 90,
+      asset: 0,
+      source: "text"
     };
   }
 
@@ -569,6 +608,35 @@
       frost_tone: 30,
       thickness: 4,
       radius: type === "frame" ? 20 : 0
+    };
+    Object.assign(element, effectDefaults());
+    template.elements.push(element);
+    changed();
+    drawCanvas();
+    select(element.id);
+  }
+
+  function addImage() {
+    if (imageCount() >= MAX_IMAGES) {
+      return;
+    }
+    var element = {
+      id: newId(IMAGE_TYPE),
+      type: IMAGE_TYPE,
+      x: 340,
+      y: 760,
+      w: 400,
+      h: 400,
+      enabled: true,
+      text: "",
+      font: fonts.length ? fonts[0].id : "michroma",
+      color: "#FFFFFF",
+      size: 43,
+      frost: false,
+      frost_blur: 16,
+      frost_tone: 30,
+      thickness: 4,
+      radius: 0
     };
     Object.assign(element, effectDefaults());
     template.elements.push(element);
@@ -817,7 +885,54 @@
     });
   }
 
+  // The image select of an image element and of a title in image mode.
+  function imageSelect(element) {
+    var input = node("select", { "class": "in" });
+    input.appendChild(node("option", { value: "0" }, "No image"));
+    images.forEach(function (image) {
+      input.appendChild(node("option", { value: String(image.id) }, image.name));
+    });
+    var gone = element.asset !== 0 && imageName(element.asset) === null;
+    if (gone) {
+      input.appendChild(node("option", { value: String(element.asset) }, "Removed image"));
+    }
+    input.value = String(element.asset);
+    input.addEventListener("change", function () {
+      element.asset = parseInt(input.value, 10);
+      changed();
+      place(element);
+      drawProps();
+    });
+    return input;
+  }
+
+  function imageFields(element) {
+    field("Image", imageSelect(element));
+    if (element.asset !== 0 && imageName(element.asset) === null) {
+      props.appendChild(node(
+        "p", { "class": "muted" }, "The chosen image was removed. The poster draws nothing here."
+      ));
+    }
+  }
+
+  function titleSourceFields(element) {
+    field("Title shown as", selectInput(TITLE_SOURCES, element.source, function (v) {
+      element.source = v;
+      place(element);
+      drawProps();
+    }));
+    if (element.source === "image") {
+      imageFields(element);
+      props.appendChild(node(
+        "p", { "class": "muted" }, "Without an image the title text is shown."
+      ));
+    }
+  }
+
   function textFields(element) {
+    if (element.type === "title") {
+      titleSourceFields(element);
+    }
     // No maxlength: browsers count UTF-16 units, the server counts characters.
     var text = node("textarea", { "class": "in" });
     text.value = element.text;
@@ -1024,6 +1139,8 @@
     }
     if (element.type === "lineup") {
       lineupFields(element);
+    } else if (element.type === IMAGE_TYPE) {
+      imageFields(element);
     } else if (TEXT_KINDS.indexOf(element.type) >= 0) {
       textFields(element);
     } else if (isShape(element)) {
@@ -1282,6 +1399,7 @@
     }
   });
   addButton.addEventListener("click", addTextBox);
+  addImageButton.addEventListener("click", addImage);
   SHAPE_TYPES.forEach(function (type) {
     addButtons[type].addEventListener("click", function () {
       addShape(type);

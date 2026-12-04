@@ -8,7 +8,8 @@ import html
 import io
 import json
 import re
-from dataclasses import replace
+import urllib.parse
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -30,7 +31,7 @@ from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.posters import PosterService
 from bot.ui import texts
 from bot.web import poster_service as web_poster_service
-from bot.web.app import SECURITY_HEADERS
+from bot.web.app import MAX_TEMPLATE, SECURITY_HEADERS
 from bot.web.auth import SessionManager
 from bot.web.poster_service import (
     CHANNEL_FORMAT,
@@ -1183,6 +1184,7 @@ async def test_images_card_lists_thumbnails_and_embeds_the_data(store) -> None:
     for n in (1, 3):
         assert f'src="/poster/assets/image?id={n}"' in images
     assert "&lt;b&gt;Mascot" in images and "<b>Mascot" not in page
+    assert "<span>&lt;b&gt;Mascot</span>" in images and "<span>Two</span>" in images
     assert "PNG or JPEG, max. 5 MB, at most 20 images." in images
     block = page.split('id="poster-images">')[1].split("</script>")[0]
     assert "<" not in block
@@ -1339,3 +1341,69 @@ def test_card_css_puts_only_the_switch_on_the_right() -> None:
 
     assert ".pcard .pc-head .pill{margin-right:auto}" in _CARD_CSS
     assert "h3{margin:0;margin-right:auto}" not in _CARD_CSS
+
+
+# --- image elements and the image title in the editor ----------------------------------------
+
+
+async def test_page_has_the_image_button_and_the_script_the_panels(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+        body = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    assert 'id="pe-add-image"' in page
+    for name in ("addImage", "imageFields", "titleSourceFields", "poster-images"):
+        assert name in body, name
+
+
+def _image_mode_template() -> str:
+    t = default_template()
+    title = replace(next(e for e in t.elements if e.id == "title"), source="image", asset=0)
+    rest = tuple(e for e in t.elements if e.id != "title")
+    boxes = (
+        Element("image1", "image", 340, 760, 400, 400),
+        Element("image2", "image", 0, 0, 50, 50, asset=7),
+    )
+    return to_json(replace(t, elements=(title, *rest, *boxes)))
+
+
+async def test_preview_with_image_title_and_image_elements_is_a_jpeg(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf, template=_image_mode_template()
+    )
+    assert resp.status == 200 and resp.content_type == "image/jpeg"
+    assert Image.open(io.BytesIO(body)).size == (1080, 1920)
+
+
+async def test_preview_image_source_on_a_date_is_refused(store) -> None:
+    template = json.loads(TEMPLATE)
+    for element in template["elements"]:
+        if element["type"] == "date":
+            element["source"] = "image"
+    sessions, headers, csrf = _session()
+    resp, _ = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf, template=json.dumps(template)
+    )
+    assert resp.status == 400
+
+
+async def test_largest_template_fits_the_body_limit(store) -> None:
+    t = default_template()
+    longest = "\u00e4" * 200
+    extra = []
+    for n in range(1, 11):
+        extra.append(Element(f"text{n}", "text", 32, 900, 1016, 80, text=longest))
+        extra.append(Element(f"line{n}", "line", 32, 900, 1016, 20))
+        extra.append(Element(f"frame{n}", "frame", 32, 1000, 1016, 300))
+        extra.append(Element(f"image{n}", "image", 340, 760, 400, 400, asset=2**31 - 1))
+    big = replace(t, elements=(*t.elements, *extra))
+    raw = json.dumps(asdict(big))
+    assert from_json(raw) is not None
+    encoded = urllib.parse.urlencode({"template": raw, "csrf": "x" * 64})
+    assert len(encoded) < MAX_TEMPLATE
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/template/save", sessions, headers, csrf, template=raw
+    )
+    assert resp.status == 200 and 'name="confirm" value="1"' in body.decode()

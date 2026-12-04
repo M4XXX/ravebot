@@ -120,10 +120,11 @@ def _asset_label(kind: str, title: str, asset_id: int, name: str) -> str:
     """An uploaded logo or QR code shows as the image itself, a font by its file name."""
     if kind == "font":
         return f"<span>{_e(name)}</span>"
-    return (
+    thumb = (
         f'<img class="athumb" src="{ASSET_IMAGE_PATH}?id={asset_id}" '
         f'alt="{_e(title)}: {_e(name)}" title="{_e(name)}">'
     )
+    return f"{thumb}<span>{_e(name)}</span>" if kind == "image" else thumb
 
 
 def _asset_card(data: PosterPageData, csrf: str, kind: str, title: str, accept: str,
@@ -210,6 +211,7 @@ background:#1a1d40;border-radius:4px;overflow:hidden;touch-action:none;user-sele
 .ed-box{position:absolute;border:1.5px dashed #ffd600;color:#fff;font-size:10px;
 font-weight:700;overflow:hidden;cursor:move;outline:none}
 .ed-box:focus-visible{box-shadow:0 0 0 2px #2ad4ff}
+.ed-box.ph{background:#ffffff14;border-color:#b9c0ff}
 .ed-box.off{opacity:.35;border-color:#888}
 .ed-box.sel{border-style:solid;border-width:2.5px;overflow:visible;z-index:2}
 .ed-box .grip{display:none;position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;
@@ -293,6 +295,7 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         '<button class="btn g" type="button" id="pe-add">+ Add own text</button>'
         '<button class="btn g" type="button" id="pe-add-line">+ Add line</button>'
         '<button class="btn g" type="button" id="pe-add-frame">+ Add frame</button>'
+        '<button class="btn g" type="button" id="pe-add-image">+ Add image</button>'
         "<h4>Whole poster</h4>"
         '<label class="ed-f"><span>Darken background (%)</span>'
         '<input class="in" type="number" id="pe-darken" min="0" max="90" step="1"></label>'
