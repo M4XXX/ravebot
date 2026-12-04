@@ -25,6 +25,17 @@ from bot.web.poster_service import PosterPageData
 ASSET_IMAGE_PATH = "/poster/assets/image"  # the stored club logo or QR code
 
 
+_CARD_CSS = (
+    "<style>.pcard .pc-head,.pcard .pc-channel,.pcard .pc-foot{display:flex;flex-wrap:wrap;"
+    "align-items:center;gap:8px 16px}.pcard .pc-head h3{margin:0;margin-right:auto}"
+    ".pcard .pc-head .row{margin:0}.pcard .pc-channel{margin:12px 0}"
+    ".pcard .pc-channel .kv{margin:0}.pcard .pc-foot .btn{margin-left:auto}"
+    ".pill{padding:2px 10px;border-radius:999px;border:1px solid;font-size:.9em}"
+    ".pill.ok{background:#4cd9a01f;border-color:#4cd9a066}"
+    ".pill.err{background:#c2415a26;border-color:#c2415a88}</style>"
+)
+
+
 def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | None) -> str:
     stored = data.settings
     if values is None:
@@ -41,26 +52,33 @@ def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | Non
         current = f"Current image channel: {stored.channel_id} (not found on the server)"
     if data.missing:
         items = "".join(f"<li>{_e(line)}</li>" for line in data.missing)
-        status = (
+        pill = f'<span class="pill err">{len(data.missing)} problem(s)</span>'
+        problems = (
             '<p class="msg err">Posters stay inactive until this is fixed:</p>'
             f"<ul>{items}</ul>"
         )
     else:
-        status = '<p class="msg ok">All requirements are met.</p>'
+        pill = '<span class="pill ok">All requirements are met.</span>'
+        problems = ""
     return (
-        '<section class="card"><h3>Event posters</h3>'
-        f'<p class="kv">{_e(current)}</p>{status}'
-        f'<form method="post" action="/poster/settings">{_csrf_field(csrf)}'
+        f"{_CARD_CSS}"
+        '<section class="card pcard"><form method="post" action="/poster/settings">'
+        f'{_csrf_field(csrf)}'
+        f'<div class="pc-head"><h3>Event posters</h3>{pill}'
         + _checkbox("enabled", "Event posters on", enabled)
+        + f"</div>{problems}"
+        '<div class="pc-channel">'
         + labeled_input(
             "channel", "Image channel ID", channel,
             helper="Only digits. The channel where the background images are posted. "
             "Empty clears the channel.",
             maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
         )
+        + f'<p class="kv">{_e(current)}</p></div>'
+        '<div class="pc-foot">'
         + _checkbox("general", "Attach the poster to general announcements", general)
         + _checkbox("start", "Attach the poster to start announcements", start)
-        + '<div class="actions"><button class="btn" type="submit">Save settings</button></div>'
+        + '<button class="btn" type="submit">Save settings</button></div>'
         "</form></section>"
     )
 

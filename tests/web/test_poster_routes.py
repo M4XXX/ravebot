@@ -272,6 +272,43 @@ async def test_page_with_all_requirements_met(store) -> None:
     assert "checked" in text.split('name="enabled"')[1].split(">")[0]
 
 
+async def test_settings_card_is_three_rows(store) -> None:
+    store.config[CHANNEL] = str(IMAGES)
+    store.config[MANAGEMENT_CHANNEL_KEY] = str(MANAGEMENT)
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        ready = await (await client.get("/poster", headers=headers)).text()
+    head, channel, foot = (
+        ready.index(f'class="{c}"') for c in ("pc-head", "pc-channel", "pc-foot")
+    )
+    assert head < channel < foot
+    assert head < ready.index("All requirements are met.") < channel
+    assert '<span class="pill ok">' in ready
+    async with make_client(PosterFake(intent=False), sessions) as client:
+        broken = await (await client.get("/poster", headers=headers)).text()
+    head, channel = broken.index('class="pc-head"'), broken.index('class="pc-channel"')
+    problem = broken.index(texts.POSTER_MISSING_INTENT.split(":")[0])
+    assert head < problem < channel
+    assert '<span class="pill err">' in broken and "All requirements are met." not in broken
+
+
+async def test_settings_card_keeps_typed_values_after_refusal(store) -> None:
+    store.config[poster_settings.POSTER_START_KEY] = "true"
+    sessions, headers, csrf = _session()
+    async with make_client(PosterFake(intent=False), sessions) as client:
+        resp = await client.post(
+            "/poster/settings", headers=headers, data=_form(csrf, channel="abc", start="on"),
+        )
+        text = await resp.text()
+    assert resp.status == 400 and CHANNEL_FORMAT in text
+    assert 'name="channel" value="abc"' in text
+    enabled = text.split('name="enabled"')[1].split(">")[0]
+    general = text.split('name="general"')[1].split(">")[0]
+    start = text.split('name="start"')[1].split(">")[0]
+    assert "checked" not in enabled and "checked" not in general and "checked" in start
+    assert texts.POSTER_MISSING_MANAGEMENT_CHANNEL in text
+
+
 async def test_not_ready_without_a_server(store) -> None:
     bot = MagicMock()
     bot.guilds = []
