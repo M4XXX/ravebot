@@ -244,15 +244,57 @@ async def test_image_assets_are_added_and_readable(pool) -> None:  # noqa: ANN00
     one = await db_posters.put_asset(pool, G, "image", "a.png", b"one")
     two = await db_posters.put_asset(pool, G, "image", "b.png", b"two")
     font = await db_posters.put_asset(pool, G, "font", "one.ttf", b"font")
-    assert one.id != two.id
-    assert await db_posters.get_image_asset(pool, G, one.id) == b"one"
-    assert await db_posters.get_image_asset(pool, G, two.id) == b"two"
-    assert await db_posters.get_image_asset(pool, G, font.id) is None
+    assert one != two
+    assert await db_posters.get_image_asset(pool, G, one) == b"one"
+    assert await db_posters.get_image_asset(pool, G, two) == b"two"
+    assert await db_posters.get_image_asset(pool, G, font) is None
 
 
 async def test_unknown_asset_kinds_are_refused(pool) -> None:  # noqa: ANN001
     with pytest.raises(asyncpg.CheckViolationError):
         await db_posters.put_asset(pool, G, "video", "a", b"a")
+
+
+# --- presets ---------------------------------------------------------------------------------
+
+
+async def test_presets_are_created_and_listed_by_name(pool) -> None:  # noqa: ANN001
+    b = await db_posters.create_preset(pool, G, "beta", "{}")
+    a = await db_posters.create_preset(pool, G, "Alpha", '{"a": 1}')
+    await db_posters.create_preset(pool, G + 1, "Other", "{}")
+    assert isinstance(a, int) and a != b
+    assert await db_posters.list_presets(pool, G) == [
+        db_posters.PosterPreset(a, G, "Alpha", '{"a": 1}'),
+        db_posters.PosterPreset(b, G, "beta", "{}"),
+    ]
+
+
+async def test_preset_names_are_unique_per_guild_ignoring_case(pool) -> None:  # noqa: ANN001
+    await db_posters.create_preset(pool, G, "Mine", "{}")
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await db_posters.create_preset(pool, G, "MINE", "{}")
+    await db_posters.create_preset(pool, G + 1, "Mine", "{}")
+
+
+async def test_presets_change_only_in_their_guild(pool) -> None:  # noqa: ANN001
+    mine = await db_posters.create_preset(pool, G, "Mine", "{}")
+    assert await db_posters.update_preset(pool, G + 1, mine, "{1}") is False
+    assert await db_posters.delete_preset(pool, G + 1, mine) is False
+    assert await db_posters.update_preset(pool, G, mine, "{1}") is True
+    assert (await db_posters.list_presets(pool, G))[0].template == "{1}"
+    assert await db_posters.delete_preset(pool, G, mine) is True
+    assert await db_posters.delete_preset(pool, G, mine) is False
+    assert await db_posters.list_presets(pool, G) == []
+
+
+async def test_template_preset_round_trips(pool) -> None:  # noqa: ANN001
+    assert await db_posters.get_template_preset(pool, G) == ("", "")
+    await db_posters.save_template(pool, G, "{}")
+    assert await db_posters.get_template_preset(pool, G) == ("", "")
+    await db_posters.save_template(pool, G, "{}", "custom:4", "Mine")
+    assert await db_posters.get_template_preset(pool, G) == ("custom:4", "Mine")
+    await db_posters.save_template(pool, G, "{}")
+    assert await db_posters.get_template_preset(pool, G) == ("", "")
 
 
 # --- announcement posts ----------------------------------------------------------------------
@@ -289,7 +331,7 @@ async def test_posters_survive_a_backup_round_trip(  # noqa: ANN001
     stored = await db_posters.get_poster(pool, poster.id)
     backup = await export_database(pool)
     await pool.execute("TRUNCATE posters, poster_backgrounds, poster_templates, "
-                       "poster_assets RESTART IDENTITY CASCADE")
+                       "poster_presets, poster_assets RESTART IDENTITY CASCADE")
     ctx = SimpleNamespace(
         db=pool, maintenance=None, sync_problem=None, notion_client=None, sync_cycle=None,
         admins=SimpleNamespace(load=AsyncMock()),
