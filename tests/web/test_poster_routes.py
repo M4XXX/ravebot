@@ -1224,3 +1224,19 @@ async def test_preview_with_a_duplicate_part_kind_is_400(store) -> None:
         template=json.dumps(template),
     )
     assert resp.status == 400 and body
+
+
+async def test_editor_script_resets_parts_extras_and_caps_frame_thickness(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        body = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    assert "style.time_run = 1;" in body and "style.genre_follows_time = false;" in body
+    assert "function capThickness" in body
+    assert "Math.floor(Math.min(element.w, element.h) / 2)" in body
+
+
+def test_card_css_puts_only_the_switch_on_the_right() -> None:
+    from bot.web.poster_page import _CARD_CSS
+
+    assert ".pcard .pc-head .pill{margin-right:auto}" in _CARD_CSS
+    assert "h3{margin:0;margin-right:auto}" not in _CARD_CSS

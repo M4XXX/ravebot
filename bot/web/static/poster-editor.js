@@ -178,6 +178,21 @@
     element.h = clamp(Math.round(element.h), MIN_BOX, CANVAS_H);
     element.x = clamp(Math.round(element.x), 0, CANVAS_W - element.w);
     element.y = clamp(Math.round(element.y), 0, CANVAS_H - element.h);
+    capThickness(element);
+  }
+
+  // A frame's border may not be thicker than half of its shorter side (the server rule).
+  // Returns true when the thickness had to be reduced.
+  function capThickness(element) {
+    if (element.type !== "frame") {
+      return false;
+    }
+    var most = Math.max(MIN_THICKNESS, Math.floor(Math.min(element.w, element.h) / 2));
+    if (element.thickness > most) {
+      element.thickness = most;
+      return true;
+    }
+    return false;
   }
 
   // ---- canvas ----
@@ -286,6 +301,9 @@
         CANVAS_H - e.h)), 0, CANVAS_H - e.h);
     }
     if (e.x !== drag.x || e.y !== drag.y || e.w !== drag.w || e.h !== drag.h) {
+      if (capThickness(e)) {
+        drag.thicknessCapped = true;
+      }
       changed();
     }
     place(e);
@@ -304,7 +322,11 @@
       release("x");
       release("y");
     }
+    var capped = drag && drag.thicknessCapped;
     drag = null;
+    if (capped) {
+      drawProps(); // show the reduced frame thickness
+    }
   }
 
   // The canvas changed size: a running drag continues from where the box and the pointer
@@ -693,7 +715,8 @@
     field("Thickness (px)", numberInput(element.thickness, MIN_THICKNESS, MAX_THICKNESS,
       function (v) {
         element.thickness = v;
-        return v;
+        capThickness(element);
+        return element.thickness;
       }));
     if (element.type === "frame") {
       field("Corner radius (px)", numberInput(element.radius, 0, MAX_RADIUS, function (v) {
@@ -775,8 +798,12 @@
     var input = numberInput(element[key], key === "w" || key === "h" ? MIN_BOX : 0, limit,
       function (v) {
         element[key] = v;
+        var before = element.thickness;
         fit(element);
         place(element);
+        if (element.thickness !== before) {
+          drawProps(); // show the reduced thickness
+        }
         return element[key];
       });
     positionFields[key] = field(labelText, input);
@@ -928,6 +955,8 @@
     back.addEventListener("click", function () {
       style.parts = [];
       style.time_colors = [];
+      style.time_run = 1;
+      style.genre_follows_time = false;
       changed();
       drawProps();
     });

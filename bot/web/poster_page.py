@@ -27,7 +27,8 @@ ASSET_IMAGE_PATH = "/poster/assets/image"  # the stored club logo or QR code
 
 _CARD_CSS = (
     "<style>.pcard .pc-head,.pcard .pc-channel,.pcard .pc-foot{display:flex;flex-wrap:wrap;"
-    "align-items:center;gap:8px 16px}.pcard .pc-head h3{margin:0;margin-right:auto}"
+    "align-items:center;gap:8px 16px}.pcard .pc-head h3{margin:0}"
+    ".pcard .pc-head .pill{margin-right:auto}"
     ".pcard .pc-head .row{margin:0}.pcard .pc-channel{margin:12px 0}"
     ".pcard .pc-channel .kv{margin:0}.pcard .pc-foot .btn{margin-left:auto}"
     ".pill{padding:2px 10px;border-radius:999px;border:1px solid;font-size:.9em}"
