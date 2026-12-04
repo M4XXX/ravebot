@@ -65,7 +65,7 @@ async def test_get_shows_defaults_when_nothing_stored() -> None:
     async with make_client(RulesService(), sessions) as client:
         text = await (await client.get("/booking-rules", headers=headers)).text()
     assert 'value="2"' in text and 'value="60"' in text
-    assert text.count("checked") == 2
+    assert text.count(" checked") == 2
 
 
 async def test_dashboard_has_link() -> None:

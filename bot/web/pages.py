@@ -299,6 +299,39 @@ def _back_button(body: str) -> str:
     return f'<div class="backbar"><a class="btn g" href="{found.group(1)}">\u2190 Back</a></div>'
 
 
+TOGGLE_CSS = (
+    ".tgl{position:relative;display:inline-flex;align-items:center;gap:10px;cursor:pointer}"
+    ".tgl input{position:absolute;opacity:0;width:44px;height:24px;margin:0;cursor:pointer}"
+    ".tgl-track{position:relative;flex:none;width:44px;height:24px;border-radius:999px;"
+    "background:#ffffff26;border:1px solid #ffffff55;transition:background .15s}"
+    ".tgl-track:after{content:\"\";position:absolute;top:2px;left:2px;width:18px;height:18px;"
+    "border-radius:50%;background:#e8eaff;transition:transform .15s}"
+    ".tgl input:checked+.tgl-track{background:#2f9e74;border-color:#4cd9a0}"
+    ".tgl input:checked+.tgl-track:after{transform:translateX(20px);background:#fff}"
+    ".tgl input:focus-visible+.tgl-track{outline:2px solid #2ad4ff;outline-offset:2px}"
+    ".tgl-on,.tgl-off{min-width:2.2em;font-weight:600}.tgl-on{display:none;color:#7fe6bb}"
+    ".tgl input:checked~.tgl-on{display:inline}.tgl input:checked~.tgl-off{display:none}"
+    "@media (prefers-reduced-motion:reduce){.tgl-track,.tgl-track:after{transition:none}}"
+    "@media (forced-colors:active){.tgl-track{border:1px solid CanvasText;background:Canvas}"
+    ".tgl-track:after{background:CanvasText}"
+    ".tgl input:checked+.tgl-track{background:Highlight;border-color:CanvasText}"
+    ".tgl input:checked+.tgl-track:after{background:HighlightText}"
+    ".tgl input:focus-visible+.tgl-track{outline-color:Highlight}}"
+)
+
+
+def toggle(name: str, label: str, checked: bool, *, attrs: str = "") -> str:
+    """An on/off switch: a native checkbox (keyboard, form value) drawn as a track."""
+    extra = f" {attrs}" if attrs else ""
+    return (
+        f'<label class="tgl"><input type="checkbox" role="switch" name="{name}" value="on" '
+        f'aria-label="{_e(label)}"{" checked" if checked else ""}{extra}>'
+        '<span class="tgl-track" aria-hidden="true"></span>'
+        '<span class="tgl-on" aria-hidden="true">On</span>'
+        '<span class="tgl-off" aria-hidden="true">Off</span></label>'
+    )
+
+
 def _page(body: str, script: str = FORMS_SCRIPT) -> str:
     """The page shell. ``script`` is the shared field script; the login page gets the
     public password toggle instead (the shared one sits behind the login)."""
@@ -308,7 +341,7 @@ def _page(body: str, script: str = FORMS_SCRIPT) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="referrer" content="no-referrer">'
         f'<link rel="icon" href="{ICON_PATH}">'
-        f"<title>RaveBot Admin Page</title><style>{CSS}</style>"
+        f"<title>RaveBot Admin Page</title><style>{CSS}{TOGGLE_CSS}</style>"
         f'<script src="{script}" defer></script></head>'
         f'<body><main class="space">{body}</main></body></html>'
     )
