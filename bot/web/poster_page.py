@@ -263,7 +263,32 @@ def _fonts(data: PosterPageData) -> list[dict[str, str]]:
     ]
 
 
-def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> str:
+def _based_on(data: PosterPageData, preset_ref: str | None) -> dict[str, Any]:
+    """The base shown to the editor: the stored one, or ``preset_ref`` after Cancel."""
+    if preset_ref is None or preset_ref == data.based_on.get("ref"):
+        return data.based_on
+    for entry in data.presets:
+        if entry["ref"] == preset_ref:
+            return {"ref": preset_ref, "name": entry["name"], "removed": False}
+    return {"ref": "", "name": "", "removed": False}
+
+
+_PRESET_BAR = (
+    '<div class="ed-f"><label for="pe-preset">Preset</label>'
+    '<select class="in" id="pe-preset"></select></div>'
+    '<p class="muted" id="pe-based-on"></p><p class="muted" id="pe-modified" hidden></p>'
+    '<div class="actions">'
+    '<button class="btn g sm" type="button" id="pe-preset-reset">Reset to preset</button>'
+    '<button class="btn g sm" type="button" id="pe-preset-save">Save as preset</button>'
+    '<button class="btn g sm" type="button" id="pe-preset-update">Update preset</button>'
+    '<button class="btn red sm" type="button" id="pe-preset-delete">Delete preset</button>'
+    "</div>"
+)
+
+
+def _editor_card(
+    data: PosterPageData, csrf: str, template_json: str | None, preset_ref: str | None = None
+) -> str:
     # Kept edits (refused save, Cancel) are unsaved: the editor asks before leaving.
     edited = ' data-edited="1"' if template_json is not None else ""
     events = "".join(
@@ -275,6 +300,8 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         + _json_block(
             "poster-template", asdict(from_json(template_json or data.template_json))
         )
+        + _json_block("poster-presets", data.presets)
+        + _json_block("poster-based-on", _based_on(data, preset_ref))
         + _json_block("poster-fonts", _fonts(data))
         + _json_block(
             "poster-images",
@@ -307,7 +334,7 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         '<div class="ed-mid"><div class="ed-canvas" id="pe-canvas">'
         '<img id="pe-bg" alt="" hidden></div><p id="pe-status" role="status"></p></div>'
         '<div class="ed-col"><h4 id="pe-selected">Selected: nothing</h4>'
-        '<div id="pe-props"></div>'
+        f'{_PRESET_BAR}<div id="pe-props"></div>'
         "<h4>Preview</h4>"
         '<div class="ed-f"><label for="pe-count">Test with N DJs</label><span class="ed-count">'
         '<button class="btn g" type="button" id="pe-minus" aria-label="One DJ less">-</button>'
@@ -320,6 +347,7 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         '<div class="actions">'
         f'<form method="post" action="/poster/template/save" id="pe-save">{_csrf_field(csrf)}'
         '<input type="hidden" name="template" value="">'
+        '<input type="hidden" name="preset" value="">'
         '<button class="btn" type="submit">Save</button></form>'
         f'<form method="post" action="/poster/template/reset" id="pe-reset">{_csrf_field(csrf)}'
         '<input type="hidden" name="template" value="">'
@@ -336,14 +364,15 @@ def render_poster(
     *,
     settings_values: dict[str, str] | None = None,
     template_json: str | None = None,
+    preset_ref: str | None = None,
 ) -> str:
-    """The Poster page. ``settings_values`` keep the typed settings and ``template_json``
-    (a valid template) the edited layout after a refused save."""
+    """The Poster page. ``settings_values`` keep the typed settings, ``template_json``
+    (a valid template) the edited layout and ``preset_ref`` its base after a refused save."""
     return _page(
         f"{_sub_head(csrf)}"
         f"{_message(message)}"
         f"{_settings_card(data, csrf, settings_values)}"
-        f"{_editor_card(data, csrf, template_json)}"
+        f"{_editor_card(data, csrf, template_json, preset_ref)}"
         f"{_assets_card(data, csrf)}"
     )
 
@@ -355,6 +384,7 @@ def render_template_confirm(
     template_json: str | None,
     *,
     back_json: str | None = None,
+    preset: str = "",
 ) -> str:
     """Ask before a template is stored: ``action`` is "save" or "reset".
 
@@ -372,15 +402,16 @@ def render_template_confirm(
         if back_json is not None
         else ""
     )
+    ref = f'<input type="hidden" name="preset" value="{_e(preset)}">'
     return _page(
         f'<div class="top"><div class="brand">{_BRAND}</div></div>'
         f'<section class="card"><h3>{_e(verb)}?</h3>'
         f"<p>{affected} upcoming {noun} will get a new poster for review.</p>"
         '<div class="actions">'
         f'<form method="post" action="/poster/template/{_e(action)}">{_csrf_field(csrf)}'
-        f'<input type="hidden" name="confirm" value="1">{hidden}'
+        f'<input type="hidden" name="confirm" value="1">{hidden}{ref}'
         '<button class="btn" type="submit">Confirm</button></form>'
         f'<form class="cancel" method="post" action="/poster/template/save">{_csrf_field(csrf)}'
-        f'<input type="hidden" name="back" value="1">{back}'
+        f'<input type="hidden" name="back" value="1">{back}{ref}'
         '<button class="btn g" type="submit">Cancel</button></form></div></section>'
     )

@@ -118,6 +118,8 @@ TEMPLATE_PATHS = frozenset(
     "/poster/preview",
     "/poster/template/save",
     "/poster/template/reset",
+    "/poster/presets/save",
+    "/poster/presets/update",
     DE_TEMPLATE_CHECK,
     DE_TEMPLATE_SAVE,
 }

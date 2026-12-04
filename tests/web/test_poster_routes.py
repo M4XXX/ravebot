@@ -256,6 +256,9 @@ ROUTES = [
     ("POST", "/poster/preview"),
     ("POST", "/poster/template/save"),
     ("POST", "/poster/template/reset"),
+    ("POST", "/poster/presets/save"),
+    ("POST", "/poster/presets/update"),
+    ("POST", "/poster/presets/delete"),
     ("GET", "/static/poster-editor.js"),
 ]
 
@@ -524,7 +527,11 @@ async def test_preview_unknown_event_refused(store) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["/poster/preview", "/poster/template/save", "/poster/template/reset"]
+    "path",
+    [
+        "/poster/preview", "/poster/template/save", "/poster/template/reset",
+        "/poster/presets/save", "/poster/presets/update",
+    ],
 )
 async def test_oversized_body_is_413(store, path) -> None:
     store.template = "stored"
@@ -1615,3 +1622,185 @@ async def test_based_on_shows_current_name_and_affected_ignores_base(store) -> N
     data = await service.poster.page_data()
     assert data is not None and data.based_on["name"] == "Standard"
     assert [p["name"] for p in await service.poster.custom_presets()] == ["Renamed"]
+
+
+# --- presets (routes and markup) ------------------------------------------------
+
+
+def _block(page: str, block_id: str):
+    start = page.index(f'<script type="application/json" id="{block_id}">')
+    raw = page[start:].split(">", 1)[1].split("</script>", 1)[0]
+    assert "<" not in raw
+    return json.loads(raw)
+
+
+async def test_save_preset_returns_json_with_the_entry(store) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/presets/save", sessions, headers, csrf,
+        name="Mine", template=to_json(_t()),
+    )
+    data = json.loads(body)
+    assert resp.status == 200 and resp.content_type == "application/json"
+    assert data["selected"] == "custom:1"
+    assert [p["ref"] for p in data["presets"]] == ["custom:1"]
+    entry = data["presets"][0]
+    assert entry["name"] == "Mine" and entry["builtin"] is False
+    assert entry["template"] == json.loads(json.dumps(asdict(pr.without_images(_t()))))
+    assert store.template is None and service.changed == 0
+
+
+async def test_save_preset_refusals_are_400_text(store) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/presets/save", sessions, headers, csrf,
+        name="Standard", template=to_json(_t()),
+    )
+    assert resp.status == 400 and resp.content_type == "text/plain"
+    assert body.decode() == pr.PRESET_NAME_BUILTIN
+    resp, body = await _post(
+        service, "/poster/presets/save", sessions, headers, csrf, name="Ok", template="{x"
+    )
+    assert resp.status == 400 and resp.content_type == "text/plain"
+    resp, _ = await _post(
+        service, "/poster/presets/save", sessions, headers, csrf, name="Ok"
+    )
+    assert resp.status == 400
+    assert store.presets == [] and store.template is None and service.changed == 0
+
+
+async def test_preset_routes_are_503_during_maintenance(store) -> None:
+    service = PosterFake()
+    service.paused = "Maintenance."
+    sessions, headers, csrf = _session()
+    _preset(store, "Mine")
+    for path, fields in (
+        ("save", {"name": "N", "template": to_json(_t())}),
+        ("update", {"preset": "custom:1", "template": to_json(_t())}),
+        ("delete", {"preset": "custom:1"}),
+    ):
+        resp, _ = await _post(service, f"/poster/presets/{path}", sessions, headers, csrf, **fields)
+        assert resp.status == 503, path
+    assert len(store.presets) == 1
+
+
+async def test_update_and_delete_preset(store) -> None:
+    service = PosterFake()
+    pid = _preset(store, "Mine")
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/presets/update", sessions, headers, csrf,
+        preset=f"custom:{pid}", template=to_json(_t("New")),
+    )
+    data = json.loads(body)
+    assert resp.status == 200 and data["selected"] == f"custom:{pid}"
+    expected = json.loads(json.dumps(asdict(pr.without_images(_t("New")))))
+    assert data["presets"][0]["template"] == expected
+    resp, body = await _post(
+        service, "/poster/presets/delete", sessions, headers, csrf, preset=f"custom:{pid}"
+    )
+    data = json.loads(body)
+    assert resp.status == 200 and data["presets"] == [] and data["selected"] == ""
+    assert store.template is None and service.changed == 0
+
+
+@pytest.mark.parametrize("ref", ["builtin:standard", "custom:99", "custom:x", "", "custom:-1"])
+async def test_update_and_delete_hostile_refs_are_400(store, ref) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/presets/update", sessions, headers, csrf,
+        preset=ref, template=to_json(_t()),
+    )
+    assert resp.status == 400 and body.decode() == pr.PRESET_UNKNOWN
+    resp, body = await _post(
+        service, "/poster/presets/delete", sessions, headers, csrf, preset=ref
+    )
+    assert resp.status == 400 and body.decode() == pr.PRESET_UNKNOWN
+
+
+async def test_page_embeds_presets_and_base_safely(store) -> None:
+    _preset(store, "</script><b>x</b>")
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    async with make_client(service, sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    presets = _block(page, "poster-presets")
+    assert [p["builtin"] for p in presets] == [True] * 5 + [False]
+    assert presets[5]["name"] == "</script><b>x</b>"
+    assert _block(page, "poster-based-on") == {"ref": "", "name": "", "removed": False}
+    _assert_no_inline_code(page)
+
+
+async def test_page_has_the_preset_markup_above_the_properties(store) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    async with make_client(service, sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    ids = ["pe-preset", "pe-based-on", "pe-modified", "pe-preset-reset", "pe-preset-save",
+           "pe-preset-update", "pe-preset-delete"]
+    for element_id in ids:
+        assert f'id="{element_id}"' in page, element_id
+        assert page.index(f'id="{element_id}"') < page.index('id="pe-props"'), element_id
+    assert '<select class="in" id="pe-preset"' in page
+    save = page.split('id="pe-save"')[1].split("</form>")[0]
+    assert 'name="preset"' in save
+
+
+async def test_save_template_carries_the_preset_ref(store) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf,
+        template=TEMPLATE, preset="builtin:logo-column",
+    )
+    confirm = body.decode()
+    assert confirm.count('name="preset" value="builtin:logo-column"') == 2
+    assert store.template is None and service.changed == 0
+    resp, body = await _post(
+        service, "/poster/template/save", sessions, headers, csrf,
+        template=TEMPLATE, preset="builtin:logo-column", confirm="1",
+    )
+    assert store.preset_ref == "builtin:logo-column"
+    assert store.preset_name == "Logo column" and service.changed == 1
+
+
+async def test_cancel_keeps_the_base(store) -> None:
+    service = PosterFake()
+    pid = _preset(store, "Mine")
+    sessions, headers, csrf = _session()
+    for ref, expected in (
+        ("builtin:logo-column", {"ref": "builtin:logo-column", "name": "Logo column",
+                                 "removed": False}),
+        (f"custom:{pid}", {"ref": f"custom:{pid}", "name": "Mine", "removed": False}),
+        ("custom:77", {"ref": "", "name": "", "removed": False}),
+    ):
+        resp, body = await _post(
+            service, "/poster/template/save", sessions, headers, csrf,
+            template=_edited_template(), preset=ref, back="1",
+        )
+        page = body.decode()
+        assert _block(page, "poster-based-on") == expected, ref
+        assert 'data-edited="1"' in page
+    assert store.template is None and service.changed == 0
+
+
+async def test_reset_stores_no_base(store) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    await _post(
+        service, "/poster/template/reset", sessions, headers, csrf,
+        confirm="1", preset="builtin:logo-column",
+    )
+    assert store.preset_ref == ""
+
+
+async def test_page_shows_a_removed_base(store) -> None:
+    store.preset_ref, store.preset_name = "custom:5", "Gone"
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    async with make_client(service, sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    assert _block(page, "poster-based-on") == {"ref": "custom:5", "name": "Gone", "removed": True}
