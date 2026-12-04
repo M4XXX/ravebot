@@ -175,6 +175,9 @@ class EventsCog(commands.Cog):
         guild_id = self._get_guild_id()
         if guild_id is None:
             return
+        if self.ctx.maintenance:  # an import replaces reminders_sent: no writes until it is done
+            logger.debug("_check_reminders: maintenance, skipping cycle")
+            return
         if not await activation.is_active(self.ctx.db, guild_id):
             logger.debug("_check_reminders: bot is idle, skipping")
             return

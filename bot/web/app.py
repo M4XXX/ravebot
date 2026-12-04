@@ -75,6 +75,7 @@ from bot.web.pages import (
     render_login,
     render_notice,
     render_schedule,
+    safe_url,
 )
 from bot.web.service import (
     ANN_KINDS,
@@ -408,7 +409,7 @@ def create_app(
         public route does not reveal the server (the CDN URL holds the server ID)."""
         getter = getattr(service, "server_info", None)
         info = getter() if callable(getter) and request["session"] is not None else None
-        icon_url = getattr(info, "icon_url", None)
+        icon_url = safe_url(getattr(info, "icon_url", None))
         if icon_url:
             url = re.sub(r"([?&])size=\d+", "", icon_url).rstrip("?&")
             url += ("&" if "?" in url else "?") + "size=64"
