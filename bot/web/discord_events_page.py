@@ -33,6 +33,7 @@ PERMISSION_HINT = (
 )
 _SAVE = "/discord-events/template/save"
 _CHECK = "/discord-events/template/check"
+_PREVIEW = "/discord-events/preview"
 SCRIPT_PATH = "/static/discord-events.js"
 
 
@@ -55,7 +56,7 @@ def _switch_card(data: DiscordEventsPageData, csrf: str) -> str:
         )
         + "</div>"
         '<p class="muted" role="status" data-de-status></p>'
-        f'<p class="kv">{_e(state)}</p>'
+        f'<p class="kv" data-de-state>{_e(state)}</p>'
         f'<div class="perm">{_permission_html(perm)}</div>{hint}'
         '<noscript><div class="actions"><button class="btn" type="submit">Save</button>'
         "</div></noscript></form>"
@@ -109,6 +110,28 @@ def _template_card(
     )
 
 
+def _preview_card() -> str:
+    box = "border:1px solid #ffffff22;border-radius:8px;padding:12px;max-width:420px"
+    cover = (
+        "height:90px;border-radius:6px;background:#ffffff14;display:flex;"
+        "align-items:center;justify-content:center;opacity:.6;margin-bottom:8px"
+    )
+    return (
+        f'<section class="card" data-de-preview data-de-preview-url="{_PREVIEW}">'
+        "<h3>Preview</h3>"
+        f'<div style="{box}">'
+        f'<div style="{cover}">Cover picture</div>'
+        '<p class="muted" style="margin:0" data-de-pv-when></p>'
+        '<p style="margin:4px 0;font-weight:600" data-de-pv-name></p>'
+        '<p class="muted" style="margin:0 0 8px" data-de-pv-location></p>'
+        '<div style="white-space:pre-wrap;overflow-wrap:anywhere" '
+        "data-de-pv-description></div></div>"
+        '<p class="msg err" role="status" data-de-pv-problems hidden></p>'
+        '<p class="muted">Preview with sample data. Nothing is sent to Discord.</p>'
+        "</section>"
+    )
+
+
 def render_discord_events(
     data: DiscordEventsPageData,
     csrf: str,
@@ -122,5 +145,6 @@ def render_discord_events(
         f"{_sub_head(csrf)}{_message(message)}"
         f"{_switch_card(data, csrf)}"
         f"{_template_card(data, csrf, draft, checked)}"
+        f"{_preview_card()}"
         f'<script src="{SCRIPT_PATH}" defer></script>'
     )

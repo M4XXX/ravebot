@@ -36,6 +36,7 @@ _METHODS = {
     "save_discord_events_enabled",
     "check_discord_event_template",
     "save_discord_event_template",
+    "preview_discord_event",
 }
 
 
@@ -94,6 +95,7 @@ ROUTES = [
     ("POST", "/discord-events/settings"),
     ("POST", "/discord-events/template/check"),
     ("POST", "/discord-events/template/save"),
+    ("POST", "/discord-events/preview"),
 ]
 
 
@@ -111,6 +113,7 @@ async def test_requires_login(store, method, path) -> None:
         ("/discord-events/settings", {"enabled": "on"}),
         ("/discord-events/template/check", {"text": "Hi {title}"}),
         ("/discord-events/template/save", {"text": "Hi {title}"}),
+        ("/discord-events/preview", {"text": "Hi {title}"}),
     ],
 )
 async def test_post_without_csrf_refused(store, path, fields) -> None:
@@ -469,3 +472,83 @@ def test_check_panel_over_the_message_limit_does_not_say_shortened() -> None:
     assert "will be shortened" not in text
     check = TemplateCheck(True, [], [], 1500, "x")
     assert "(500 over, will be shortened)" in _ann_check_panel(check, None, 1000)
+
+
+# --- live preview and state text ---------------------------------------------------
+
+
+async def test_preview_route_answers_json(store) -> None:
+    sessions, headers, csrf = await _session()
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.post(
+            "/discord-events/preview", headers=headers,
+            data=_form(csrf, text="Hi {title} at {location}"),
+        )
+        data = await resp.json()
+    assert resp.status == 200
+    assert set(data) == {"ok", "problems", "name", "when", "location", "description"}
+    assert data["ok"] is True and data["name"] in data["description"]
+    assert store.config == {}
+
+
+async def test_preview_route_reports_problems(store) -> None:
+    sessions, headers, csrf = await _session()
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.post(
+            "/discord-events/preview", headers=headers, data=_form(csrf, text="{nope}"),
+        )
+        data = await resp.json()
+    assert data["ok"] is False and "{nope}" in data["problems"][0]
+
+
+async def test_preview_route_answers_during_maintenance(store) -> None:
+    service = DeService()
+    service.maintenance = lambda: texts.MAINTENANCE
+    sessions, headers, csrf = await _session()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/discord-events/preview", headers=headers, data=_form(csrf, text="Hi {title}"),
+        )
+    assert resp.status == 200
+
+
+async def test_preview_route_without_text_is_refused(store) -> None:
+    sessions, headers, csrf = await _session()
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.post("/discord-events/preview", headers=headers, data=_form(csrf))
+    assert resp.status == 400
+
+
+async def test_preview_route_takes_a_6000_character_body(store) -> None:
+    sessions, headers, csrf = await _session()
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.post(
+            "/discord-events/preview", headers=headers,
+            data=_form(csrf, text="{title}\n" + "ä" * 5992),
+        )
+        data = await resp.json()
+    assert resp.status == 200 and data["ok"] is False
+
+
+async def test_page_has_the_preview_card(store) -> None:
+    sessions, headers, _ = await _session()
+    async with make_client(DeService(), sessions) as client:
+        text = await (await client.get("/discord-events", headers=headers)).text()
+    card = text.split("<section class=\"card\" data-de-preview")[1]
+    assert "white-space:pre-wrap" in card
+    assert "Preview with sample data. Nothing is sent to Discord." in card
+    for hook in ("data-de-pv-name", "data-de-pv-when", "data-de-pv-location",
+                 "data-de-pv-description", "data-de-pv-problems"):
+        assert hook in card
+    assert 'data-de-preview-url="/discord-events/preview"' in text
+    assert "<script>" not in text.replace(DE_TAG, "")
+
+
+async def test_state_text_has_a_hook_the_script_updates(store) -> None:
+    sessions, headers, _ = await _session()
+    async with make_client(DeService(), sessions) as client:
+        text = await (await client.get("/discord-events", headers=headers)).text()
+        js = await (await client.get("/static/discord-events.js", headers=headers)).text()
+    assert '<p class="kv" data-de-state>Discord events are off.</p>' in text
+    assert "data-de-state" in js and "focus()" in js
+    assert "innerHTML" not in js

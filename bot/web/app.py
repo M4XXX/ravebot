@@ -16,6 +16,7 @@ Notes:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime
 import logging
 import math
@@ -112,6 +113,7 @@ UPLOAD_PATHS = frozenset(
 MAX_TEMPLATE = 64 * 1024
 DE_TEMPLATE_CHECK = "/discord-events/template/check"
 DE_TEMPLATE_SAVE = "/discord-events/template/save"
+DE_PREVIEW = "/discord-events/preview"
 TEMPLATE_PATHS = frozenset(
     f"/announcements/templates/{kind}/{action}"
     for kind in ANN_KINDS
@@ -124,6 +126,7 @@ TEMPLATE_PATHS = frozenset(
     "/poster/presets/update",
     DE_TEMPLATE_CHECK,
     DE_TEMPLATE_SAVE,
+    DE_PREVIEW,
 }
 _DONE_TEXT = {
     "defaults-saved": "The defaults are saved.",
@@ -1034,6 +1037,14 @@ def create_app(
         check = await service.check_discord_event_template(text)
         return await discord_events_page(request, draft=text, checked=check)
 
+    async def post_discord_event_preview(request: web.Request) -> web.Response:
+        # Read-only: no maintenance refusal.
+        text = await _template_text(request)
+        if text is None:
+            return web.json_response({"ok": False, "message": NO_TEMPLATE_TEXT}, status=400)
+        preview = await service.preview_discord_event(text)
+        return web.json_response(dataclasses.asdict(preview))
+
     async def post_discord_event_save(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
             return await discord_events_page(request, refused, 503)
@@ -1185,6 +1196,7 @@ def create_app(
     app.router.add_post("/discord-events/settings", post_discord_events_settings)
     app.router.add_post(DE_TEMPLATE_CHECK, post_discord_event_check)
     app.router.add_post(DE_TEMPLATE_SAVE, post_discord_event_save)
+    app.router.add_post(DE_PREVIEW, post_discord_event_preview)
     from bot.web import poster_routes  # after this module: the routes use its helpers
 
     poster_routes.register(app, service)

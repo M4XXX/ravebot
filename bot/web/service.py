@@ -41,8 +41,17 @@ from bot.services.announcement_template import (
     START,
     TemplateCheck,
     check_template,
+    event_end,
+    fit_description,
+    fit_text,
+    sample_event,
 )
 from bot.services.discord_event_settings import DiscordEventSettings, can_manage_events
+from bot.services.discord_events import (
+    LOCATION_LIMIT as DISCORD_LOCATION_LIMIT,
+)
+from bot.services.discord_events import NAME_LIMIT as DISCORD_NAME_LIMIT
+from bot.services.discord_events import NO_LOCATION
 from bot.services.dj_admin import parse_discord_id
 from bot.services.lineup import upcoming_event
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -180,6 +189,18 @@ class DiscordEventsPageData:
     settings: DiscordEventSettings
     permission_ok: bool
     event: EventInfo | None
+
+
+@dataclass(frozen=True)
+class DiscordEventPreview:
+    """The fields of a Discord event as they would be sent, for the live preview."""
+
+    ok: bool
+    problems: list[str]
+    name: str
+    when: str
+    location: str
+    description: str
 
 
 def ann_template_saved(kind: str) -> str:
@@ -706,6 +727,27 @@ class AdminPageService:
         if event is None:
             return sample
         return _merge_checks(check_template(text, DISCORD_EVENT, event), sample)
+
+    async def preview_discord_event(self, text: str) -> DiscordEventPreview:
+        """The Discord event for the next event (or the sample) filled from ``text``.
+
+        Read-only: the same check and fitting a save and the event service use. An empty
+        text previews the default template.
+        """
+        text = normalize_newlines(text)
+        event = await self._next_event() or sample_event()
+        check = check_template(text if text.strip() else DEFAULT_TEMPLATES[DISCORD_EVENT],
+                               DISCORD_EVENT, event)
+        start, end = event.slot_start(0), event_end(event)
+        when = f"{start:%a %d %b %Y, %H:%M} - {end:%H:%M}"
+        return DiscordEventPreview(
+            ok=check.ok,
+            problems=list(check.problems),
+            name=fit_text(event.event_id, DISCORD_NAME_LIMIT),
+            when=when,
+            location=fit_text(event.location or NO_LOCATION, DISCORD_LOCATION_LIMIT),
+            description=fit_description(check.preview),
+        )
 
     async def save_discord_event_template(self, text: str) -> ActionResult:
         """Check and store the template; an invalid one is refused, empty text resets it."""
