@@ -536,7 +536,9 @@ A small web page to manage admins, DJs, the schedule, booking rules, announcemen
 - **Check** asks Discord about the ID and answers: member of the server (and, when a DJ Management channel is set, whether they can see it), found on Discord but not on the server, no Discord user with this ID, a guest (field empty) or not a valid ID. It also says what the DJ will be: **Discord DJ** or **Guest**. If Discord cannot be asked right now, the answer says so and the DJ can still be added. Check changes nothing.
 - The **poster lineup preview** shows the new DJ with the typed name and logo between two dimmed sample DJs, drawn with the current poster template, and a **Discord lineup** mock shows the same sample lineup as the lineup post. Both need JavaScript and send nothing anywhere.
 
-A DJ added without a Discord user ID is a **guest**. Admins can book guests and they appear in the lineup, but the bot never sends them anything (no invites, reminders or booking notices) and they are not part of the automatic invites.
+**Discord user name.** Instead of the ID you can type the **Discord user name**: the unique account name (the `@name`, a leading `@` is ignored, case does not matter), not the server nickname. Fill in the ID or the name, never both: typing in one input disables the other, and the server refuses a request with both. **Check** with a name looks it up among the members of the server and shows the member as the ID check does. If the member is found, saving stores their ID and the DJ is a normal DJ. If the name is not on the server, you can still save: the DJ is a guest and the name is stored. A guest with a stored name becomes a normal DJ with the same bookings when that member joins the server; a join the bot missed while offline is caught by the event poll (every five minutes). The edit page of such a guest shows the stored name, and you can change or clear it. If the matching member is already a DJ, the guest stays as it is, nothing is merged, and the admin log gets one note. The bot never matches a guest by server nickname.
+
+A DJ added without a Discord user ID or name is a **guest**. Admins can book guests and they appear in the lineup, but the bot never sends them anything (no invites, reminders or booking notices) and they are not part of the automatic invites.
 
 **Checks in the fields.** Every field has its label above and a helper line below with the limit ("max. 80 characters"). While you type, the field shows a green check when it is fine, a red `!` when the entry would be refused (empty required field, too long, wrong digits count) and an amber `!` for a warning. A **x** clears the field, long texts show a counter, the password field has a show and hide button, and a file pick is checked right away: logo and font for type and size, the backup file for type only (.gz; the server checks the content). The server checks everything again when you save; without JavaScript every page still works.
 
@@ -558,7 +560,13 @@ Where to set them: `/create event` (options), `/edit event`, the **Schedule** pa
 
 **Apply flow.** Changing a default or a rule never rewrites upcoming events by itself. Afterwards the bot lists the events whose value would change and you choose **Apply to all**, **Pick events** (**Apply selected** on the admin page) or **Keep all as they are**. You can run `/schedule apply` or open the apply list on the admin page later. The bot checks again when you press the button and only writes events that are still affected. New scheduled events always get the current rule values.
 
-**Admin page.** The **Schedule** page shows the settings (read only: interval, first date, kept ready, on or off; change them with `/setup`), the defaults, the rules with **Edit** and **Remove**, an **Add rule** form, and the upcoming events with their genre, location and note. A banner links to the apply list when events differ from the rules.
+**Admin page.** The **Schedule** page has the schedule settings as a form, the defaults, the rules with **Edit** and **Remove**, an **Add rule** form, and the upcoming events with their genre, location and note. A banner links to the apply list when events differ from the rules.
+
+- **Settings tile.** The scheduled-events switch (top right), **Interval** in days, **First event** (date picker; empty means as soon as the interval allows, otherwise today or later) and **Events kept ready**, with the same limits as `/setup`. **Save** is at the bottom right. Changing only the switch or the kept-ready count is saved at once and the page shows the result.
+- **Confirmation.** Changing the interval or the first date opens a confirmation step first. It lists the rules that move (old and new first date) and how many events will be created, and nothing is stored before you press **Apply changes**; **Cancel** changes nothing. If something changed meanwhile, the step is shown again for review.
+- **Conflicts.** If the change would make two rules hit the same event (the case where `/setup` refuses to save), each conflict shows two choices: keep one rule, which removes the other. **Resolve all: keep the earlier rule** keeps the rule with the lower number shown on the page for every conflict; you can still change each choice. **Apply changes** needs a choice for every conflict.
+- **After applying.** The settings are stored as `/setup` does (rules moved to the new dates, defaults kept, missing future events created). You then land on the upcoming-events review page, where you choose **Apply to all**, **Apply selected** or **Keep all as they are** for events whose genre or location would change.
+- **Defaults tile.** **Save defaults** sits beside the default location input.
 
 ### 7.9 DJ Management lineup message
 
@@ -588,7 +596,7 @@ Two rules apply to DJs who book or cancel through the bot. Both are on by defaul
 - A booking that would exceed the limit is refused with a message that names the limit. This also covers an invite acceptance and two bookings pressed at the same time.
 - Cancelling inside the cutoff is refused with a message that names the cutoff and points to an admin.
 
-**Changing the rules.** Run `/setup` again (the Booking rules step shows the stored values) or use the **Booking rules** page of the [admin page](#77-the-admin-page). Both rules can be switched off, and the numbers can be changed. A change applies to the next action. `/config show` lists both rules.
+**Changing the rules.** Run `/setup` again (the Booking rules step shows the stored values) or use the **Booking rules** page of the [admin page](#77-the-admin-page), where each rule has an on/off switch and a number, saved with **Save**. Both rules can be switched off, and the numbers can be changed. A change applies to the next action. `/config show` lists both rules.
 
 **What the rules do not limit.**
 - Admins can always book a DJ by hand over the limit and cancel a slot inside the cutoff (see [7.3](#73-commands)).
@@ -607,7 +615,7 @@ The bot can announce events in a Discord channel. There are two kinds, each with
 
 **Setup.** Choose the announcement channel in the optional **Announcement channel** step of `/setup` (between the DJ Management channel step and the booking rules step), or later with `/announcements channel` or on the Announcements page of the [admin page](#77-the-admin-page). That page holds the channel and switches and two tiles: **General announcement** (rules and template) and **Start announcement** (template), each with a **Back to announcements** link. Without a channel nothing is posted. The bot needs permission to view the channel, send messages and embed links. The summary and `/config show` list the channel and both switches.
 
-**Switches.** Turn each kind on or off with `/announcements general on|off` and `/announcements start on|off`, or with the checkboxes on the admin page. A switch only controls new posts: posts that exist are still kept up to date.
+**Switches.** Turn each kind on or off with `/announcements general on|off` and `/announcements start on|off`, or with the switches on the admin page (saved with **Save**; the current channel is shown beside the Channel ID input). A switch only controls new posts: posts that exist are still kept up to date.
 
 **General rules.** A rule has the days before the event and the time of day (in the bot's time zone). Add as many as you like; each rule posts its own message, once per event. Switching the general announcement on with no rules creates the default rule: 3 days before at 18:00. No rules means no general posts. A rule only posts for an event when its time is after the moment the rule was created or the announcement was switched on, so switching on never floods the channel with posts for the past. If the bot was offline at the post time, the rule posts late as long as the event has not started. Deleting a rule keeps the messages it already posted.
 
@@ -713,13 +721,15 @@ The same settings and the template editor are on the Poster page of the admin pa
 
 The bot can add every fully booked event to the server's **Events** tab as a Discord scheduled event (an external event with the start and end time, the location and a description). It is off by default.
 
-**Switch.** Turn it on or off in the optional **Discord events** step of `/setup` or on the **Discord events** page of the [admin page](#77-the-admin-page) (`/discord-events`, tile **Discord events** on the landing page). Off stops all work: the bot creates no new Discord events and does not edit or delete existing ones (they stay as they are).
+**Switch.** Turn it on or off in the optional **Discord events** step of `/setup` or on the **Discord events** page of the [admin page](#77-the-admin-page) (`/discord-events`, tile **Discord events** on the landing page). On the page the switch is at the top right of the first tile and applies at once, without a Save button; it needs JavaScript. If the change is refused (for example during maintenance), the switch goes back and the page shows the reason. Off stops all work: the bot creates no new Discord events and does not edit or delete existing ones (they stay as they are).
 
 **Permission.** The bot needs the server-wide **Create Events** or **Manage Events** permission: Server Settings, Roles, the bot's role. The landing page lists it as **Create Events**, and the Discord events page and the `/setup` step show whether it is granted, with the same hint. The bot only edits and deletes its own events.
 
 **What happens.** A Discord event is created once every slot of an event is booked, not earlier. It follows changes of the event and the lineup; a slot that becomes free again is shown as open in the description. A canceled or deleted event deletes its Discord event. A Discord event deleted by hand is not created again. Once the event's poster is approved (see 7.12), it becomes the cover picture; until then, and while posters are off, the Discord event has no cover.
 
 **Template.** The Discord events page holds the description template, edited like the announcement templates (see 7.11): the same placeholders except `{now_playing}`, `{next_up}` and `{status}`, the general announcement text as default, **Check and preview** (shows the filled text and its length as `x / 1000`), **Save** (always checks first and refuses an invalid template) and **Reset to default** (an empty text means the default). Discord allows 1000 characters in an event description: a longer filled text is shortened by cutting whole lineup lines from the end and adding a `…` line, and the check warns when this happens for the preview.
+
+**Preview.** The **Preview** tile at the bottom of the page shows a mock of the Discord event with a cover placeholder, date and time, location, name and the description. The description is your template, rendered with the real renderer and its shortening rules for sample data (event "Rave Night", six booked slots), and it updates while you type, before saving. Nothing is sent to Discord.
 
 ---
 
