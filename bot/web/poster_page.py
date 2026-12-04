@@ -30,11 +30,40 @@ _CARD_CSS = (
     "align-items:center;gap:8px 16px}.pcard .pc-head h3{margin:0}"
     ".pcard .pc-head .pill{margin-right:auto}"
     ".pcard .pc-head .row{margin:0}.pcard .pc-channel{margin:12px 0}"
-    ".pcard .pc-channel .kv{margin:0}.pcard .pc-foot .btn{margin-left:auto}"
+    ".pcard .pc-channel{align-items:flex-start;gap:8px 24px}.pcard .pc-channel .fld{margin:0}"
+    ".pcard .pc-side{flex:1 1 260px;min-width:0}.pcard .pc-channel .kv{margin:0;padding:6px 0 0}"
+    ".pcard .pc-problems{margin:10px 0 0;padding:8px 12px;border-radius:8px;"
+    "border:1px solid #c2415a88;background:#c2415a26}"
+    ".pcard .pc-problems p{margin:0 0 4px}.pcard .pc-problems ul{margin:0;padding-left:18px}"
+    ".pcard .pc-foot .btn{margin-left:auto}"
+    ".pcard .pc-foot{padding-top:12px;border-top:1px solid #ffffff14}"
+    ".tgl{display:inline-flex;align-items:center;gap:10px;cursor:pointer}"
+    ".tgl input{position:absolute;opacity:0;width:44px;height:24px;margin:0;cursor:pointer}"
+    ".tgl-track{position:relative;flex:none;width:44px;height:24px;border-radius:999px;"
+    "background:#ffffff26;border:1px solid #ffffff55;transition:background .15s}"
+    ".tgl-track:after{content:\"\";position:absolute;top:2px;left:2px;width:18px;height:18px;"
+    "border-radius:50%;background:#e8eaff;transition:transform .15s}"
+    ".tgl input:checked+.tgl-track{background:#2f9e74;border-color:#4cd9a0}"
+    ".tgl input:checked+.tgl-track:after{transform:translateX(20px);background:#fff}"
+    ".tgl input:focus-visible+.tgl-track{outline:2px solid #2ad4ff;outline-offset:2px}"
+    ".tgl-on,.tgl-off{min-width:2.2em;font-weight:600}.tgl-on{display:none;color:#7fe6bb}"
+    ".tgl input:checked~.tgl-on{display:inline}.tgl input:checked~.tgl-off{display:none}"
+    "@media (prefers-reduced-motion:reduce){.tgl-track,.tgl-track:after{transition:none}}"
     ".pill{padding:2px 10px;border-radius:999px;border:1px solid;font-size:.9em}"
     ".pill.ok{background:#4cd9a01f;border-color:#4cd9a066}"
     ".pill.err{background:#c2415a26;border-color:#c2415a88}</style>"
 )
+
+
+def _toggle(name: str, label: str, checked: bool) -> str:
+    """An on/off switch: a native checkbox (keyboard, form value) drawn as a track."""
+    return (
+        f'<label class="tgl"><input type="checkbox" role="switch" name="{name}" value="on" '
+        f'aria-label="{_e(label)}"{" checked" if checked else ""}>'
+        '<span class="tgl-track" aria-hidden="true"></span>'
+        '<span class="tgl-on" aria-hidden="true">On</span>'
+        '<span class="tgl-off" aria-hidden="true">Off</span></label>'
+    )
 
 
 def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | None) -> str:
@@ -55,8 +84,8 @@ def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | Non
         items = "".join(f"<li>{_e(line)}</li>" for line in data.missing)
         pill = f'<span class="pill err">{len(data.missing)} problem(s)</span>'
         problems = (
-            '<p class="msg err">Posters stay inactive until this is fixed:</p>'
-            f"<ul>{items}</ul>"
+            '<div class="pc-problems"><p><b>Posters stay inactive until this is fixed:</b></p>'
+            f"<ul>{items}</ul></div>"
         )
     else:
         pill = '<span class="pill ok">All requirements are met.</span>'
@@ -66,8 +95,8 @@ def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | Non
         '<section class="card pcard"><form method="post" action="/poster/settings">'
         f'{_csrf_field(csrf)}'
         f'<div class="pc-head"><h3>Event posters</h3>{pill}'
-        + _checkbox("enabled", "Event posters on", enabled)
-        + f"</div>{problems}"
+        + _toggle("enabled", "Event posters", enabled)
+        + "</div>"
         '<div class="pc-channel">'
         + labeled_input(
             "channel", "Image channel ID", channel,
@@ -75,7 +104,7 @@ def _settings_card(data: PosterPageData, csrf: str, values: dict[str, str] | Non
             "Empty clears the channel.",
             maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
         )
-        + f'<p class="kv">{_e(current)}</p></div>'
+        + f'<div class="pc-side"><p class="kv">{_e(current)}</p>{problems}</div></div>'
         '<div class="pc-foot">'
         + _checkbox("general", "Attach the poster to general announcements", general)
         + _checkbox("start", "Attach the poster to start announcements", start)
@@ -171,7 +200,7 @@ def _asset_card(data: PosterPageData, csrf: str, kind: str, title: str, accept: 
         )
         + name_field
         + licence
-        + '<div class="actions"><button class="btn" type="submit">Upload</button></div>'
+        + '<div class="actions"><button class="btn" type="submit">Save</button></div>'
         "</form></section>"
     )
 
@@ -194,9 +223,12 @@ _EDITOR_CSS = """<style>
 .space{max-width:1120px}
 .ed{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
 .ed-col{flex:1 1 220px;min-width:0}
-.ed-col h4{margin:12px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:1px;
+.tcard{position:relative}
+.tcard .ed-tb{position:absolute;top:10px;right:16px;margin:0}
+.ed-col h4,.ed-prev h4{margin:12px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:1px;
 color:#b9c0ff}
 .ed-col h4:first-child{margin-top:0}
+.ed-prev{margin-top:4px}
 .ed-list{list-style:none;margin:0;padding:0}
 .ed-list li{display:flex;align-items:center;gap:6px;margin:4px 0;padding:4px 8px;
 border:1px solid #ffffff22;border-radius:6px}
@@ -230,19 +262,25 @@ pointer-events:none}
 .ed-count .in{width:64px;margin:0}
 #pe-status{min-height:1.4em;margin:6px 0 0;font-size:12.5px}
 .ed-tb{display:flex;justify-content:flex-end;margin-bottom:8px}
+.ed-presets .ed-f{margin:0 0 6px}.ed-presets .ed-f .in{width:100%}
+.ed-presets .actions{justify-content:flex-start;margin:6px 0 0}
+.ed-presets .muted{margin:4px 0}
+.ed-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;
+flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid #ffffff22}
 .ed-fsbar{display:none;justify-content:space-between;align-items:center;gap:8px;
 flex-wrap:wrap;margin-bottom:8px}
 .ed-fsbar>span:last-child{display:flex;gap:6px}
 .ed-wrap.fs{display:flex;flex-direction:column;box-sizing:border-box;width:100%;height:100%;
 padding:12px;background:#05060f;overflow:hidden}
 .ed-wrap.fs-over{position:fixed;inset:0;z-index:1000;width:auto;height:auto}
-.ed-wrap.fs .ed-tb{display:none}
+.ed-wrap.fs .ed-tb,.tcard .ed-wrap.fs .ed-tb{display:none}
 .ed-wrap.fs .ed-fsbar{display:flex}
 .ed-wrap.fs .ed{flex:1 1 auto;min-height:0;flex-wrap:nowrap;align-items:stretch}
 .ed-wrap.fs .ed-col{flex:0 0 240px;min-height:0;overflow-y:auto;padding-right:4px}
+.ed-prev{width:360px;max-width:100%}
 .ed-wrap.fs .ed-mid{flex:1 1 auto;display:flex;flex-direction:column;align-items:center}
 .ed-wrap.fs .ed-canvas{width:auto;max-width:none;
-height:max(200px,min(calc(100vh - 104px),calc((100vw - 580px) * 16 / 9)))}
+height:max(200px,min(calc(100vh - 200px),calc((100vw - 580px) * 16 / 9)))}
 body.pe-lock{overflow:hidden}
 /* a filter on the card would pin the fixed overlay to the card, not the window */
 body.pe-lock .card{backdrop-filter:none}
@@ -274,7 +312,7 @@ def _based_on(data: PosterPageData, preset_ref: str | None) -> dict[str, Any]:
 
 
 _PRESET_BAR = (
-    '<div class="ed-f"><label for="pe-preset">Preset</label>'
+    '<div class="ed-presets"><div class="ed-f wide"><label for="pe-preset">Preset</label>'
     '<select class="in" id="pe-preset"></select></div>'
     '<p class="muted" id="pe-based-on"></p><p class="muted" id="pe-modified" hidden></p>'
     '<div class="actions">'
@@ -282,7 +320,7 @@ _PRESET_BAR = (
     '<button class="btn g sm" type="button" id="pe-preset-save">Save as preset</button>'
     '<button class="btn g sm" type="button" id="pe-preset-update">Update preset</button>'
     '<button class="btn red sm" type="button" id="pe-preset-delete">Delete preset</button>'
-    "</div>"
+    "</div></div>"
 )
 
 
@@ -296,7 +334,7 @@ def _editor_card(
         for ev in data.events
     )
     return (
-        f'{_EDITOR_CSS}<section class="card"><h3>Template</h3>'
+        f'{_EDITOR_CSS}<section class="card tcard"><h3>Template</h3>'
         + _json_block(
             "poster-template", asdict(from_json(template_json or data.template_json))
         )
@@ -310,7 +348,7 @@ def _editor_card(
         + '<p class="muted">Drag a box to move it, drag its corner to resize it. Arrow keys '
         "move the selected box by 1 px, with Shift by 10 px. Saving applies to all events.</p>"
         '<div class="ed-wrap" id="pe-wrap">'
-        '<div class="ed-tb"><button class="btn g sm" type="button" id="pe-fs">'
+        '<div class="ed-tb"><button class="btn g" type="button" id="pe-fs">'
         "\u26f6 Full screen</button></div>"
         '<div class="ed-fsbar" id="pe-fs-bar">'
         '<span class="muted">Poster template \u00b7 full screen</span><span>'
@@ -318,7 +356,8 @@ def _editor_card(
         '<button class="btn g sm" type="button" id="pe-fs-exit">\u2715 Exit full screen'
         "</button></span></div>"
         f'<div class="ed" id="pe-editor"{edited}>'
-        '<div class="ed-col"><h4>Elements</h4><ul class="ed-list" id="pe-elements"></ul>'
+        f'<div class="ed-col"><h4>Presets</h4>{_PRESET_BAR}'
+        '<h4>Elements</h4><ul class="ed-list" id="pe-elements"></ul>'
         '<button class="btn g" type="button" id="pe-add">+ Add own text</button>'
         '<button class="btn g" type="button" id="pe-add-line">+ Add line</button>'
         '<button class="btn g" type="button" id="pe-add-frame">+ Add frame</button>'
@@ -332,10 +371,8 @@ def _editor_card(
         '<select class="in" id="pe-font-all"></select></label>'
         '<button class="btn g" type="button" id="pe-font-all-apply">Apply to all</button></div>'
         '<div class="ed-mid"><div class="ed-canvas" id="pe-canvas">'
-        '<img id="pe-bg" alt="" hidden></div><p id="pe-status" role="status"></p></div>'
-        '<div class="ed-col"><h4 id="pe-selected">Selected: nothing</h4>'
-        f'{_PRESET_BAR}<div id="pe-props"></div>'
-        "<h4>Preview</h4>"
+        '<img id="pe-bg" alt="" hidden></div><p id="pe-status" role="status"></p>'
+        '<div class="ed-prev"><h4>Preview</h4>'
         '<div class="ed-f"><label for="pe-count">Test with N DJs</label><span class="ed-count">'
         '<button class="btn g" type="button" id="pe-minus" aria-label="One DJ less">-</button>'
         '<input class="in" type="number" id="pe-count" min="1" max="100" value="6" '
@@ -343,17 +380,21 @@ def _editor_card(
         '<button class="btn g" type="button" id="pe-plus" aria-label="One DJ more">+</button>'
         "</span></div>"
         '<label class="ed-f"><span>Event</span><select class="in" id="pe-event">'
-        f'<option value="">Sample DJs</option>{events}</select></label>'
-        '<div class="actions">'
-        f'<form method="post" action="/poster/template/save" id="pe-save">{_csrf_field(csrf)}'
-        '<input type="hidden" name="template" value="">'
-        '<input type="hidden" name="preset" value="">'
-        '<button class="btn" type="submit">Save</button></form>'
+        f'<option value="">Sample DJs</option>{events}</select></label></div>'
+        '</div>'
+        '<div class="ed-col"><h4 id="pe-selected">Selected: nothing</h4>'
+        '<div id="pe-props"></div>'
+        "</div></div></div>"
+        '<div class="ed-foot">'
         f'<form method="post" action="/poster/template/reset" id="pe-reset">{_csrf_field(csrf)}'
         '<input type="hidden" name="template" value="">'
         '<input type="hidden" name="preset" value="">'
-        '<button class="btn red" type="submit">Reset</button></form>'
-        "</div></div></div></div></section>"
+        '<button class="btn red" type="submit">Reset to default template</button></form>'
+        f'<form method="post" action="/poster/template/save" id="pe-save">{_csrf_field(csrf)}'
+        '<input type="hidden" name="template" value="">'
+        '<input type="hidden" name="preset" value="">'
+        '<button class="btn lg" type="submit">Save template for all posters</button></form>'
+        "</div></section>"
         f'<script src="{EDITOR_SCRIPT}" defer></script>'
     )
 

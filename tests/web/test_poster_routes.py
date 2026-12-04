@@ -333,11 +333,17 @@ async def test_settings_card_is_three_rows(store) -> None:
     assert head < channel < foot
     assert head < ready.index("All requirements are met.") < channel
     assert '<span class="pill ok">' in ready
+    assert "problems-box" not in ready
     async with make_client(PosterFake(intent=False), sessions) as client:
         broken = await (await client.get("/poster", headers=headers)).text()
     head, channel = broken.index('class="pc-head"'), broken.index('class="pc-channel"')
+    foot = broken.index('class="pc-foot"')
     problem = broken.index(texts.POSTER_MISSING_INTENT.split(":")[0])
-    assert head < problem < channel
+    # The problems sit in row 2, to the right of the channel input, not in the head row.
+    assert head < channel < broken.index('id="f-channel"') < problem < foot
+    side = broken.split('class="pc-side"')[1].split('class="pc-foot"')[0]
+    assert "Posters stay inactive until this is fixed:" in side
+    assert "Current image channel" in side and 'class="pc-problems' in side
     assert '<span class="pill err">' in broken and "All requirements are met." not in broken
 
 
@@ -904,6 +910,7 @@ async def test_page_has_the_full_screen_controls(store) -> None:
     wrap = page.split('id="pe-wrap"')[1]
     assert wrap.index('id="pe-fs"') < wrap.index('id="pe-editor"')
     assert '\u26f6 Full screen</button>' in page
+    assert '<button class="btn g" type="button" id="pe-fs">' in page  # full size, not "sm"
     bar = page.split('id="pe-fs-bar"')[1].split("</div>")[0]
     assert "Real preview" not in page and "pe-preview" not in page  # the preview is live
     # Save in the bar submits the existing save form (template written by its handler).
@@ -1848,3 +1855,68 @@ async def test_reset_form_has_a_preset_field(store) -> None:
     assert '"Based on: " + base.name + " (removed)"' in script
     assert '"Image (" + element.id + ")"' in script
     assert 'element.type !== "title" && element.asset !== 0' in script
+
+
+async def test_enabled_is_a_toggle_switch(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        off = await (await client.get("/poster", headers=headers)).text()
+        store.config[ENABLED] = "true"
+        on = await (await client.get("/poster", headers=headers)).text()
+    for page, checked in ((off, False), (on, True)):
+        label = page.split('<label class="tgl">')[1].split("</label>")[0]
+        box = label.split("<input")[1].split(">")[0]
+        assert 'type="checkbox"' in box and 'role="switch"' in box and 'name="enabled"' in box
+        assert 'aria-label="Event posters"' in box
+        assert (" checked" in box) is checked
+        assert 'class="tgl-track"' in label and "Event posters on" not in page
+
+
+async def test_template_card_has_presets_left_and_a_footer(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    card = page.split("<h3>Template</h3>")[1].split("</section>")[0]
+    left = card.split('class="ed-col"')[1]
+    assert left.index("<h4>Presets</h4>") < left.index('id="pe-preset"')
+    assert left.index('id="pe-preset-delete"') < left.index("<h4>Elements</h4>")
+    right = card.split('class="ed-col"')[2]
+    assert "pe-preset" not in right
+    foot = card.split('class="ed-foot"')[1]
+    assert foot.index('id="pe-reset"') < foot.index('id="pe-save"')
+    assert foot.count("</form>") == 2
+    assert foot.index(">Reset to default template</button>") < foot.index(
+        ">Save template for all posters</button>"
+    )
+    assert 'id="pe-save"' not in card.split('class="ed-foot"')[0]
+    assert 'id="pe-reset"' not in card.split('class="ed-foot"')[0]
+
+
+async def test_upload_buttons_say_save(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    grid = page.split('class="agrid"')[1]
+    assert grid.count('type="submit">Save</button>') == 4 and ">Upload<" not in page
+
+
+async def test_dark_form_controls_in_the_shared_css(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    assert ":root{color-scheme:dark}" in page
+    assert "accent-color:" in page and "option{" in page
+
+
+async def test_preview_controls_sit_under_the_canvas(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    card = page.split("<h3>Template</h3>")[1].split("</section>")[0]
+    mid = card.split('class="ed-mid"')[1].split('class="ed-col"')[0]
+    ids = ["pe-canvas", "pe-status", "pe-minus", "pe-count", "pe-plus", "pe-event"]
+    positions = [mid.index(f'id="{i}"') for i in ids]
+    assert positions == sorted(positions)
+    assert "<h4>Preview</h4>" in mid
+    right = card.split('class="ed-col"')[2]
+    assert "pe-count" not in right and "pe-event" not in right and "Preview" not in right
