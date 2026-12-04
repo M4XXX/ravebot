@@ -508,7 +508,7 @@ def test_sub_pages_share_one_top_bar() -> None:
 
     head = _sub_head("tok")
     assert 'action="/logout"' in head and 'name="csrf" value="tok"' in head
-    assert '<a class="back" href="/">\u2190 Back to the overview</a>' in head
+    assert '<a class="btn g back" href="/">\u2190 Back to the overview</a>' in head
     dj_head = _sub_head("tok", "/djs", "Back to the DJ list")
     assert 'href="/djs">\u2190 Back to the DJ list' in dj_head
 
@@ -634,3 +634,14 @@ def test_back_button_follows_the_top_back_link_and_only_on_sub_pages() -> None:
     )
     assert page.count('href="/djs"') == 2
     assert "backbar" not in _page("<p>overview without a back link</p>").split("</style>")[1]
+
+
+def test_top_back_link_is_a_button_like_the_bottom_one() -> None:
+    from bot.web.overview import render_admins
+
+    page = render_admins([_row()], "tok")
+    top = page.split('class="btn g back"')[0]
+    assert top.endswith("<a ")
+    assert 'class="btn g back" href="/">← Back to the overview</a>' in page
+    assert 'class="back"' not in page
+    assert '<a class="btn g" href="/">← Back</a>' in page  # bottom button unchanged

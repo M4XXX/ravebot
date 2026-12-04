@@ -889,7 +889,7 @@ async def test_new_routes_redirect_without_login(path) -> None:
 
 # --- admins, data and sync pages (admin page reorganisation, Task 3) ---
 
-BACK = '<a class="back" href="/">← Back to the overview</a>'
+BACK = '<a class="btn g back" href="/">← Back to the overview</a>'
 
 
 @pytest.mark.parametrize("path", ["/admins", "/data", "/sync"])

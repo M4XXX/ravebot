@@ -80,8 +80,7 @@ color:#cfc6ff;white-space:nowrap}
 .btn{display:inline-block;padding:6px 14px;border:0;border-radius:6px;background:#7c5cff;
 color:#fff;font:inherit;font-size:12.5px;text-decoration:none;cursor:pointer}
 .btn.red{background:#c2415a}
-.back{display:inline-block;margin:4px 0 8px;color:#cfc6ff;font-size:12.5px;text-decoration:none}
-.back:hover{text-decoration:underline}
+.btn.back{margin:4px 0 8px}
 .backbar{margin-top:16px}
 .btn.g{background:#ffffff1f}
 .btn.lg{padding:10px 22px;font-size:14px;font-weight:600}
@@ -96,7 +95,6 @@ option{background:#14163a;color:#e8eaff}
 input[type=checkbox]{width:18px;height:18px;margin:0;flex:none;accent-color:#7c5cff;
 vertical-align:middle;cursor:pointer}
 label:has(>input[type=checkbox]){cursor:pointer}
-.ed-f>label:has(input[type=checkbox]){display:flex}
 input[type=color].in{width:44px;height:32px;padding:2px;cursor:pointer}
 input[type=number].in{min-width:64px}
 input[type=file]{color:#e8eaff;font:inherit;max-width:100%}
@@ -289,7 +287,7 @@ def _safe_url(url: str | None) -> str | None:
     return url if url and url.startswith(_CDN) else None
 
 
-_BACK_LINK = re.compile(r'<a class="back" href="([^"]*)">')
+_BACK_LINK = re.compile(r'<a class="btn g back" href="([^"]*)">')
 
 
 def _back_button(body: str) -> str:
@@ -747,7 +745,7 @@ def _sub_head(
         f'<div class="top"><div class="brand">{_BRAND}</div>'
         f'<form method="post" action="/logout">{_csrf_field(csrf)}'
         '<button class="btn g" type="submit">Log out</button></form></div>'
-        f'<a class="back" href="{_e(href)}">\u2190 {_e(text)}</a>'
+        f'<a class="btn g back" href="{_e(href)}">\u2190 {_e(text)}</a>'
     )
 
 
