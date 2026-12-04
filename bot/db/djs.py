@@ -42,6 +42,7 @@ async def insert_dj(
     stream_url_backup: str | None,
     logo_image: bytes | None = None,
     active_booking: bool = True,
+    discord_name: str | None = None,
 ) -> None:
     """Insert a new DJ profile row with onboarding completed.
 
@@ -61,9 +62,9 @@ async def insert_dj(
             discord_user_id, dj_name, vrchat_name, logo_url,
             stream_url_primary, stream_url_backup,
             logo_image, logo_synced,
-            active_booking, onboarding_complete, onboarding_step
+            active_booking, discord_name, onboarding_complete, onboarding_step
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, 0)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, 0)
         """,
         discord_user_id,
         dj_name,
@@ -74,6 +75,7 @@ async def insert_dj(
         logo_image,
         logo_image is None,
         active_booking,
+        discord_name,
     )
 
 
@@ -158,6 +160,7 @@ _UPDATABLE_FIELDS = frozenset(
         "logo_image",
         "logo_url",
         "logo_synced",
+        "discord_name",
     }
 )
 
@@ -236,7 +239,8 @@ async def get_all_dj_rows(pool: asyncpg.Pool) -> list[dict]:
     rows = await pool.fetch(
         """
         SELECT discord_user_id, dj_name, vrchat_name, stream_url_primary,
-               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo
+               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo,
+               discord_name
         FROM djs ORDER BY lower(dj_name) ASC, discord_user_id ASC
         """
     )
@@ -248,7 +252,8 @@ async def get_dj_row(pool: asyncpg.Pool, user_id: int) -> dict | None:
     row = await pool.fetchrow(
         """
         SELECT discord_user_id, dj_name, vrchat_name, stream_url_primary,
-               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo
+               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo,
+               discord_name
         FROM djs WHERE discord_user_id = $1
         """,
         user_id,
