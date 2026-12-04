@@ -10,6 +10,7 @@ written to Postgres; the Notion mirror follows in the background (changed()).
 """
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +29,8 @@ from bot.db.djs import (
     next_guest_id,
     update_dj_fields,
 )
+from bot.guild import home_guild
+from bot.services.discord_lookup import find_member_by_username
 from bot.services.dj_sync import sync_dj
 from bot.services.dj_validation import (
     check_link,
@@ -53,6 +56,14 @@ _LOGO_TEXT = {
     "not_image": "The logo is not a usable image. Use a PNG or JPEG under 5 MB.",
 }
 _LOGO_DEFAULT = "The logo could not be read. Use a PNG or JPEG under 5 MB."
+BOTH_TEXT = "Enter either a Discord user ID or a Discord user name, not both."
+BAD_NAME_TEXT = (
+    "This is not a valid Discord user name (2 to 32 characters: letters a to z, digits, "
+    "_ and .)."
+)
+NAME_ON_SERVER_TEXT = "This Discord user is on the server. Enter their Discord user ID instead."
+GUEST_ONLY_TEXT = "A Discord user name can be stored only for a guest DJ."
+_NAME_PATTERN = re.compile(r"[a-z0-9_.]{2,32}")
 
 
 def logo_error_text(exc: LogoError) -> str:
@@ -60,10 +71,31 @@ def logo_error_text(exc: LogoError) -> str:
     return _LOGO_TEXT.get(exc.reason, _LOGO_DEFAULT)
 
 
-def _duplicate_text(exc: asyncpg.UniqueViolationError, name: str) -> str:
-    if getattr(exc, "constraint_name", None) == "ux_djs_dj_name_norm":
+def _duplicate_text(
+    exc: asyncpg.UniqueViolationError, name: str, discord_name: str | None = None
+) -> str:
+    constraint = getattr(exc, "constraint_name", None)
+    if constraint == "ux_djs_dj_name_norm":
         return f'There is already a DJ called "{name}".'
+    if constraint == "ux_djs_discord_name":
+        return f'Another DJ already has the Discord user name "{discord_name}".'
     return "This DJ already exists."
+
+
+def normalize_discord_name(raw: str | None) -> str | None:
+    """A Discord user name typed by an admin, lowercase without a leading @; None if empty.
+
+    Raises ValueError unless it is a valid account name (2 to 32 of a-z, 0-9, _ and .).
+    """
+    text = (raw or "").strip()
+    if text.startswith("@"):
+        text = text[1:]
+    text = text.lower()
+    if not text:
+        return None
+    if _NAME_PATTERN.fullmatch(text) is None:
+        raise ValueError(BAD_NAME_TEXT)
+    return text
 
 
 @dataclass
@@ -156,10 +188,20 @@ class DjAdminService:
         vrchat: str | None = None,
         discord_id: int | None = None,
         logo: bytes | None = None,
+        discord_name: str | None = None,
     ) -> DjResult:
+        """Add a DJ. With ``discord_name`` (never together with ``discord_id``) a member of
+        the server with that name is added with their ID; otherwise the DJ is a guest that
+        keeps the name (linked when the member joins)."""
         db = self._ctx.db
         if db is None:
             return DjResult(False, NOT_READY)
+        if discord_id is not None and (discord_name or "").strip():
+            return DjResult(False, BOTH_TEXT)
+        try:
+            wanted = normalize_discord_name(discord_name)
+        except ValueError:
+            return DjResult(False, BAD_NAME_TEXT)
         clean_name, err = check_name(name)
         if err:
             return DjResult(False, err)
@@ -179,6 +221,13 @@ class DjAdminService:
         if err:
             return DjResult(False, err)
         assert clean_name is not None and clean_link is not None
+        stored_name = None
+        if wanted is not None:
+            member = await self._find_member(wanted)
+            if member is not None:
+                discord_id = int(member.id)
+            else:
+                stored_name = wanted
         async with self._lock:
             if await dj_name_exists(db, clean_name):
                 return DjResult(False, f'There is already a DJ called "{clean_name}".')
@@ -196,9 +245,10 @@ class DjAdminService:
                     stream_url_backup=clean_alt,
                     logo_image=image,
                     active_booking=discord_id is not None,
+                    discord_name=stored_name,
                 )
             except asyncpg.UniqueViolationError as exc:
-                return DjResult(False, _duplicate_text(exc, clean_name))
+                return DjResult(False, _duplicate_text(exc, clean_name, stored_name))
         await sync_dj(self._ctx, dj_id)
         await self._log(admin_name, "added", clean_name)
         what = "guest DJ" if is_guest(dj_id) else "DJ"
@@ -214,9 +264,10 @@ class DjAdminService:
         fields: dict[str, str | None],
         logo: bytes | None = None,
     ) -> DjResult:
-        """Change the given fields. Keys: name, link, alt_link, vrchat.
+        """Change the given fields. Keys: name, link, alt_link, vrchat, discord_name.
 
-        An empty alt_link or vrchat clears it; name and link cannot be empty.
+        An empty alt_link, vrchat or discord_name clears it; name and link cannot be empty.
+        discord_name is only for a guest, and not for a name of a member of the server.
         """
         db = self._ctx.db
         if db is None:
@@ -248,6 +299,16 @@ class DjAdminService:
             if err:
                 return DjResult(False, err)
             updates["vrchat_name"] = clean_vrchat
+        if "discord_name" in fields:
+            if not is_guest(dj_id):
+                return DjResult(False, GUEST_ONLY_TEXT)
+            try:
+                wanted = normalize_discord_name(fields["discord_name"])
+            except ValueError:
+                return DjResult(False, BAD_NAME_TEXT)
+            if wanted is not None and await self._find_member(wanted) is not None:
+                return DjResult(False, NAME_ON_SERVER_TEXT)
+            updates["discord_name"] = wanted
         image, err = await self._logo(logo)
         if err:
             return DjResult(False, err)
@@ -264,7 +325,9 @@ class DjAdminService:
             try:
                 updated = await update_dj_fields(db, dj_id, **updates)
             except asyncpg.UniqueViolationError as exc:
-                return DjResult(False, _duplicate_text(exc, str(new_name)))
+                stored = updates.get("discord_name")
+                taken = stored if isinstance(stored, str) else None
+                return DjResult(False, _duplicate_text(exc, str(new_name), taken))
             if not updated:
                 return DjResult(False, UNKNOWN_DJ)
         notify_management(self._ctx)
@@ -344,6 +407,20 @@ class DjAdminService:
         return DjResult(True, f"Deleted {name}.{extra}")
 
     # --- helpers ---
+
+    async def _find_member(self, name: str) -> Any:
+        """The member of the home server with this account name, or None.
+
+        A failed lookup counts as not found: the DJ can still be saved (as a guest).
+        """
+        guild = home_guild(self._bot)
+        if guild is None:
+            return None
+        try:
+            return await find_member_by_username(guild, name)
+        except Exception:
+            logger.warning("Could not look up a Discord user name", exc_info=True)
+            return None
 
     async def _log(self, admin_name: str, action: str, dj_name: str) -> None:
         service = self._ctx.log_service

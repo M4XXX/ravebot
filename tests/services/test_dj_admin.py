@@ -315,3 +315,189 @@ async def test_add_with_known_host_has_no_warnings() -> None:
     with _Patched():
         result = await service.add_dj(admin_name="A", name="Nova", link="twitch.tv/n")
     assert result.ok and result.warnings == ()
+
+
+# --- Discord user name (normalize, add, edit) --------------------------------------------
+
+UID = 123456789012345678
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("@Luna_DJ", "luna_dj"), ("  luna ", "luna"), ("", None), (None, None), ("  ", None),
+     ("a.b_c9", "a.b_c9"), ("x" * 32, "x" * 32)],
+)
+def test_normalize_discord_name(raw, expected) -> None:
+    assert mod.normalize_discord_name(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["a", "x" * 33, "lu na", "Łuna", "@@luna", "lu\nna", "lu-na"])
+def test_normalize_discord_name_rejects(raw) -> None:
+    with pytest.raises(ValueError):
+        mod.normalize_discord_name(raw)
+
+
+def _lookup(member=None, exc=None):
+    return patch.object(
+        mod, "find_member_by_username", new=AsyncMock(return_value=member, side_effect=exc)
+    )
+
+
+def _home(guild=object()):
+    return patch.object(mod, "home_guild", new=MagicMock(return_value=guild))
+
+
+async def test_add_with_a_name_of_a_member_stores_their_id() -> None:
+    service, _ = _service()
+    member = MagicMock(id=UID)
+    with _Patched() as fns, _home(), _lookup(member) as lookup:
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="@Luna_DJ"
+        )
+    assert result.ok and "guest" not in result.message
+    lookup.assert_awaited_once()
+    assert lookup.await_args.args[1] == "luna_dj"
+    kwargs = fns["insert_dj"].call_args.kwargs
+    assert kwargs["discord_user_id"] == UID and kwargs["active_booking"] is True
+    assert kwargs.get("discord_name") is None
+    fns["next_guest_id"].assert_not_awaited()
+
+
+async def test_add_with_a_name_of_a_member_who_is_already_a_dj_is_refused() -> None:
+    service, _ = _service()
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW)) as fns, _home(), _lookup(
+        MagicMock(id=UID)
+    ):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert not result.ok and "already a DJ" in result.message
+    fns["insert_dj"].assert_not_awaited()
+
+
+@pytest.mark.parametrize("lookup", [_lookup(None), _lookup(exc=RuntimeError("down"))])
+async def test_add_with_an_unknown_name_is_a_guest_with_the_name(lookup) -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(), lookup:
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="Luna_DJ"
+        )
+    assert result.ok and "guest DJ Luna" in result.message
+    kwargs = fns["insert_dj"].call_args.kwargs
+    assert kwargs["discord_user_id"] == -1 and kwargs["active_booking"] is False
+    assert kwargs["discord_name"] == "luna_dj"
+
+
+async def test_add_with_a_name_and_no_server_is_a_guest() -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(None), _lookup(MagicMock(id=UID)) as lookup:
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert result.ok
+    lookup.assert_not_awaited()
+    assert fns["insert_dj"].call_args.kwargs["discord_name"] == "luna_dj"
+
+
+async def test_add_with_id_and_name_is_refused() -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(), _lookup(None):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b",
+            discord_id=UID, discord_name="luna_dj",
+        )
+    assert not result.ok
+    assert result.message == "Enter either a Discord user ID or a Discord user name, not both."
+    fns["insert_dj"].assert_not_awaited()
+
+
+async def test_add_with_a_bad_name_is_refused() -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(), _lookup(None):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="lu na"
+        )
+    assert not result.ok and "not a valid Discord user name" in result.message
+    fns["insert_dj"].assert_not_awaited()
+
+
+def _unique(constraint: str):
+    import asyncpg
+
+    exc = asyncpg.UniqueViolationError("duplicate")
+    exc.constraint_name = constraint
+    return exc
+
+
+async def test_add_with_a_name_another_guest_has_is_refused() -> None:
+    service, _ = _service()
+    insert = AsyncMock(side_effect=_unique("ux_djs_discord_name"))
+    with _Patched(insert_dj=insert), _home(), _lookup(None):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert result == mod.DjResult(False, 'Another DJ already has the Discord user name "luna_dj".')
+
+
+async def test_edit_guest_name_change_and_clear() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update), _home(), \
+            _lookup(None):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "@Luna_DJ"}
+        )
+        assert result.ok and update.call_args.kwargs == {"discord_name": "luna_dj"}
+        result = await service.edit_dj(admin_name="A", dj_id=-1, fields={"discord_name": " "})
+        assert result.ok and update.call_args.kwargs == {"discord_name": None}
+
+
+async def test_edit_guest_name_of_a_member_is_refused() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update), _home(), \
+            _lookup(MagicMock(id=UID)):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert result == mod.DjResult(
+        False, "This Discord user is on the server. Enter their Discord user ID instead."
+    )
+    update.assert_not_awaited()
+
+
+async def test_edit_guest_name_lookup_failure_still_saves() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update), _home(), \
+            _lookup(exc=RuntimeError("down")):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert result.ok and update.call_args.kwargs == {"discord_name": "luna_dj"}
+
+
+async def test_edit_name_of_a_discord_dj_is_refused() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    row = {**ROW, "discord_user_id": UID}
+    with _Patched(get_dj_row=AsyncMock(return_value=row), update_dj_fields=update), _home(), \
+            _lookup(None):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=UID, fields={"discord_name": "luna_dj"}
+        )
+    assert not result.ok and "only for a guest DJ" in result.message
+    update.assert_not_awaited()
+
+
+async def test_edit_bad_or_taken_name_is_refused() -> None:
+    service, _ = _service()
+    update = AsyncMock(side_effect=_unique("ux_djs_discord_name"))
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update), _home(), \
+            _lookup(None):
+        bad = await service.edit_dj(admin_name="A", dj_id=-1, fields={"discord_name": "a"})
+        taken = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert not bad.ok and "not a valid Discord user name" in bad.message
+    assert taken == mod.DjResult(False, 'Another DJ already has the Discord user name "luna_dj".')
