@@ -8,8 +8,16 @@ from PIL import Image, ImageChops, ImageStat
 
 from bot.poster.data import PosterData, sample_data
 from bot.poster.fonts import FontLibrary
-from bot.poster.render import Box, lineup_layout, render, render_image
-from bot.poster.template import CANVAS, Element, default_template
+from bot.poster.render import (
+    Box,
+    _part_color,
+    _time_color,
+    lineup_layout,
+    part_boxes,
+    render,
+    render_image,
+)
+from bot.poster.template import CANVAS, Element, LineupPart, default_template
 
 
 @pytest.fixture(scope="module")
@@ -445,3 +453,221 @@ def test_lineup_glow_uses_lineup_colour_when_glow_colour_empty(fonts: FontLibrar
     assert diff.getbbox() is not None
     r, g, b = ImageStat.Stat(diff).sum
     assert r > 0 and g == 0 and b == 0  # lit only in the lineup colour (screen on red)
+
+
+# --- lineup parts and time colours ---
+
+def _part(kind, x=0, w=25, **fields):
+    return LineupPart(kind=kind, x=x, w=w, **fields)
+
+
+FOUR_COLUMNS = (
+    _part("time", 0, 20), _part("name", 20, 40), _part("genre", 60, 25), _part("logo", 85, 15),
+)
+GENRE_BELOW = (
+    _part("time", 0, 20), _part("name", 20, 60), _part("genre", place="below"),
+    _part("logo", 80, 20),
+)
+STACKED = (
+    _part("time", place="above"), _part("name", 0, 80, align="center"),
+    _part("genre", place="below"), _part("logo", 80, 20, align="right"),
+)
+ONE_OFF = (
+    _part("time", 0, 20, enabled=False), _part("name", 20, 60), _part("genre", place="below"),
+    _part("logo", 80, 20),
+)
+THIN = (
+    _part("time", 0, 1), _part("name", 1, 1), _part("genre", 2, 1), _part("logo", 3, 1),
+)
+
+
+def _parts_style(parts, **fields):
+    _, style = _lineup()
+    return replace(style, parts=parts, **fields)
+
+
+def _parts_template(parts, base=None, **fields):
+    base = base or default_template()
+    return replace(base, lineup=replace(base.lineup, parts=parts, **fields))
+
+
+def _box_inside(part, row: Box) -> bool:
+    return (
+        part.w >= 0 and part.h >= 0
+        and row.x <= part.x and part.x + part.w <= row.x + row.w
+        and row.y <= part.y and part.y + part.h <= row.y + row.h
+    )
+
+
+@pytest.mark.parametrize("count", [1, 9, 100])
+@pytest.mark.parametrize("parts", [FOUR_COLUMNS, GENRE_BELOW, STACKED, ONE_OFF, THIN])
+def test_parts_boxes_inside_row(count, parts):
+    element, _ = _lineup()
+    style = _parts_style(parts)
+    layout = lineup_layout(count, element, style)
+    enabled = {p.kind for p in parts if p.enabled}
+    for row in layout.rows:
+        boxes = part_boxes(row, style, layout.name_size, layout.detail_size)
+        assert {b.kind for b in boxes} == enabled
+        for box in boxes:
+            assert _box_inside(box, row), (count, box, row)
+
+
+def test_part_column_geometry_in_pixels():
+    style = _parts_style(FOUR_COLUMNS)
+    style = replace(style, parts=(_part("time", 10, 30),) + style.parts[1:])
+    row = Box("row", 40, 500, 1000, 200)
+    boxes = {b.kind: b for b in part_boxes(row, style, 80, 40)}
+    assert (boxes["time"].x, boxes["time"].w) == (140, 300)
+    assert boxes["time"].size == 80 and boxes["genre"].size == 40
+    assert boxes["logo"].size == 0
+
+
+def test_stacked_parts_share_name_column_in_order():
+    style = _parts_style(STACKED)
+    row = Box("row", 40, 500, 1000, 200)
+    boxes = {b.kind: b for b in part_boxes(row, style, 80, 40)}
+    name, time_box, genre = boxes["name"], boxes["time"], boxes["genre"]
+    for box in (time_box, genre):
+        assert (box.x, box.w, box.align) == (name.x, name.w, "center")
+        assert box.size == 40
+    assert time_box.y + time_box.h <= name.y
+    assert name.y + name.h <= genre.y
+
+
+def test_stack_taller_than_row_is_scaled_into_it():
+    style = _parts_style(STACKED)
+    row = Box("row", 0, 0, 1000, 60)
+    boxes = sorted(
+        (b for b in part_boxes(row, style, 80, 40) if b.kind != "logo"), key=lambda b: b.y
+    )
+    assert [b.kind for b in boxes] == ["time", "name", "genre"]
+    for upper, lower in zip(boxes, boxes[1:], strict=False):
+        assert upper.y + upper.h <= lower.y
+    assert all(_box_inside(b, row) for b in boxes)
+
+
+@pytest.mark.parametrize("align", ["left", "center", "right"])
+def test_logo_part_is_square_and_aligned(align):
+    parts = FOUR_COLUMNS[:3] + (_part("logo", 70, 30, align=align),)
+    style = _parts_style(parts)
+    row = Box("row", 0, 100, 1000, 150)
+    logo = next(b for b in part_boxes(row, style, 80, 40) if b.kind == "logo")
+    side = min(300, 150 - 16)
+    assert (logo.w, logo.h) == (side, side)
+    expected = {"left": 700, "center": 700 + (300 - side) // 2, "right": 1000 - side}[align]
+    assert logo.x == expected
+    assert logo.y == 100 + (150 - side) // 2
+    narrow = _parts_style(FOUR_COLUMNS[:3] + (_part("logo", 90, 5, align=align),))
+    logo = next(b for b in part_boxes(row, narrow, 80, 40) if b.kind == "logo")
+    assert (logo.w, logo.h) == (50, 50)
+
+
+def test_time_colours():
+    element, _ = _lineup()
+    element = replace(element, color="#FFFFFF")
+    style = _parts_style(FOUR_COLUMNS, time_colors=("#FF0000", "#0000FF"), time_run=2)
+    colours = [_time_color(style, element, i) for i in range(6)]
+    assert colours == ["#FF0000", "#FF0000", "#0000FF", "#0000FF", "#FF0000", "#FF0000"]
+    own = (_part("time", 0, 20, color="#00FF00"),) + FOUR_COLUMNS[1:]
+    assert _time_color(_parts_style(own), element, 3) == "#00FF00"
+    assert _time_color(_parts_style(FOUR_COLUMNS), element, 3) == "#FFFFFF"
+
+
+def test_genre_follows_time_colour():
+    element, _ = _lineup()
+    element = replace(element, color="#FFFFFF")
+    parts = FOUR_COLUMNS[:2] + (_part("genre", 60, 25, color="#00FF00"), FOUR_COLUMNS[3])
+    style = _parts_style(parts, time_colors=("#FF0000", "#0000FF"))
+    assert _part_color(style, element, "genre", 1) == "#00FF00"
+    assert _part_color(style, element, "name", 1) == "#FFFFFF"
+    follows = replace(style, genre_follows_time=True)
+    assert _part_color(follows, element, "genre", 1) == "#0000FF"
+    assert _part_color(follows, element, "time", 0) == "#FF0000"
+
+
+def _only_lineup(template):
+    elements = tuple(replace(e, enabled=e.type == "lineup") for e in template.elements)
+    return replace(template, elements=elements, darken=0)
+
+
+def _lineup_ink(fonts, template, count=4):
+    off = replace(template, elements=tuple(replace(e, enabled=False) for e in template.elements))
+    image = _plain(fonts, template, count)
+    return image, ImageChops.difference(image, _plain(fonts, off, count)).getbbox()
+
+
+def test_right_aligned_name_differs_and_stays_in_row(fonts: FontLibrary):
+    def names(align):
+        parts = tuple(
+            replace(p, enabled=p.kind == "name", align=align) for p in GENRE_BELOW
+        )
+        return _only_lineup(_parts_template(parts))
+
+    left_image, left_ink = _lineup_ink(fonts, names("left"))
+    right_image, right_ink = _lineup_ink(fonts, names("right"))
+    assert left_image.tobytes() != right_image.tobytes()
+    element, style = _lineup(names("right"))
+    layout = lineup_layout(4, element, style)
+    for ink in (left_ink, right_ink):
+        assert ink is not None
+        left, top, right, bottom = ink
+        column_x = layout.rows[0].x + layout.rows[0].w * 20 // 100
+        assert left >= column_x and right <= column_x + layout.rows[0].w * 60 // 100
+        assert top >= layout.rows[0].y and bottom <= layout.rows[-1].y + layout.rows[-1].h
+    assert right_ink[2] > left_ink[2]
+
+
+def test_parts_render_empty_genre_and_disabled_name(fonts: FontLibrary):
+    template = _parts_template(STACKED)
+    data = sample_data(9, template)
+    no_genre = replace(data, slots=tuple(replace(s, genre="", name="W" * 80) for s in data.slots))
+    render_image(no_genre, template, None, {}, fonts)
+    no_name = tuple(replace(p, enabled=p.kind != "name") for p in STACKED)
+    render_image(data, _parts_template(no_name), None, {}, fonts)
+    genre_only = _only_lineup(_parts_template(
+        tuple(replace(p, enabled=p.kind == "genre") for p in FOUR_COLUMNS)
+    ))
+    blank = replace(data, slots=tuple(replace(s, genre="") for s in data.slots))
+    assert _lineup_ink_of(fonts, genre_only, blank) is None
+
+
+def _lineup_ink_of(fonts, template, data):
+    off = replace(template, elements=tuple(replace(e, enabled=False) for e in template.elements))
+    image = render_image(data, template, None, {}, fonts)
+    return ImageChops.difference(image, render_image(data, off, None, {}, fonts)).getbbox()
+
+
+@pytest.mark.parametrize("count", [1, 9, 100])
+def test_parts_render_with_effects_and_many_djs(fonts: FontLibrary, count):
+    base = default_template()
+    lineup = next(e for e in base.elements if e.type == "lineup")
+    template = _parts_template(
+        STACKED, _with_element(base, lineup.id, glow=10, shadow=True, gradient=True),
+        time_colors=("#FF0000", "#0000FF"),
+    )
+    data = sample_data(count, template)
+    data = replace(data, slots=tuple(replace(s, name="W" * 60) for s in data.slots))
+    assert render_image(data, template, None, {}, fonts).size == CANVAS
+
+
+def test_parts_template_differs_from_legacy(fonts: FontLibrary):
+    base = default_template()
+    assert _plain(fonts, base).tobytes() != _plain(fonts, _parts_template(FOUR_COLUMNS)).tobytes()
+
+
+def test_draw_uses_time_colour(fonts: FontLibrary, monkeypatch):
+    from bot.poster import render as render_module
+
+    parts = tuple(replace(p, enabled=p.kind == "time") for p in FOUR_COLUMNS)
+    template = _only_lineup(_parts_template(parts))
+    calls = []
+
+    def green(style, element, index):
+        calls.append(index)
+        return "#00FF00"
+
+    monkeypatch.setattr(render_module, "_time_color", green)
+    image = _plain(fonts, template, 4)
+    assert sorted(set(calls)) == [0, 1, 2, 3]
+    assert (0, 255, 0) in {c for _, c in image.getcolors(1 << 20)}

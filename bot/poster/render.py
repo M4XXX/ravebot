@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from bot.poster.data import PosterData, SlotData
 from bot.poster.effects import Effects, effects_of, paint_behind, paint_gradient
 from bot.poster.fonts import FontCache, FontLibrary
-from bot.poster.template import CANVAS, Element, LineupStyle, Template
+from bot.poster.template import CANVAS, Element, LineupPart, LineupStyle, Template
 
 JPEG_QUALITY = 92
 FALLBACK_BACKGROUND = (0x1A, 0x1A, 0x2E)
@@ -132,6 +132,90 @@ def lineup_layout(count: int, element: Element, style: LineupStyle) -> LineupLay
         logo_side=style.logo_side,
         detail_above=style.detail_above,
     )
+
+
+@dataclass(frozen=True)
+class PartBox:
+    """One lineup part of one row in pixels; color "" = the lineup colour, size 0 = logo."""
+
+    kind: str
+    x: int
+    y: int
+    w: int
+    h: int
+    size: int
+    align: str
+    color: str
+
+
+def _column(row: Box, part: LineupPart) -> tuple[int, int]:
+    """(x, w) of a part's column in pixels, clamped to the row."""
+    x = min(row.x + row.w * part.x // 100, row.x + row.w)
+    return x, max(0, min(row.w * part.w // 100, row.x + row.w - x))
+
+
+def part_boxes(
+    row: Box, style: LineupStyle, name_size: int, detail_size: int
+) -> tuple[PartBox, ...]:
+    """The enabled parts of one row, all inside the row.
+
+    Column parts are centred vertically. Stacked time and genre parts share the name
+    column (above items, the name, below items; time before genre), follow the name's
+    alignment and are scaled down with the name when the stack is taller than the row.
+    """
+    parts = {part.kind: part for part in style.parts}
+    name = parts.get("name")
+    boxes: list[PartBox] = []
+    stack: list[tuple[LineupPart, int, int]] = []  # part, size, height
+    for place in ("above", "column", "below"):
+        for kind in ("time", "name", "genre"):
+            part = parts.get(kind)
+            if part is None or not part.enabled:
+                continue
+            if kind == "name" and place == "column":
+                stack.append((part, name_size, _line_height(name_size)))
+            elif kind != "name" and part.place == place != "column":
+                stack.append((part, detail_size, _line_height(detail_size)))
+    if stack and name is not None:
+        boxes.extend(_stack_boxes(row, name, stack))
+    for part in style.parts:
+        if not part.enabled or part.place != "column" or part.kind == "name":
+            continue
+        x, w = _column(row, part)
+        if part.kind == "logo":
+            side = max(0, min(w, row.h - LOGO_GAP))
+            shift = {"left": 0, "center": (w - side) // 2, "right": w - side}[part.align]
+            boxes.append(PartBox(
+                "logo", x + shift, row.y + (row.h - side) // 2, side, side, 0, part.align,
+                part.color,
+            ))
+            continue
+        size = name_size if part.kind == "time" else detail_size
+        h = min(_line_height(size), row.h)
+        boxes.append(PartBox(
+            part.kind, x, row.y + (row.h - h) // 2, w, h, size, part.align, part.color
+        ))
+    return tuple(boxes)
+
+
+def _stack_boxes(
+    row: Box, name: LineupPart, stack: list[tuple[LineupPart, int, int]]
+) -> list[PartBox]:
+    """Boxes of the name column stack, top to bottom, scaled into the row."""
+    x, w = _column(row, name)
+    heights = [h for _, _, h in stack]
+    gaps = LINE_GAP * (len(stack) - 1)
+    if sum(heights) + gaps > row.h:
+        scale = max(row.h - gaps, 0) / sum(heights)
+        heights = [int(h * scale) for h in heights]
+    block = sum(heights) + gaps
+    y = row.y + max(0, (row.h - block) // 2)
+    boxes = []
+    for (part, size, _), h in zip(stack, heights, strict=True):
+        y = max(row.y, min(y, row.y + row.h - h))
+        boxes.append(PartBox(part.kind, x, y, w, h, size, name.align, part.color))
+        y += h + LINE_GAP
+    return boxes
 
 
 # --- text ---
@@ -493,6 +577,9 @@ def _draw_lineup(
     style: LineupStyle,
     fx: Effects | None = None,
 ) -> None:
+    if style.parts:
+        _draw_lineup_parts(canvas, draw, text, slots, element, style, fx)
+        return
     layout = lineup_layout(len(slots), element, style)
     rows = [(slot, {part.kind: part for part in layout.parts(row)})
             for slot, row in zip(slots, layout.rows, strict=True)]
@@ -524,3 +611,65 @@ def _draw_lineup(
     for slot, parts in rows:
         if "logo" in parts:
             _paste_fitted(canvas, slot.logo, parts["logo"], Image.Resampling.LANCZOS)
+
+
+def _time_color(style: LineupStyle, element: Element, index: int) -> str:
+    """Colour of the time in row index (slot order): the time colours in runs of
+    time_run rows, else the time part's colour, else the lineup colour."""
+    if style.time_colors:
+        return style.time_colors[(index // style.time_run) % len(style.time_colors)]
+    time_part = next((p for p in style.parts if p.kind == "time"), None)
+    return (time_part.color if time_part else "") or element.color
+
+
+def _part_color(style: LineupStyle, element: Element, kind: str, index: int) -> str:
+    """Colour of a text part in row index."""
+    if kind == "time" or (kind == "genre" and style.genre_follows_time):
+        return _time_color(style, element, index)
+    part = next((p for p in style.parts if p.kind == kind), None)
+    return (part.color if part else "") or element.color
+
+
+def _draw_lineup_parts(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    text: _Text,
+    slots: tuple[SlotData, ...],
+    element: Element,
+    style: LineupStyle,
+    fx: Effects | None,
+) -> None:
+    """The lineup from independent parts; logos are pasted after (and above) the text."""
+    layout = lineup_layout(len(slots), element, style)
+    fitted: list[tuple[_Line, Box, str, int, str]] = []
+    logos: list[tuple[bytes | None, Box]] = []
+    for index, (slot, row) in enumerate(zip(slots, layout.rows, strict=True)):
+        for part in part_boxes(row, style, layout.name_size, layout.detail_size):
+            box = Box(part.kind, part.x, part.y, part.w, part.h)
+            if part.kind == "logo":
+                logos.append((slot.logo, box))
+                continue
+            if part.kind == "name":
+                line = text.fit(
+                    slot.name, style.name_font, part.size, layout.detail_size, box, True
+                )
+            else:
+                value = slot.time if part.kind == "time" else slot.genre
+                line = text.fit(value, style.detail_font, part.size, MIN_TEXT, box, False)
+            if line is not None:
+                color = _part_color(style, element, part.kind, index)
+                fitted.append((line, box, color, part.size, part.align))
+
+    def draw_text(target_draw: ImageDraw.ImageDraw, target: str) -> None:
+        for line, box, color, baseline, align in fitted:
+            text.draw(
+                target_draw, line, box, color, centre=False, baseline_size=baseline,
+                target=target, align=align,
+            )
+
+    if fx is None:
+        draw_text(draw, "canvas")
+    else:
+        _with_effects(canvas, element, fx, draw_text)
+    for logo, box in logos:
+        _paste_fitted(canvas, logo, box, Image.Resampling.LANCZOS)
