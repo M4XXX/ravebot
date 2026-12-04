@@ -122,6 +122,8 @@ margin-right:auto}
 .kv{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
 .chanrow{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 16px}
 .chanrow .kv{padding-left:0;margin:0 0 12px}
+.cardhead{display:flex;align-items:center;justify-content:space-between;gap:8px 16px}
+.cardhead h3{margin:0}
 .fld{display:inline-flex;flex-direction:column;width:230px;max-width:100%;margin:0 8px 12px 0;
 vertical-align:top}
 .fld>label{font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}

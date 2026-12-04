@@ -37,6 +37,7 @@ from bot.web.auth import (
     SessionManager,
     check_password,
 )
+from bot.web.discord_events_page import SCRIPT_PATH as DE_SCRIPT
 from bot.web.discord_events_page import render_discord_events
 from bot.web.overview import (
     OverviewFacts,
@@ -209,6 +210,10 @@ def _script_handler(path: str) -> Handler:
         return web.Response(text=text, content_type="text/javascript", charset="utf-8")
 
     return get_script
+
+
+def _ok_json(result: ActionResult, status: int) -> web.Response:
+    return web.json_response({"ok": result.ok, "message": result.message}, status=status)
 
 
 def _redirect(location: str) -> web.Response:
@@ -1009,12 +1014,18 @@ def create_app(
         return await discord_events_page(request, ActionResult(True, text) if text else None)
 
     async def post_discord_events_settings(request: web.Request) -> web.Response:
+        wants_json = "application/json" in request.headers.get("Accept", "")
         if refused := _maintenance(service):
+            if wants_json:
+                return _ok_json(refused, 503)
             return await discord_events_page(request, refused, 503)
         form = await _read_form(request)
         enabled = _field(form, "enabled")
         raw = {} if enabled is None else {"enabled": enabled}
-        return await de_after(request, await service.save_discord_events_enabled(raw))
+        result = await service.save_discord_events_enabled(raw)
+        if wants_json:
+            return _ok_json(result, 200)
+        return await de_after(request, result)
 
     async def post_discord_event_check(request: web.Request) -> web.Response:
         text = await _template_text(request)
@@ -1134,7 +1145,7 @@ def create_app(
     app.router.add_get("/login", get_login)
     app.router.add_get(ICON_PATH, get_icon)
     app.router.add_get("/favicon.ico", get_icon)
-    for path in (FORMS_SCRIPT, LOGIN_SCRIPT):
+    for path in (FORMS_SCRIPT, LOGIN_SCRIPT, DE_SCRIPT):
         app.router.add_get(path, _script_handler(path))
     app.router.add_post("/login", post_login)
     app.router.add_post("/logout", post_logout)

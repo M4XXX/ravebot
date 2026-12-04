@@ -17,7 +17,7 @@ from bot.services.admin_registry import AdminRegistry
 from bot.services.announcement_template import DEFAULT_TEMPLATES, DISCORD_EVENT
 from bot.ui import texts
 from bot.web.overview import OverviewFacts, Permission, build_tiles, gather_facts
-from bot.web.service import AdminPageService
+from bot.web.service import ActionResult, AdminPageService
 from tests.web.test_announcements_routes import (
     GUILD_ID,
     SHARED_TAG,
@@ -28,6 +28,7 @@ from tests.web.test_announcements_routes import (
 )
 from tests.web.test_app import HEADERS, XSS_IMG, XSS_SCRIPT, FakeService, make_client
 
+DE_TAG = '<script src="/static/discord-events.js" defer></script>'
 ENABLED_KEY = de_settings.ENABLED_KEY
 TEMPLATE_KEY = de_settings.TEMPLATE_KEY
 _METHODS = {
@@ -148,7 +149,7 @@ async def test_page_shows_state_permission_and_the_template_editor(store) -> Non
     assert resp.status == 200
     for name, value in HEADERS.items():
         assert resp.headers.get(name) == value
-    assert "<script" not in text.lower().replace(SHARED_TAG, "")
+    assert "<script" not in text.lower().replace(SHARED_TAG, "").replace(DE_TAG, "")
     assert 'action="/discord-events/settings"' in text
     box = text.split('name="enabled"')[1].split(">")[0]
     assert "checked" not in box
@@ -207,6 +208,73 @@ async def test_enabling_and_disabling_persist(store) -> None:
         )
         assert resp.status == 303
     assert store.config[ENABLED_KEY] == "false"
+
+
+async def test_switch_sits_in_the_header_row_without_a_save_button(store) -> None:
+    sessions, headers, _ = await _session()
+    async with make_client(DeService(), sessions) as client:
+        text = await (await client.get("/discord-events", headers=headers)).text()
+    head = text.split('class="cardhead"')[1].split("</div>")[0]
+    assert "<h3>Discord events</h3>" in head and 'role="switch"' in head
+    assert 'aria-label="Create a Discord event for every fully booked event"' in head
+    form = text.split('action="/discord-events/settings"')[1].split("</form>")[0]
+    assert 'class="btn" type="submit"' in form.split("<noscript>")[1].split("</noscript>")[0]
+    assert "<noscript>" in form and form.count('type="submit"') == 1
+    assert 'role="status"' in text.split('class="cardhead"')[1].split("</section>")[0]
+    assert "When an event is fully booked" in text
+    assert DE_TAG in text
+
+
+async def test_script_is_served(store) -> None:
+    sessions, headers, _ = await _session()
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.get("/static/discord-events.js", headers=headers)
+        body = await resp.text()
+    assert resp.status == 200 and resp.content_type == "text/javascript"
+    assert "innerHTML" not in body and "textContent" in body
+
+
+async def test_json_answer_on_save(store) -> None:
+    sessions, headers, csrf = await _session()
+    headers = {**headers, "Accept": "application/json"}
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.post(
+            "/discord-events/settings", headers=headers, data=_form(csrf, enabled="on"),
+            allow_redirects=False,
+        )
+        data = await resp.json()
+    assert resp.status == 200 and data["ok"] is True and data["message"]
+    assert store.config[ENABLED_KEY] == "true"
+
+
+async def test_json_answer_in_maintenance(store) -> None:
+    service = DeService()
+    service.maintenance = lambda: texts.MAINTENANCE
+    sessions, headers, csrf = await _session()
+    headers = {**headers, "Accept": "application/json"}
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/discord-events/settings", headers=headers, data=_form(csrf, enabled="on")
+        )
+        data = await resp.json()
+    assert resp.status == 503
+    assert data == {"ok": False, "message": texts.MAINTENANCE}
+    assert store.config == {}
+
+
+async def test_json_answer_on_save_failure(store, monkeypatch) -> None:
+    async def fail(self, raw):
+        return ActionResult(False, "Could not save.")
+
+    monkeypatch.setattr(AdminPageService, "save_discord_events_enabled", fail)
+    sessions, headers, csrf = await _session()
+    headers = {**headers, "Accept": "application/json"}
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.post(
+            "/discord-events/settings", headers=headers, data=_form(csrf, enabled="on")
+        )
+        data = await resp.json()
+    assert resp.status == 200 and data == {"ok": False, "message": "Could not save."}
 
 
 # --- template check and save -------------------------------------------------------
@@ -342,7 +410,7 @@ async def test_xss_in_template_and_event_is_escaped(store) -> None:
             )).text(),
         ]
     for body in bodies:
-        assert "<script" not in body.lower().replace(SHARED_TAG, "")
+        assert "<script" not in body.lower().replace(SHARED_TAG, "").replace(DE_TAG, "")
         assert "<img" not in body.lower() and XSS_IMG not in body
 
 
