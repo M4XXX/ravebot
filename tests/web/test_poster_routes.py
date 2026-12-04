@@ -1173,3 +1173,54 @@ async def test_preview_with_a_zero_thickness_shape_is_400_and_stores_nothing(sto
     )
     assert resp.status == 400 and resp.content_type == "text/plain" and body
     assert store.template == "stored"
+
+
+# --- lineup parts and time colours in the editor ---------------------------------------------
+
+
+def _parts_template(parts=None) -> dict:
+    template = json.loads(TEMPLATE)
+    if parts is None:
+        parts = [
+            {"kind": "time", "x": 0, "w": 18, "enabled": True, "align": "left", "color": "",
+             "place": "column"},
+            {"kind": "name", "x": 20, "w": 55, "enabled": True, "align": "left", "color": "",
+             "place": "column"},
+            {"kind": "genre", "x": 20, "w": 55, "enabled": True, "align": "left", "color": "",
+             "place": "below"},
+            {"kind": "logo", "x": 80, "w": 20, "enabled": True, "align": "center", "color": "",
+             "place": "column"},
+        ]
+    template["lineup"].update(parts=parts, time_colors=["#FF0000", "#00FF00"], time_run=2,
+                              genre_follows_time=True)
+    return template
+
+
+async def test_editor_script_has_the_lineup_part_panel(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        body = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    for name in ("lineupPartFields", "PART_KINDS", "MAX_TIME_COLORS", "Use separate columns",
+                 "Back to simple layout"):
+        assert name in body, name
+
+
+async def test_preview_with_lineup_parts_is_a_jpeg(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf,
+        template=json.dumps(_parts_template()),
+    )
+    assert resp.status == 200 and resp.content_type == "image/jpeg"
+    assert Image.open(io.BytesIO(body)).size == (1080, 1920)
+
+
+async def test_preview_with_a_duplicate_part_kind_is_400(store) -> None:
+    template = _parts_template()
+    template["lineup"]["parts"][3]["kind"] = "time"
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf,
+        template=json.dumps(template),
+    )
+    assert resp.status == 400 and body

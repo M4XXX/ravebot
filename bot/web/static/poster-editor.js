@@ -54,6 +54,13 @@
     ["iso", "2026-11-14"]
   ];
   var TIME_FORMATS = [["24h", "21:00"], ["12h", "9:00 PM"]];
+  var PART_KINDS = ["time", "name", "genre", "logo"];
+  var PART_ALIGNS = [["left", "left"], ["center", "centre"], ["right", "right"]];
+  var PART_PLACES = ["column", "above", "below"];
+  var PART_LABELS = { time: "Time", name: "Name", genre: "Genre", logo: "DJ logo" };
+  var PLACE_LABELS = { column: "own column", above: "above the name", below: "below the name" };
+  var MAX_TIME_COLORS = 4;
+  var MAX_TIME_RUN = 12;
   var LOGO_SIDES = [["right", "right"], ["left", "left"]];
   var SNAP_DISTANCE = 8; // screen pixels, converted to canvas pixels per drag
   var PREVIEW_DELAY = 500; // ms after the last change
@@ -816,6 +823,117 @@
     }
   }
 
+  function defaultParts(style) {
+    function part(kind, x, w, align, place, enabled) {
+      return { kind: kind, x: x, w: w, enabled: enabled, align: align, color: "", place: place };
+    }
+    return [
+      part("time", 0, 18, "left", "column", true),
+      part("name", 20, 55, "left", "column", true),
+      part("genre", 20, 55, "left", "below", style.show_genre),
+      part("logo", 80, 20, "center", "column", style.show_logos)
+    ];
+  }
+
+  function optionPairs(values, labels) {
+    return values.map(function (v) {
+      return [v, labels[v]];
+    });
+  }
+
+  function lineupPartFields(element) {
+    var style = template.lineup;
+    PART_KINDS.forEach(function (kind) {
+      var part = style.parts.filter(function (p) {
+        return p.kind === kind;
+      })[0];
+      if (!part) {
+        return;
+      }
+      props.appendChild(node("h4", {}, PART_LABELS[kind]));
+      field("Show", checkbox(part.enabled, function (v) {
+        part.enabled = v;
+      }));
+      var stackable = kind === "time" || kind === "genre";
+      if (stackable) {
+        field("Place", selectInput(optionPairs(PART_PLACES, PLACE_LABELS), part.place, function (v) {
+          part.place = v;
+          drawProps();
+        }));
+      }
+      if (part.place === "column") {
+        field("Left edge (%)", numberInput(part.x, 0, MAX_PERCENT - 1, function (v) {
+          part.x = Math.min(v, MAX_PERCENT - part.w);
+          return part.x;
+        }));
+        field("Width (%)", numberInput(part.w, 1, MAX_PERCENT, function (v) {
+          part.w = Math.min(v, MAX_PERCENT - part.x);
+          return part.w;
+        }));
+        field("Alignment", selectInput(PART_ALIGNS, part.align, function (v) {
+          part.align = v;
+        }));
+      }
+      if (kind !== "logo") {
+        field("Use lineup colour", checkbox(part.color === "", function (v) {
+          part.color = v ? "" : element.color;
+          drawProps();
+        }));
+        if (part.color !== "") {
+          field("Colour", colorInput(part));
+        }
+      }
+    });
+    props.appendChild(node("h4", {}, "Time colours"));
+    props.appendChild(node("p", { "class": "muted" },
+      "Colours cycle along the lineup. None: the time uses its own colour."));
+    style.time_colors.forEach(function (_, index) {
+      var row = node("div", { "class": "ed-f wide" });
+      var input = node("input", { type: "color", "class": "in" });
+      input.value = style.time_colors[index].toLowerCase();
+      input.addEventListener("input", function () {
+        style.time_colors[index] = input.value.toUpperCase();
+        changed();
+      });
+      var remove = node("button", { type: "button", "class": "btn g sm" }, "Remove");
+      remove.addEventListener("click", function () {
+        style.time_colors.splice(index, 1);
+        changed();
+        drawProps();
+      });
+      row.appendChild(node("span", {}, "Colour " + (index + 1)));
+      row.appendChild(input);
+      row.appendChild(remove);
+      props.appendChild(row);
+    });
+    if (style.time_colors.length < MAX_TIME_COLORS) {
+      var add = node("button", { type: "button", "class": "btn g sm" }, "Add time colour");
+      add.addEventListener("click", function () {
+        style.time_colors.push(element.color);
+        changed();
+        drawProps();
+      });
+      props.appendChild(add);
+    }
+    if (style.time_colors.length > 0) {
+      field("Rows per colour", numberInput(style.time_run, 1, MAX_TIME_RUN, function (v) {
+        style.time_run = v;
+        return v;
+      }));
+    }
+    field("Genre follows time colour", checkbox(style.genre_follows_time, function (v) {
+      style.genre_follows_time = v;
+    }));
+    var back = node("button", { type: "button", "class": "btn g sm" }, "Back to simple layout");
+    back.addEventListener("click", function () {
+      style.parts = [];
+      style.time_colors = [];
+      changed();
+      drawProps();
+    });
+    props.appendChild(back);
+  }
+
   function lineupFields(element) {
     var style = template.lineup;
     field("Name font", selectInput(fontOptions(), style.name_font, function (v) {
@@ -833,23 +951,37 @@
     field("Time format", selectInput(TIME_FORMATS, template.time_format, function (v) {
       template.time_format = v;
     }));
-    field("Show genre", checkbox(style.show_genre, function (v) {
-      style.show_genre = v;
-    }));
-    field("Show DJ logos", checkbox(style.show_logos, function (v) {
-      style.show_logos = v;
-    }));
-    field("Logo side", selectInput(LOGO_SIDES, style.logo_side, function (v) {
-      style.logo_side = v;
-    }));
-    field("Time and genre", selectInput(DETAIL_POSITIONS, style.detail_above, function (v) {
-      style.detail_above = v;
-    }));
+    style.parts = style.parts || [];
+    style.time_colors = style.time_colors || [];
+    if (style.parts.length === 0) {
+      field("Show genre", checkbox(style.show_genre, function (v) {
+        style.show_genre = v;
+      }));
+      field("Show DJ logos", checkbox(style.show_logos, function (v) {
+        style.show_logos = v;
+      }));
+      field("Logo side", selectInput(LOGO_SIDES, style.logo_side, function (v) {
+        style.logo_side = v;
+      }));
+      field("Time and genre", selectInput(DETAIL_POSITIONS, style.detail_above, function (v) {
+        style.detail_above = v;
+      }));
+      var split = node("button", { type: "button", "class": "btn g sm" }, "Use separate columns");
+      split.addEventListener("click", function () {
+        style.parts = defaultParts(style);
+        changed();
+        drawProps();
+      });
+      props.appendChild(split);
+    }
     field("Two columns above (DJs)", numberInput(style.two_column_above, 1,
       MAX_TWO_COLUMN_ABOVE, function (v) {
         style.two_column_above = v;
         return v;
       }));
+    if (style.parts.length > 0) {
+      lineupPartFields(element);
+    }
   }
 
   function drawProps() {
