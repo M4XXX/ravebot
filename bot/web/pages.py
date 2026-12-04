@@ -165,6 +165,9 @@ input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appeara
 .idrow{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
 .idrow .fld{margin:0}
 .idrow .in,.idrow .btn{height:34px}
+.locrow{display:flex;gap:8px 16px;align-items:flex-end;flex-wrap:wrap}
+.locrow .fld{margin:0}
+.locrow .in,.locrow .btn{height:34px}
 .idhelp{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
 .idhelp small{width:230px;max-width:100%;opacity:.6;font-size:11.5px;line-height:1.35}
 .idhelp small.err{opacity:1;color:#ff8da1}.idhelp small.warn{opacity:1;color:#ffd9a8}
@@ -1009,6 +1012,16 @@ def _text_field(name: str, label: str, value: str, maxlen: int, hint: str) -> st
     )
 
 
+def _location_row(value: str) -> str:
+    """The default location input with Save defaults level beside it, its helper below."""
+    field, helper = labeled_input_parts(
+        "location", "Default location", value, helper="Optional \u00b7 max. 80 characters",
+        maxlength=80, check="maxlen", clear=True,
+    )
+    button = '<button class="btn" type="submit">Save defaults</button>'
+    return f'<div class="locrow">{field}{button}</div><div class="idhelp">{helper}</div>'
+
+
 def _rule_inputs(
     values: dict[str, str],
     anchor_options: list[tuple[str, str]],
@@ -1199,9 +1212,8 @@ def render_schedule(
         '<section class="card"><h3>Defaults</h3>'
         f'<form method="post" action="/schedule/defaults">{_csrf_field(csrf)}'
         + _text_field("genre", "Default genre", shown_defaults["genre"], 40, "")
-        + _text_field("location", "Default location", shown_defaults["location"], 80, "")
-        + '<div class="actions"><button class="btn" type="submit">Save defaults</button></div>'
-        "</form>"
+        + _location_row(shown_defaults["location"])
+        + "</form>"
         '<p class="muted">Used by scheduled events when no rule sets the value. '
         "Empty means none.</p></section>"
     )
