@@ -165,9 +165,6 @@ input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appeara
 .idrow{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
 .idrow .fld{margin:0}
 .idrow .in,.idrow .btn{height:34px}
-.locrow{display:flex;gap:8px 16px;align-items:flex-end;flex-wrap:wrap}
-.locrow .fld{margin:0}
-.locrow .in,.locrow .btn{height:34px}
 .idhelp{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
 .idhelp small{width:230px;max-width:100%;opacity:.6;font-size:11.5px;line-height:1.35}
 .idhelp small.err{opacity:1;color:#ff8da1}.idhelp small.warn{opacity:1;color:#ffd9a8}
@@ -1019,7 +1016,7 @@ def _location_row(value: str) -> str:
         maxlength=80, check="maxlen", clear=True,
     )
     button = '<button class="btn" type="submit">Save defaults</button>'
-    return f'<div class="locrow">{field}{button}</div><div class="idhelp">{helper}</div>'
+    return id_row([(field, helper)], button)
 
 
 def _rule_inputs(
@@ -1248,9 +1245,11 @@ def render_schedule(
 
 
 def _switch_row(name: str, label: str, checked: bool) -> str:
+    fid = f"sw-{_e(name)}"
+    switch = toggle(name, label, checked, attrs=f'id="{fid}"')
     return (
-        f'<div class="row">{toggle(name, label, checked)}'
-        f'<span class="who">{_e(label)}</span></div>'
+        f'<div class="row">{switch}'
+        f'<label class="who" for="{fid}">{_e(label)}</label></div>'
     )
 
 

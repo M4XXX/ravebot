@@ -431,11 +431,12 @@ class DjAdminService:
             converted = await convert_guest(db, guest_id, real_id)
         if not converted:
             # Note only a real conflict: another DJ owns the id while the guest still
-            # exists. Guest gone means a concurrent path already linked it.
+            # exists. Guest gone means a concurrent path already linked it. The real-id
+            # row is read first: a link finishing in between then leaves no guest row.
             if (
                 (guest_id, real_id) not in self._noted
-                and await get_dj_row(db, guest_id) is not None
                 and await get_dj_row(db, real_id) is not None
+                and await get_dj_row(db, guest_id) is not None
             ):
                 self._noted.add((guest_id, real_id))
                 await self._post(

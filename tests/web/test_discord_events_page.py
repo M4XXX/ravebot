@@ -552,3 +552,11 @@ async def test_state_text_has_a_hook_the_script_updates(store) -> None:
     assert '<p class="kv" data-de-state>Discord events are off.</p>' in text
     assert "data-de-state" in js and "focus()" in js
     assert "innerHTML" not in js
+
+
+async def test_script_shows_preview_unavailable_text_when_the_first_fetch_fails(store) -> None:
+    sessions, headers, _ = await _session()
+    async with make_client(DeService(), sessions) as client:
+        js = await (await client.get("/static/discord-events.js", headers=headers)).text()
+    assert '"Preview unavailable"' in js
+    assert "innerHTML" not in js

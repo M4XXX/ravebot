@@ -63,12 +63,12 @@ def scheduled_event_id(day: datetime.date) -> str:
 _SKIP_ALLOWANCE = 52
 
 
-def _schedule_enabled(raw: str | None) -> bool:
+def schedule_enabled(raw: str | None) -> bool:
     """Missing or anything other than "false" means on."""
     return raw is None or raw.strip().lower() != "false"
 
 
-def _parse_first_date(raw: str | None, today: datetime.date) -> datetime.date | None:
+def parse_first_date(raw: str | None, today: datetime.date) -> datetime.date | None:
     """The stored first event date when it is valid and today or later, else None."""
     try:
         day = datetime.date.fromisoformat((raw or "").strip())
@@ -134,7 +134,7 @@ async def _replenish(ctx: "BotContext", guild_id: int, events: list[EventInfo]) 
     """
     db = ctx.db
     assert db is not None
-    if not _schedule_enabled(await get_value(db, guild_id, "event_schedule_enabled")):
+    if not schedule_enabled(await get_value(db, guild_id, "event_schedule_enabled")):
         return 0
 
     lookahead = _to_int(await get_value(db, guild_id, "event_lookahead_count"), 6)
@@ -148,7 +148,7 @@ async def _replenish(ctx: "BotContext", guild_id: int, events: list[EventInfo]) 
 
     interval_days = max(1, _to_int(await get_value(db, guild_id, "event_interval_days"), 7))
     raw_first = await get_value(db, guild_id, FIRST_DATE_KEY)
-    first = _parse_first_date(raw_first, today)
+    first = parse_first_date(raw_first, today)
     if any(e.date >= today for e in scheduled):
         first = None
     base: datetime.date = max([e.date for e in scheduled] + [today])

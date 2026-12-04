@@ -69,6 +69,9 @@ async def test_get_uses_switches_not_plain_checkboxes() -> None:
         assert 'role="switch"' in tag
         assert '<div class="row"><label class="tgl">' in text
     assert text.count('type="checkbox"') == text.count('role="switch"') == 2
+    # clicking the visible text toggles the switch: its label points at the input id
+    for name in ("slot_limit_enabled", "cancel_cutoff_enabled"):
+        assert f'id="sw-{name}"' in text and f'<label class="who" for="sw-{name}">' in text
 
 
 async def test_get_shows_defaults_when_nothing_stored() -> None:

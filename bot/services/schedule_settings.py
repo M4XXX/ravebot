@@ -82,14 +82,14 @@ def _stored_int(raw: str | None, default: int) -> int:
 async def load_grid(db: Any, guild_id: int) -> GridSettings:
     """The stored grid; a missing or invalid value gives its default, a first date
     before today counts as "as soon as the interval allows"."""
-    from bot.services.event_replenish import _parse_first_date, _schedule_enabled
+    from bot.services.event_replenish import parse_first_date, schedule_enabled
 
     return GridSettings(
-        enabled=_schedule_enabled(await db_config.get_value(db, guild_id, ENABLED_KEY)),
+        enabled=schedule_enabled(await db_config.get_value(db, guild_id, ENABLED_KEY)),
         interval_days=_stored_int(
             await db_config.get_value(db, guild_id, INTERVAL_KEY), DEFAULT_INTERVAL_DAYS
         ),
-        first_date=_parse_first_date(
+        first_date=parse_first_date(
             await db_config.get_value(db, guild_id, FIRST_DATE_KEY), local_today()
         ),
         lookahead=_stored_int(
@@ -250,6 +250,9 @@ async def store_schedule(
 ) -> None:
     """Store rules (None: leave them), the defaults given and the config keys given,
     in one transaction (`db_rules.save_schedule`)."""
+    # The `config` branch exists for the setup wizard's save, which passes the schedule
+    # config keys along with the rules and defaults; other callers pass only the first
+    # three arguments.
     if config:
         await db_rules.save_schedule(db, guild_id, rules, defaults, config=config)
     else:

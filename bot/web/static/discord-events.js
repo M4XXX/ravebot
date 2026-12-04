@@ -1,5 +1,7 @@
-/* Discord events page: the switch applies instantly, the preview follows the editor. Posts the form data as JSON-answered
-   request; on a refusal or network error the switch is put back and the message is shown.
+/* Discord events page.
+   Switch: a change posts the form data as a request answered with JSON; on a refusal or
+   a network error the switch is put back and the message is shown.
+   Preview: the editor text is sent (debounced) and the answer fills the mock card.
    All DOM is written with textContent; nothing is inserted as HTML. */
 (function () {
   "use strict";
@@ -77,6 +79,14 @@
     var url = card.getAttribute("data-de-preview-url");
     var serial = 0;
     var timer = null;
+    var loaded = false;
+
+    function unavailable() {
+      /* only before the first preview: later the last good one stays */
+      if (!loaded) {
+        parts.description.textContent = "Preview unavailable";
+      }
+    }
 
     function fill(data) {
       parts.name.textContent = data.name || "";
@@ -104,11 +114,17 @@
         })
         .then(function (data) {
           if (mine === serial && data && data.description !== undefined) {
+            loaded = true;
             fill(data);
+          } else if (mine === serial) {
+            unavailable();
           }
         })
         .catch(function () {
           /* keep the last preview; the next input tries again */
+          if (mine === serial) {
+            unavailable();
+          }
         });
     }
 

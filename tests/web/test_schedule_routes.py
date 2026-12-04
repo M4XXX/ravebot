@@ -689,7 +689,8 @@ async def test_save_defaults_button_sits_in_the_location_row() -> None:
     headers, _ = _auth(sessions)
     async with make_client(_service(), sessions) as client:
         text = await (await client.get("/schedule", headers=headers)).text()
-    row = text.split('<div class="locrow">', 1)[1].split("</div><div", 1)[0]
+    row = text.split('<div class="idrow">', 1)[1].split("</div><div", 1)[0]
     assert 'name="location"' in row and "Save defaults" in row
     assert row.index('name="location"') < row.index("Save defaults")
-    assert text.index('name="genre"') < text.index('<div class="locrow">')
+    assert "Optional" not in row and "max. 80 characters" not in row
+    assert text.index('name="genre"') < text.index('<div class="idrow">')

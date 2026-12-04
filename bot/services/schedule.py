@@ -227,7 +227,7 @@ class ScheduleService:
             first = first_date if first_date >= today else None
         else:
             raw = await get_value(db, guild_id, event_replenish.FIRST_DATE_KEY)
-            first = event_replenish._parse_first_date(raw, today)
+            first = event_replenish.parse_first_date(raw, today)
         base = max([e.date for e in scheduled] + [today])
         dates: Iterable[datetime.date] = event_replenish._candidate_dates(first, base, interval)
         for day in dates:
