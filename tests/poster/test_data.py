@@ -193,3 +193,38 @@ def test_sample_logos_differ_by_colour():
 
 def test_sample_logo_is_cached():
     assert sample_logo(3) is sample_logo(3)
+
+
+def _parts_template(*, genre: bool, logo: bool, show_genre: bool, show_logos: bool) -> Template:
+    from bot.poster.template import LineupPart
+
+    base = default_template()
+    parts = (
+        LineupPart("time", 0, 14),
+        LineupPart("name", 16, 50),
+        LineupPart("genre", 68, 16, enabled=genre),
+        LineupPart("logo", 86, 12, enabled=logo),
+    )
+    style = replace(base.lineup, parts=parts, show_genre=show_genre, show_logos=show_logos)
+    return replace(base, lineup=style)
+
+
+def _parts_digest(tpl: Template, fonts: FontLibrary, *, logo=b"a", genre="House") -> str:
+    data = build_poster_data(_event(), NAMES, {101: logo}, tpl, ZONE)
+    first = replace(data.slots[0], genre=genre)
+    data = replace(data, slots=(first, *data.slots[1:]))
+    return input_digest(data, tpl, {}, fonts)
+
+
+def test_digest_with_parts_follows_the_part_switches(fonts: FontLibrary):
+    drawn = _parts_template(genre=True, logo=True, show_genre=False, show_logos=False)
+    base = _parts_digest(drawn, fonts)
+    assert _parts_digest(drawn, fonts, logo=b"other") != base
+    assert _parts_digest(drawn, fonts, genre="Techno") != base
+
+
+def test_digest_with_parts_ignores_content_of_disabled_parts(fonts: FontLibrary):
+    hidden = _parts_template(genre=False, logo=False, show_genre=True, show_logos=True)
+    base = _parts_digest(hidden, fonts)
+    assert _parts_digest(hidden, fonts, logo=b"other") == base
+    assert _parts_digest(hidden, fonts, genre="Techno") == base
