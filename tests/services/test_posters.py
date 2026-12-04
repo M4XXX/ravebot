@@ -109,6 +109,7 @@ class FakeRepo:
         self.posts: list[AnnouncementPost] = []
         self.template: str | None = None
         self.purged: list[list[str]] = []
+        self.assets: list = []
         self.fail_set_review = 0
         self.fail_reopen = 0
         self._next = itertools.count(1)
@@ -203,7 +204,7 @@ class FakeRepo:
             return repo.template
 
         async def load_assets(pool, guild_id):
-            return []
+            return repo.assets
 
         for name, fn in locals().items():
             if callable(fn) and name not in ("repo", "pool"):
@@ -577,6 +578,27 @@ async def test_unreadable_template_falls_back_and_is_logged_once(env) -> None:
     log = env.ctx.log_service.log_attention
     assert log.await_count == 1 and log.await_args.args[0] == texts.LOG_POSTER_TEMPLATE_TITLE
     assert len(env.repo.posters) == 2
+
+
+async def test_inputs_map_assets_by_kind(env, monkeypatch) -> None:
+    from bot.db.posters import Asset
+
+    env.repo.assets = [
+        Asset(id=1, guild_id=1, kind="club_logo", name="c", data=b"club"),
+        Asset(id=5, guild_id=1, kind="font", name="f", data=b"font"),
+        Asset(id=8, guild_id=1, kind="image", name="i", data=b"img"),
+    ]
+    seen: dict = {}
+
+    async def library(uploads):
+        seen.update(uploads)
+        return await orig(uploads)
+
+    orig = env.service._font_library
+    monkeypatch.setattr(env.service, "_font_library", library)
+    inputs = await env.service._inputs(1)
+    assert inputs.assets == {"club_logo": b"club", "image:8": b"img"}
+    assert seen == {"upload:5": b"font"}
 
 
 # --- votes -------------------------------------------------------------------------------

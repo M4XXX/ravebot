@@ -22,7 +22,14 @@ _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 SEPARATOR = "·"
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 ASSET_KEYS = ("club_logo", "qr")
-_NO_TEXT_TYPES = ("lineup", "club_logo", "qr")
+IMAGE_KEY_PREFIX = "image:"
+_NO_TEXT_TYPES = ("lineup", "club_logo", "qr", "image")
+
+
+def image_key(asset_id: int) -> str:
+    """The key of an uploaded image in the render assets."""
+    return f"{IMAGE_KEY_PREFIX}{asset_id}"
+
 
 
 @dataclass(frozen=True)
@@ -268,15 +275,25 @@ def input_digest(
     slots = []
     if "lineup" in types:
         font_ids |= {style.name_font, style.detail_font}
+        if style.parts:  # the renderer then follows the parts, not the two flags
+            by_kind = {p.kind: p.enabled for p in style.parts}
+            show_genre, show_logos = by_kind.get("genre", False), by_kind.get("logo", False)
+        else:
+            show_genre, show_logos = style.show_genre, style.show_logos
         slots = [
             [
                 s.time,
                 s.name,
-                s.genre if style.show_genre else "",
-                _sha(s.logo) if style.show_logos else None,
+                s.genre if show_genre else "",
+                _sha(s.logo) if show_logos else None,
             ]
             for s in data.slots
         ]
+    images = {
+        e.id: _sha(assets.get(image_key(e.asset)))
+        for e in enabled
+        if e.asset != 0 and (e.type == "image" or (e.type == "title" and e.source == "image"))
+    }
     content = {
         "texts": {k: v for k, v in sorted(data.texts.items()) if k in text_ids},
         "slots": slots,
@@ -285,5 +302,7 @@ def input_digest(
         "fonts": {font_id: fonts.digest(font_id) for font_id in sorted(font_ids)},
         "fallback": fonts.fallback_digest(),
     }
+    if images:
+        content["images"] = images
     raw = json.dumps(content, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()

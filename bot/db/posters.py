@@ -39,7 +39,7 @@ class AssetInfo:
 
     id: int
     guild_id: int
-    kind: str  # club_logo, qr, font
+    kind: str  # club_logo, qr, font, image
     name: str
 
 
@@ -266,14 +266,82 @@ async def get_template(pool: asyncpg.Pool, guild_id: int) -> str | None:
     )
 
 
-async def save_template(pool: asyncpg.Pool, guild_id: int, raw: str) -> None:
+async def save_template(
+    pool: asyncpg.Pool, guild_id: int, raw: str, preset_ref: str = "", preset_name: str = ""
+) -> None:
     await pool.execute(
-        "INSERT INTO poster_templates (guild_id, template, updated_at) "
-        "VALUES ($1, $2, now()) ON CONFLICT (guild_id) DO UPDATE "
-        "SET template = EXCLUDED.template, updated_at = EXCLUDED.updated_at",
+        "INSERT INTO poster_templates (guild_id, template, preset_ref, preset_name, updated_at) "
+        "VALUES ($1, $2, $3, $4, now()) ON CONFLICT (guild_id) DO UPDATE "
+        "SET template = EXCLUDED.template, preset_ref = EXCLUDED.preset_ref, "
+        "preset_name = EXCLUDED.preset_name, updated_at = EXCLUDED.updated_at",
         guild_id,
         raw,
+        preset_ref,
+        preset_name,
     )
+
+
+async def get_template_preset(pool: asyncpg.Pool, guild_id: int) -> tuple[str, str]:
+    """The preset ref and name the saved template is based on; empty without a row."""
+    row = await pool.fetchrow(
+        "SELECT preset_ref, preset_name FROM poster_templates WHERE guild_id = $1", guild_id
+    )
+    if row is None:
+        return "", ""
+    return row["preset_ref"], row["preset_name"]
+
+
+# --- custom presets --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PosterPreset:
+    id: int
+    guild_id: int
+    name: str
+    template: str
+
+
+async def list_presets(pool: asyncpg.Pool, guild_id: int) -> list[PosterPreset]:
+    rows = await pool.fetch(
+        "SELECT id, guild_id, name, template FROM poster_presets WHERE guild_id = $1 "
+        "ORDER BY lower(name), id",
+        guild_id,
+    )
+    return [
+        PosterPreset(int(r["id"]), int(r["guild_id"]), r["name"], r["template"]) for r in rows
+    ]
+
+
+async def create_preset(pool: asyncpg.Pool, guild_id: int, name: str, template: str) -> int:
+    """Raises asyncpg.UniqueViolationError when the guild has the name already (any case)."""
+    return int(
+        await pool.fetchval(
+            "INSERT INTO poster_presets (guild_id, name, template) VALUES ($1, $2, $3) "
+            "RETURNING id",
+            guild_id,
+            name,
+            template,
+        )
+    )
+
+
+async def update_preset(pool: asyncpg.Pool, guild_id: int, preset_id: int, template: str) -> bool:
+    status = await pool.execute(
+        "UPDATE poster_presets SET template = $3, updated_at = now() "
+        "WHERE guild_id = $1 AND id = $2",
+        guild_id,
+        preset_id,
+        template,
+    )
+    return status.endswith(" 1")
+
+
+async def delete_preset(pool: asyncpg.Pool, guild_id: int, preset_id: int) -> bool:
+    status = await pool.execute(
+        "DELETE FROM poster_presets WHERE guild_id = $1 AND id = $2", guild_id, preset_id
+    )
+    return status.endswith(" 1")
 
 
 def _asset_info(row) -> AssetInfo:
@@ -318,10 +386,10 @@ async def put_asset(
 
 
 async def get_image_asset(pool: asyncpg.Pool, guild_id: int, asset_id: int) -> bytes | None:
-    """The stored PNG of the guild's club logo or QR code with this id (never a font)."""
+    """The stored PNG of the guild's club logo, QR code or image with this id, never a font."""
     return await pool.fetchval(
         "SELECT data FROM poster_assets "
-        "WHERE guild_id = $1 AND id = $2 AND kind IN ('club_logo', 'qr')",
+        "WHERE guild_id = $1 AND id = $2 AND kind IN ('club_logo', 'qr', 'image')",
         guild_id,
         asset_id,
     )

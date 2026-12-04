@@ -19,10 +19,28 @@
   var DETAIL_POSITIONS = [[false, "below the name"], [true, "above the name"]];
   var MAX_TWO_COLUMN_ABOVE = 100;
   var MAX_TEXT_BOXES = 10;
+  var MAX_SHAPES = 10; // of each shape type
+  var MIN_GLOW = 2;
+  var MAX_GLOW = 40;
+  var MIN_THICKNESS = 1;
+  var MAX_THICKNESS = 40;
+  var MAX_RADIUS = 200;
+  var MAX_SHADOW_OFFSET = 20;
+  var MAX_SHADOW_BLUR = 20;
+  var MAX_PERCENT = 100;
+  var MAX_ANGLE = 360;
   var MAX_TEXT_LENGTH = 200;
   var MAX_PREVIEW_COUNT = 100;
+  var MAX_IMAGES = 10;
+  var MAX_PRESET_NAME = 40;
+  var MAX_PRESETS = 20;
+  var IMAGE_TYPE = "image";
+  var TITLE_SOURCES = [["text", "Text"], ["image", "Image"]];
   var TEXT_TYPE = "text";
   var TEXT_KINDS = ["title", "date", "subtitle", "footer", TEXT_TYPE];
+  var SHAPE_TYPES = ["line", "frame"];
+  // Effects are offered for these (not for the club logo and the QR code).
+  var EFFECT_TYPES = TEXT_KINDS.concat(["lineup"], SHAPE_TYPES);
   var LABELS = {
     title: "Title",
     date: "Date",
@@ -31,7 +49,10 @@
     club_logo: "Club logo",
     qr: "QR code",
     footer: "Footer text",
-    text: "Own text"
+    text: "Own text",
+    line: "Line",
+    frame: "Frame",
+    image: "Image"
   };
   var DATE_FORMATS = [
     ["weekday_dmy", "Saturday 14.11.2026"],
@@ -39,6 +60,13 @@
     ["iso", "2026-11-14"]
   ];
   var TIME_FORMATS = [["24h", "21:00"], ["12h", "9:00 PM"]];
+  var PART_KINDS = ["time", "name", "genre", "logo"];
+  var PART_ALIGNS = [["left", "left"], ["center", "centre"], ["right", "right"]];
+  var PART_PLACES = ["column", "above", "below"];
+  var PART_LABELS = { time: "Time", name: "Name", genre: "Genre", logo: "DJ logo" };
+  var PLACE_LABELS = { column: "own column", above: "above the name", below: "below the name" };
+  var MAX_TIME_COLORS = 4;
+  var MAX_TIME_RUN = 12;
   var LOGO_SIDES = [["right", "right"], ["left", "left"]];
   var SNAP_DISTANCE = 8; // screen pixels, converted to canvas pixels per drag
   var PREVIEW_DELAY = 500; // ms after the last change
@@ -52,9 +80,16 @@
   }
   var template = JSON.parse(templateBlock.textContent);
   var fonts = JSON.parse(document.getElementById("poster-fonts").textContent);
+  var imagesBlock = document.getElementById("poster-images");
+  var images = imagesBlock ? JSON.parse(imagesBlock.textContent) : [];
 
   var list = document.getElementById("pe-elements");
   var addButton = document.getElementById("pe-add");
+  var addButtons = {
+    line: document.getElementById("pe-add-line"),
+    frame: document.getElementById("pe-add-frame")
+  };
+  var addImageButton = document.getElementById("pe-add-image");
   var darken = document.getElementById("pe-darken");
   var outline = document.getElementById("pe-outline");
   var fontAll = document.getElementById("pe-font-all");
@@ -73,6 +108,20 @@
   var fsButton = document.getElementById("pe-fs");
   var fsExit = document.getElementById("pe-fs-exit");
   var csrf = saveForm.querySelector('input[name="csrf"]').value;
+  var presetSelect = document.getElementById("pe-preset");
+  var basedOn = document.getElementById("pe-based-on");
+  var modifiedMark = document.getElementById("pe-modified");
+  var presetReset = document.getElementById("pe-preset-reset");
+  var presetSave = document.getElementById("pe-preset-save");
+  var presetUpdate = document.getElementById("pe-preset-update");
+  var presetDelete = document.getElementById("pe-preset-delete");
+  var presetsBlock = document.getElementById("poster-presets");
+  var basedOnBlock = document.getElementById("poster-based-on");
+  var presets = presetsBlock ? JSON.parse(presetsBlock.textContent) : [];
+  var base = basedOnBlock
+    ? JSON.parse(basedOnBlock.textContent)
+    : { ref: "", name: "", removed: false };
+  var loaded = null; // canonical form of the template as last loaded or stored
 
   var boxes = {}; // element id -> box node
   var positionFields = {}; // x, y, w, h -> input of the selected element
@@ -118,7 +167,37 @@
     }).length;
   }
 
+  function shapeCount(type) {
+    return template.elements.filter(function (e) {
+      return e.type === type;
+    }).length;
+  }
+
+  function imageCount() {
+    return template.elements.filter(function (e) {
+      return e.type === IMAGE_TYPE;
+    }).length;
+  }
+
+  // The name of an uploaded image, or null when the id is not in the list.
+  function imageName(id) {
+    for (var i = 0; i < images.length; i++) {
+      if (images[i].id === id) {
+        return images[i].name;
+      }
+    }
+    return null;
+  }
+
+  function isShape(element) {
+    return SHAPE_TYPES.indexOf(element.type) >= 0;
+  }
+
   function label(element) {
+    if (element.type === IMAGE_TYPE) {
+      var shownName = imageName(element.asset);
+      return shownName === null ? "Image (" + element.id + ")" : "Image: " + shownName;
+    }
     if (element.type !== TEXT_TYPE) {
       return LABELS[element.type] || element.type;
     }
@@ -129,17 +208,47 @@
     return shown.length > 24 ? shown.slice(0, 23) + "…" : shown;
   }
 
+  // The text on the canvas box. Only the editor shows the image placeholders.
+  function canvasLabel(element) {
+    if (element.type === IMAGE_TYPE) {
+      var name = imageName(element.asset);
+      return "Image: " + (name === null ? "none" : name);
+    }
+    if (element.type === "title" && element.source === "image") {
+      return "Title (image)";
+    }
+    return label(element);
+  }
+
   function changed() {
     dirty = true;
+    showModified();
     schedulePreview();
   }
 
   // Keeps the box inside the canvas and at least MIN_BOX in size, in whole pixels.
+  // A line's height is only its grab area: the line itself is `thickness` px high and
+  // centred in the box.
   function fit(element) {
     element.w = clamp(Math.round(element.w), MIN_BOX, CANVAS_W);
     element.h = clamp(Math.round(element.h), MIN_BOX, CANVAS_H);
     element.x = clamp(Math.round(element.x), 0, CANVAS_W - element.w);
     element.y = clamp(Math.round(element.y), 0, CANVAS_H - element.h);
+    capThickness(element);
+  }
+
+  // A frame's border may not be thicker than half of its shorter side (the server rule).
+  // Returns true when the thickness had to be reduced.
+  function capThickness(element) {
+    if (element.type !== "frame") {
+      return false;
+    }
+    var most = Math.max(MIN_THICKNESS, Math.floor(Math.min(element.w, element.h) / 2));
+    if (element.thickness > most) {
+      element.thickness = most;
+      return true;
+    }
+    return false;
   }
 
   // ---- canvas ----
@@ -152,7 +261,8 @@
     box.style.height = (element.h / CANVAS_H) * 100 + "%";
     box.classList.toggle("off", !element.enabled);
     box.classList.toggle("sel", element.id === selectedId);
-    box.firstChild.textContent = label(element);
+    box.classList.toggle("ph", element.type === IMAGE_TYPE && imageName(element.asset) === null);
+    box.firstChild.textContent = canvasLabel(element);
   }
 
   function drawCanvas() {
@@ -248,6 +358,9 @@
         CANVAS_H - e.h)), 0, CANVAS_H - e.h);
     }
     if (e.x !== drag.x || e.y !== drag.y || e.w !== drag.w || e.h !== drag.h) {
+      if (capThickness(e)) {
+        drag.thicknessCapped = true;
+      }
       changed();
     }
     place(e);
@@ -266,7 +379,11 @@
       release("x");
       release("y");
     }
+    var capped = drag && drag.thicknessCapped;
     drag = null;
+    if (capped) {
+      drawProps(); // show the reduced frame thickness
+    }
   }
 
   // The canvas changed size: a running drag continues from where the box and the pointer
@@ -415,28 +532,51 @@
       });
       item.appendChild(toggle);
       item.appendChild(pick);
-      if (element.type === TEXT_TYPE) {
+      if (element.type === TEXT_TYPE || element.type === IMAGE_TYPE || isShape(element)) {
         var remove = node(
           "button",
           { type: "button", "class": "x", "aria-label": "Remove " + label(element) },
           "×"
         );
         remove.addEventListener("click", function () {
-          removeTextBox(element.id);
+          removeElement(element.id);
         });
         item.appendChild(remove);
       }
       list.appendChild(item);
     });
     addButton.disabled = textBoxCount() >= MAX_TEXT_BOXES;
+    SHAPE_TYPES.forEach(function (type) {
+      addButtons[type].disabled = shapeCount(type) >= MAX_SHAPES;
+    });
+    addImageButton.disabled = imageCount() >= MAX_IMAGES;
   }
 
-  function newTextId() {
+  function newId(prefix) {
     for (var n = 1; ; n++) {
-      if (!find("text" + n)) {
-        return "text" + n;
+      if (!find(prefix + n)) {
+        return prefix + n;
       }
     }
+  }
+
+  // Every effect key at its default (mirrors the defaults of Element in template.py).
+  function effectDefaults() {
+    return {
+      glow: 0,
+      glow_color: "",
+      shadow: false,
+      shadow_x: 4,
+      shadow_y: 4,
+      shadow_blur: 4,
+      shadow_color: "#000000",
+      shadow_opacity: 60,
+      gradient: false,
+      gradient_color: "#FFFFFF",
+      gradient_angle: 90,
+      asset: 0,
+      source: "text"
+    };
   }
 
   function addTextBox() {
@@ -444,7 +584,7 @@
       return;
     }
     var element = {
-      id: newTextId(),
+      id: newId("text"),
       type: TEXT_TYPE,
       x: 32,
       y: 900,
@@ -457,15 +597,76 @@
       size: 43,
       frost: false,
       frost_blur: 16,
-      frost_tone: 30
+      frost_tone: 30,
+      thickness: 4,
+      radius: 0
     };
+    Object.assign(element, effectDefaults());
     template.elements.push(element);
     changed();
     drawCanvas();
     select(element.id);
   }
 
-  function removeTextBox(id) {
+  function addShape(type) {
+    if (shapeCount(type) >= MAX_SHAPES) {
+      return;
+    }
+    var element = {
+      id: newId(type),
+      type: type,
+      x: 32,
+      y: 900,
+      w: 1016,
+      h: type === "line" ? 20 : 300,
+      enabled: true,
+      text: "",
+      font: fonts.length ? fonts[0].id : "michroma",
+      color: "#FFFFFF",
+      size: 43,
+      frost: false,
+      frost_blur: 16,
+      frost_tone: 30,
+      thickness: 4,
+      radius: type === "frame" ? 20 : 0
+    };
+    Object.assign(element, effectDefaults());
+    template.elements.push(element);
+    changed();
+    drawCanvas();
+    select(element.id);
+  }
+
+  function addImage() {
+    if (imageCount() >= MAX_IMAGES) {
+      return;
+    }
+    var element = {
+      id: newId(IMAGE_TYPE),
+      type: IMAGE_TYPE,
+      x: 340,
+      y: 760,
+      w: 400,
+      h: 400,
+      enabled: true,
+      text: "",
+      font: fonts.length ? fonts[0].id : "michroma",
+      color: "#FFFFFF",
+      size: 43,
+      frost: false,
+      frost_blur: 16,
+      frost_tone: 30,
+      thickness: 4,
+      radius: 0
+    };
+    Object.assign(element, effectDefaults());
+    template.elements.push(element);
+    changed();
+    drawCanvas();
+    select(element.id);
+  }
+
+  function removeElement(id) {
     template.elements = template.elements.filter(function (e) {
       return e.id !== id;
     });
@@ -487,7 +688,8 @@
     return input;
   }
 
-  function numberInput(value, low, high, apply) {
+  // `committed` (optional) runs after the value is accepted on `change` (not while typing).
+  function numberInput(value, low, high, apply, committed) {
     var input = node("input", {
       "class": "in",
       type: "number",
@@ -510,6 +712,9 @@
       }
       value = apply(clamp(parsed, low, high));
       input.value = String(value);
+      if (committed) {
+        committed();
+      }
     });
     return input;
   }
@@ -583,14 +788,97 @@
     props.appendChild(scale);
   }
 
-  function colorInput(element) {
+  function colorInput(element, key) {
+    key = key || "color";
     var input = node("input", { type: "color", "class": "in" });
-    input.value = element.color.toLowerCase();
+    input.value = element[key].toLowerCase();
     input.addEventListener("input", function () {
-      element.color = input.value.toUpperCase();
+      element[key] = input.value.toUpperCase();
       changed();
     });
     return input;
+  }
+
+  function shapeFields(element) {
+    field("Colour", colorInput(element));
+    field("Thickness (px)", numberInput(element.thickness, MIN_THICKNESS, MAX_THICKNESS,
+      function (v) {
+        element.thickness = v;
+        capThickness(element);
+        return element.thickness;
+      }));
+    if (element.type === "frame") {
+      field("Corner radius (px)", numberInput(element.radius, 0, MAX_RADIUS, function (v) {
+        element.radius = v;
+        return v;
+      }));
+    }
+  }
+
+  function effectFields(element) {
+    var shape = isShape(element);
+    props.appendChild(node("h4", {}, "Effects"));
+    // Glow strength 0 = off, otherwise MIN_GLOW to MAX_GLOW.
+    var glowWasOn = element.glow > 0;
+    field("Glow strength (0 = off)", numberInput(element.glow, 0, MAX_GLOW, function (v) {
+      element.glow = v === 1 ? MIN_GLOW : v;
+      return element.glow;
+    }, function () {
+      if ((element.glow > 0) !== glowWasOn) {
+        drawProps(); // show or hide the glow colour fields
+      }
+    }));
+    if (glowWasOn) {
+      field("Glow colour: same as " + (shape ? "shape" : "text"),
+        checkbox(element.glow_color === "", function (v) {
+          element.glow_color = v ? "" : element.color;
+          drawProps();
+        }));
+      if (element.glow_color !== "") {
+        field("Glow colour", colorInput(element, "glow_color"));
+      }
+    }
+    field("Drop shadow", checkbox(element.shadow, function (v) {
+      element.shadow = v;
+      drawProps();
+    }));
+    if (element.shadow) {
+      field("Shadow X", numberInput(element.shadow_x, -MAX_SHADOW_OFFSET, MAX_SHADOW_OFFSET,
+        function (v) {
+          element.shadow_x = v;
+          return v;
+        }));
+      field("Shadow Y", numberInput(element.shadow_y, -MAX_SHADOW_OFFSET, MAX_SHADOW_OFFSET,
+        function (v) {
+          element.shadow_y = v;
+          return v;
+        }));
+      field("Shadow blur", numberInput(element.shadow_blur, 0, MAX_SHADOW_BLUR, function (v) {
+        element.shadow_blur = v;
+        return v;
+      }));
+      field("Shadow colour", colorInput(element, "shadow_color"));
+      field("Shadow opacity (%)", numberInput(element.shadow_opacity, 0, MAX_PERCENT,
+        function (v) {
+          element.shadow_opacity = v;
+          return v;
+        }));
+    }
+    if (shape) {
+      return; // a gradient is ignored for lines and frames
+    }
+    field("Colour gradient", checkbox(element.gradient, function (v) {
+      element.gradient = v;
+      drawProps();
+    }));
+    if (element.gradient) {
+      field("Second colour", colorInput(element, "gradient_color"));
+      field("Angle (0 = left to right, 90 = top to bottom)", numberInput(element.gradient_angle,
+        0, MAX_ANGLE, function (v) {
+          element.gradient_angle = v;
+          return v;
+        }));
+    }
   }
 
   function positionField(element, key, labelText) {
@@ -599,8 +887,12 @@
     var input = numberInput(element[key], key === "w" || key === "h" ? MIN_BOX : 0, limit,
       function (v) {
         element[key] = v;
+        var before = element.thickness;
         fit(element);
         place(element);
+        if (element.thickness !== before) {
+          drawProps(); // show the reduced thickness
+        }
         return element[key];
       });
     positionFields[key] = field(labelText, input);
@@ -614,7 +906,54 @@
     });
   }
 
+  // The image select of an image element and of a title in image mode.
+  function imageSelect(element) {
+    var input = node("select", { "class": "in" });
+    input.appendChild(node("option", { value: "0" }, "No image"));
+    images.forEach(function (image) {
+      input.appendChild(node("option", { value: String(image.id) }, image.name));
+    });
+    var gone = element.asset !== 0 && imageName(element.asset) === null;
+    if (gone) {
+      input.appendChild(node("option", { value: String(element.asset) }, "Removed image"));
+    }
+    input.value = String(element.asset);
+    input.addEventListener("change", function () {
+      element.asset = parseInt(input.value, 10);
+      changed();
+      place(element);
+      drawProps();
+    });
+    return input;
+  }
+
+  function imageFields(element) {
+    field("Image", imageSelect(element));
+    if (element.type !== "title" && element.asset !== 0 && imageName(element.asset) === null) {
+      props.appendChild(node(
+        "p", { "class": "muted" }, "The chosen image was removed. The poster draws nothing here."
+      ));
+    }
+  }
+
+  function titleSourceFields(element) {
+    field("Title shown as", selectInput(TITLE_SOURCES, element.source, function (v) {
+      element.source = v;
+      place(element);
+      drawProps();
+    }));
+    if (element.source === "image") {
+      imageFields(element);
+      props.appendChild(node(
+        "p", { "class": "muted" }, "Without an image the title text is shown."
+      ));
+    }
+  }
+
   function textFields(element) {
+    if (element.type === "title") {
+      titleSourceFields(element);
+    }
     // No maxlength: browsers count UTF-16 units, the server counts characters.
     var text = node("textarea", { "class": "in" });
     text.value = element.text;
@@ -647,6 +986,119 @@
     }
   }
 
+  function defaultParts(style) {
+    function part(kind, x, w, align, place, enabled) {
+      return { kind: kind, x: x, w: w, enabled: enabled, align: align, color: "", place: place };
+    }
+    return [
+      part("time", 0, 18, "left", "column", true),
+      part("name", 20, 55, "left", "column", true),
+      part("genre", 20, 55, "left", "below", style.show_genre),
+      part("logo", 80, 20, "center", "column", style.show_logos)
+    ];
+  }
+
+  function optionPairs(values, labels) {
+    return values.map(function (v) {
+      return [v, labels[v]];
+    });
+  }
+
+  function lineupPartFields(element) {
+    var style = template.lineup;
+    PART_KINDS.forEach(function (kind) {
+      var part = style.parts.filter(function (p) {
+        return p.kind === kind;
+      })[0];
+      if (!part) {
+        return;
+      }
+      props.appendChild(node("h4", {}, PART_LABELS[kind]));
+      field("Show", checkbox(part.enabled, function (v) {
+        part.enabled = v;
+      }));
+      var stackable = kind === "time" || kind === "genre";
+      if (stackable) {
+        field("Place", selectInput(optionPairs(PART_PLACES, PLACE_LABELS), part.place, function (v) {
+          part.place = v;
+          drawProps();
+        }));
+      }
+      if (part.place === "column") {
+        field("Left edge (%)", numberInput(part.x, 0, MAX_PERCENT - 1, function (v) {
+          part.x = Math.min(v, MAX_PERCENT - part.w);
+          return part.x;
+        }));
+        field("Width (%)", numberInput(part.w, 1, MAX_PERCENT, function (v) {
+          part.w = Math.min(v, MAX_PERCENT - part.x);
+          return part.w;
+        }));
+        field("Alignment", selectInput(PART_ALIGNS, part.align, function (v) {
+          part.align = v;
+        }));
+      }
+      if (kind !== "logo") {
+        field("Use lineup colour", checkbox(part.color === "", function (v) {
+          part.color = v ? "" : element.color;
+          drawProps();
+        }));
+        if (part.color !== "") {
+          field("Colour", colorInput(part));
+        }
+      }
+    });
+    props.appendChild(node("h4", {}, "Time colours"));
+    props.appendChild(node("p", { "class": "muted" },
+      "Colours cycle along the lineup. None: the time uses its own colour."));
+    style.time_colors.forEach(function (_, index) {
+      var row = node("div", { "class": "ed-f wide" });
+      var input = node("input", { type: "color", "class": "in" });
+      input.value = style.time_colors[index].toLowerCase();
+      input.addEventListener("input", function () {
+        style.time_colors[index] = input.value.toUpperCase();
+        changed();
+      });
+      var remove = node("button", { type: "button", "class": "btn g sm" }, "Remove");
+      remove.addEventListener("click", function () {
+        style.time_colors.splice(index, 1);
+        changed();
+        drawProps();
+      });
+      row.appendChild(node("span", {}, "Colour " + (index + 1)));
+      row.appendChild(input);
+      row.appendChild(remove);
+      props.appendChild(row);
+    });
+    if (style.time_colors.length < MAX_TIME_COLORS) {
+      var add = node("button", { type: "button", "class": "btn g sm" }, "Add time colour");
+      add.addEventListener("click", function () {
+        style.time_colors.push(element.color);
+        changed();
+        drawProps();
+      });
+      props.appendChild(add);
+    }
+    if (style.time_colors.length > 0) {
+      field("Rows per colour", numberInput(style.time_run, 1, MAX_TIME_RUN, function (v) {
+        style.time_run = v;
+        return v;
+      }));
+    }
+    field("Genre follows time colour", checkbox(style.genre_follows_time, function (v) {
+      style.genre_follows_time = v;
+    }));
+    var back = node("button", { type: "button", "class": "btn g sm" }, "Back to simple layout");
+    back.addEventListener("click", function () {
+      style.parts = [];
+      style.time_colors = [];
+      style.time_run = 1;
+      style.genre_follows_time = false;
+      changed();
+      drawProps();
+    });
+    props.appendChild(back);
+  }
+
   function lineupFields(element) {
     var style = template.lineup;
     field("Name font", selectInput(fontOptions(), style.name_font, function (v) {
@@ -664,23 +1116,37 @@
     field("Time format", selectInput(TIME_FORMATS, template.time_format, function (v) {
       template.time_format = v;
     }));
-    field("Show genre", checkbox(style.show_genre, function (v) {
-      style.show_genre = v;
-    }));
-    field("Show DJ logos", checkbox(style.show_logos, function (v) {
-      style.show_logos = v;
-    }));
-    field("Logo side", selectInput(LOGO_SIDES, style.logo_side, function (v) {
-      style.logo_side = v;
-    }));
-    field("Time and genre", selectInput(DETAIL_POSITIONS, style.detail_above, function (v) {
-      style.detail_above = v;
-    }));
+    style.parts = style.parts || [];
+    style.time_colors = style.time_colors || [];
+    if (style.parts.length === 0) {
+      field("Show genre", checkbox(style.show_genre, function (v) {
+        style.show_genre = v;
+      }));
+      field("Show DJ logos", checkbox(style.show_logos, function (v) {
+        style.show_logos = v;
+      }));
+      field("Logo side", selectInput(LOGO_SIDES, style.logo_side, function (v) {
+        style.logo_side = v;
+      }));
+      field("Time and genre", selectInput(DETAIL_POSITIONS, style.detail_above, function (v) {
+        style.detail_above = v;
+      }));
+      var split = node("button", { type: "button", "class": "btn g sm" }, "Use separate columns");
+      split.addEventListener("click", function () {
+        style.parts = defaultParts(style);
+        changed();
+        drawProps();
+      });
+      props.appendChild(split);
+    }
     field("Two columns above (DJs)", numberInput(style.two_column_above, 1,
       MAX_TWO_COLUMN_ABOVE, function (v) {
         style.two_column_above = v;
         return v;
       }));
+    if (style.parts.length > 0) {
+      lineupPartFields(element);
+    }
   }
 
   function drawProps() {
@@ -694,14 +1160,21 @@
     }
     if (element.type === "lineup") {
       lineupFields(element);
+    } else if (element.type === IMAGE_TYPE) {
+      imageFields(element);
     } else if (TEXT_KINDS.indexOf(element.type) >= 0) {
       textFields(element);
+    } else if (isShape(element)) {
+      shapeFields(element);
     }
     positionField(element, "x", "X");
     positionField(element, "y", "Y");
     positionField(element, "w", "Width");
     positionField(element, "h", "Height");
     frostFields(element);
+    if (EFFECT_TYPES.indexOf(element.type) >= 0) {
+      effectFields(element);
+    }
   }
 
   function refresh() {
@@ -925,10 +1398,232 @@
   });
   window.addEventListener("resize", rescale);
 
+  // ---- presets ----
+  // A preset is a template to start from. Choosing, resetting, saving, updating and deleting
+  // presets never changes the template posters use; only Save does. The server checks
+  // every value again.
+
+  // The template as text with sorted keys, so two equal templates compare equal.
+  function canonical(value) {
+    if (Array.isArray(value)) {
+      return "[" + value.map(canonical).join(",") + "]";
+    }
+    if (value !== null && typeof value === "object") {
+      return "{" + Object.keys(value).sort().map(function (key) {
+        return JSON.stringify(key) + ":" + canonical(value[key]);
+      }).join(",") + "}";
+    }
+    return JSON.stringify(value);
+  }
+
+  function findPreset(ref) {
+    for (var i = 0; i < presets.length; i += 1) {
+      if (presets[i].ref === ref) {
+        return presets[i];
+      }
+    }
+    return null;
+  }
+
+  function customPresets() {
+    return presets.filter(function (preset) {
+      return !preset.builtin;
+    });
+  }
+
+  function isModified() {
+    var entry = findPreset(base.ref);
+    return entry !== null && canonical(template) !== canonical(entry.template);
+  }
+
+  function showModified() {
+    modifiedMark.hidden = !isModified();
+    if (!modifiedMark.hidden) {
+      modifiedMark.textContent = "Modified";
+    }
+  }
+
+  function drawPresetBar() {
+    var entry = findPreset(base.ref);
+    while (presetSelect.firstChild) {
+      presetSelect.removeChild(presetSelect.firstChild);
+    }
+    presetSelect.appendChild(node("option", { value: "" }, "Choose a preset"));
+    [["Built-in", true], ["Your presets", false]].forEach(function (group) {
+      var members = presets.filter(function (preset) {
+        return preset.builtin === group[1];
+      });
+      if (!members.length) {
+        return;
+      }
+      var holder = node("optgroup", { label: group[0] });
+      members.forEach(function (preset) {
+        holder.appendChild(node("option", { value: preset.ref }, preset.name));
+      });
+      presetSelect.appendChild(holder);
+    });
+    presetSelect.value = entry ? entry.ref : "";
+    if (entry) {
+      basedOn.textContent = "Based on: " + entry.name;
+    } else if (base.removed && base.name) {
+      basedOn.textContent = "Based on: " + base.name + " (removed)";
+    } else {
+      basedOn.textContent = "";
+    }
+    presetReset.disabled = !entry;
+    presetUpdate.disabled = !entry || entry.builtin;
+    presetDelete.disabled = !entry || entry.builtin;
+    showModified();
+  }
+
+  // Puts `source` (a template object) into the editor.
+  function useTemplate(source) {
+    template = JSON.parse(JSON.stringify(source));
+    selectedId = null;
+    darken.value = String(template.darken);
+    outline.checked = template.outline;
+    drawCanvas();
+    refresh();
+  }
+
+  function loadPreset(ref) {
+    var entry = findPreset(ref);
+    if (!entry) {
+      drawPresetBar();
+      return;
+    }
+    if (canonical(template) !== loaded
+        && !window.confirm("Replace your unsaved changes with this preset?")) {
+      drawPresetBar(); // keeps the selection on the base
+      return;
+    }
+    useTemplate(entry.template);
+    base = { ref: entry.ref, name: entry.name, removed: false };
+    loaded = canonical(template);
+    changed(); // preview; unsaved
+    drawPresetBar();
+  }
+
+  // Sends one preset request; resolves with the JSON of the answer, rejects with its text.
+  function postPreset(path, fields) {
+    var body = new FormData();
+    body.append("csrf", csrf);
+    Object.keys(fields).forEach(function (name) {
+      body.append(name, fields[name]);
+    });
+    return fetch(path, { method: "POST", body: body, credentials: "same-origin" })
+      .then(function (response) {
+        var type = response.headers.get("Content-Type") || "";
+        if (response.ok && type.indexOf("application/json") === 0) {
+          return response.json();
+        }
+        if (type.indexOf("text/plain") === 0) {
+          return response.text().then(function (text) {
+            throw new Error(text);
+          });
+        }
+        throw new Error("The preset could not be saved. Reload the page and try again.");
+      });
+  }
+
+  function presetFailed(error) {
+    showStatus(error && error.message ? error.message : "The preset request failed.", false);
+  }
+
+  // Takes the answer of a save or update: the new custom list and the preset to base on.
+  function presetsSaved(data, message) {
+    presets = presets.filter(function (preset) {
+      return preset.builtin;
+    }).concat(data.presets);
+    var entry = findPreset(data.selected);
+    base = entry
+      ? { ref: entry.ref, name: entry.name, removed: false }
+      : { ref: "", name: "", removed: false };
+    loaded = canonical(template);
+    drawPresetBar();
+    showStatus(message, true);
+  }
+
+  function nameProblem(name) {
+    if (Array.from(name).length < 1 || Array.from(name).length > MAX_PRESET_NAME) {
+      return "The preset name must be 1 to " + MAX_PRESET_NAME + " characters.";
+    }
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(name)) {
+      return "The preset name must not contain control characters.";
+    }
+    return "";
+  }
+
+  presetSelect.addEventListener("change", function () {
+    loadPreset(presetSelect.value);
+  });
+  presetReset.addEventListener("click", function () {
+    if (findPreset(base.ref)) {
+      loadPreset(base.ref);
+    }
+  });
+  presetSave.addEventListener("click", function () {
+    if (customPresets().length >= MAX_PRESETS) {
+      showStatus("There are already " + MAX_PRESETS + " presets. Delete one first.", false);
+      return;
+    }
+    var answer = window.prompt("Name of the new preset (up to " + MAX_PRESET_NAME
+      + " characters)", "");
+    if (answer === null) {
+      return;
+    }
+    var name = answer.trim();
+    var problem = nameProblem(name);
+    if (problem) {
+      showStatus(problem, false);
+      return;
+    }
+    postPreset("/poster/presets/save", { name: name, template: JSON.stringify(template) })
+      .then(function (data) {
+        presetsSaved(data, "Preset saved.");
+      })
+      .catch(presetFailed);
+  });
+  presetUpdate.addEventListener("click", function () {
+    var entry = findPreset(base.ref);
+    if (!entry || entry.builtin) {
+      return;
+    }
+    if (!window.confirm("Overwrite the preset \"" + entry.name
+        + "\" with the current layout?")) {
+      return;
+    }
+    postPreset("/poster/presets/update", { preset: entry.ref, template: JSON.stringify(template) })
+      .then(function (data) {
+        presetsSaved(data, "Preset updated.");
+      })
+      .catch(presetFailed);
+  });
+  presetDelete.addEventListener("click", function () {
+    var entry = findPreset(base.ref);
+    if (!entry || entry.builtin) {
+      return;
+    }
+    if (!window.confirm("Delete the preset " + entry.name + "?")) {
+      return;
+    }
+    postPreset("/poster/presets/delete", { preset: entry.ref })
+      .then(function (data) {
+        presets = presets.filter(function (preset) {
+          return preset.builtin;
+        }).concat(data.presets);
+        base = { ref: entry.ref, name: entry.name, removed: true };
+        drawPresetBar();
+        showStatus("Preset deleted.", true);
+      })
+      .catch(presetFailed);
+  });
+
   // ---- save, reset, leaving ----
 
   saveForm.addEventListener("submit", function () {
     saveForm.querySelector('input[name="template"]').value = JSON.stringify(template);
+    saveForm.querySelector('input[name="preset"]').value = base.ref;
     leaving = true;
     cancelScheduledPreview();
     previewQueued = false;
@@ -936,6 +1631,7 @@
   resetForm.addEventListener("submit", function () {
     // Sent along so Cancel on the confirmation can bring the edits back.
     resetForm.querySelector('input[name="template"]').value = JSON.stringify(template);
+    resetForm.querySelector('input[name="preset"]').value = base.ref;
     leaving = true;
     cancelScheduledPreview();
     previewQueued = false;
@@ -947,8 +1643,20 @@
     }
   });
   addButton.addEventListener("click", addTextBox);
+  addImageButton.addEventListener("click", addImage);
+  SHAPE_TYPES.forEach(function (type) {
+    addButtons[type].addEventListener("click", function () {
+      addShape(type);
+    });
+  });
 
   drawCanvas();
   refresh();
+  // What the editor last loaded: the base preset, or the page's template without a base.
+  // Kept edits (dirty) have no clean state without a base, so they always count as unsaved.
+  loaded = findPreset(base.ref)
+    ? canonical(findPreset(base.ref).template)
+    : dirty ? null : canonical(template);
+  drawPresetBar();
   preview();
 })();

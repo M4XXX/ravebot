@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Discord events: the bot can add every fully booked event to the server's Events tab as a Discord scheduled event with time, location, a description from a template and, once the poster is approved, the poster picture as cover. It follows changes of the event and the lineup and is deleted when the event is canceled. Off by default; switch it on in `/setup` or on the new **Discord events** page of the admin page, which also holds the description template (check and preview with the 1000-character Discord limit, save, reset to default). The landing page lists the server-wide **Create Events** permission and a **Discord events** tile.
+- Event posters: compact **Event posters** card on the admin page. Poster editor: lineup parts (time, name, genre, logo) placed and aligned independently, time colours along the lineup, divider lines and frames, glow, drop shadow and gradient effects. Existing templates and posters are unchanged.
+- Poster images: up to 20 named images per server on the Poster page; up to 10 image elements per template; the title can show an image and falls back to its text when the image is missing. Removing a used image names the template parts that used it. Existing templates and posters are unchanged.
+- Poster presets: a **Preset** selector above the element editor with five built-in layouts (Logo column, Centred columns, Time and genre, Framed boxes, Standard) and up to 20 of your own presets per server (**Save as preset**, **Update preset**, **Delete preset**). The editor shows **Based on** with a **Modified** marker and **Reset to preset**. Choosing, saving or resetting a preset changes no poster until the template is saved and confirmed; image choices are not stored in presets. Existing templates and posters are unchanged.
 
 ## [1.3.1] - 2026-12-02
 

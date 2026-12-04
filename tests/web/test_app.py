@@ -889,7 +889,7 @@ async def test_new_routes_redirect_without_login(path) -> None:
 
 # --- admins, data and sync pages (admin page reorganisation, Task 3) ---
 
-BACK = '<a class="back" href="/">← Back to the overview</a>'
+BACK = '<a class="btn g back" href="/">← Back to the overview</a>'
 
 
 @pytest.mark.parametrize("path", ["/admins", "/data", "/sync"])
@@ -911,6 +911,10 @@ async def test_admins_page_add_form_before_list() -> None:
     assert text.index("Add an admin") < text.index('action="/admins/add"')
     assert text.index('action="/admins/add"') < text.index("Admins with bot commands")
     assert "cannot be removed here" in text and "Add admin</button>" in text
+    form = text.split('action="/admins/add"')[1].split("</form>")[0]
+    # The button shares the row with the ID input (not in its own actions row).
+    assert form.index('class="idrow"') < form.index('id="f-id"') < form.index("Add admin</button>")
+    assert 'class="actions"' not in form
     assert "Luna" in text and "Boss" in text
     assert f'name="csrf" value="{csrf}"' in text
 

@@ -8,8 +8,8 @@ TABLES = (
     "djs, config, web_admins, fully_booked_events, log_replies, setup_drafts, "
     "manual_events, events, notion_mirror, notion_outbox, sync_issues, schedule_rules, "
     "management_lineup_messages, dj_channel_lineup_posts, dm_menus, announcement_rules, "
-    "announcement_posts, poster_templates, poster_assets, poster_backgrounds, posters, "
-    "poster_votes, discord_events"
+    "announcement_posts, poster_templates, poster_presets, poster_assets, "
+    "poster_backgrounds, posters, poster_votes, discord_events"
 )
 
 

@@ -43,6 +43,7 @@ ICON_PATH = "/icon"
 
 CSS = """
 *{box-sizing:border-box}
+:root{color-scheme:dark}
 [hidden]{display:none!important}
 html{min-height:100%;background:#05060f}
 body{margin:0;min-height:100vh;color:#e8eaff;font:14px/1.45 system-ui,-apple-system,"Segoe UI",
@@ -79,13 +80,26 @@ color:#cfc6ff;white-space:nowrap}
 .btn{display:inline-block;padding:6px 14px;border:0;border-radius:6px;background:#7c5cff;
 color:#fff;font:inherit;font-size:12.5px;text-decoration:none;cursor:pointer}
 .btn.red{background:#c2415a}
-.back{display:inline-block;margin:4px 0 8px;color:#cfc6ff;font-size:12.5px;text-decoration:none}
-.back:hover{text-decoration:underline}
+.btn.back{margin:4px 0 8px}
 .backbar{margin-top:16px}
 .btn.g{background:#ffffff1f}
-.btn:focus-visible,.in:focus-visible{outline:2px solid #2ad4ff;outline-offset:2px}
-.in{display:inline-block;width:230px;max-width:100%;padding:6px 10px;border:1px solid #ffffff33;
-border-radius:6px;background:#00000040;color:#e8eaff;font:inherit;margin:0 8px 8px 0}
+.btn.lg{padding:10px 22px;font-size:14px;font-weight:600}
+.btn:focus-visible,.in:focus-visible,select:focus-visible,textarea:focus-visible,
+input:focus-visible{outline:2px solid #2ad4ff;outline-offset:2px}
+.in:focus-visible,select:focus-visible,textarea:focus-visible{border-color:#9d8cff}
+.in{display:inline-block;width:230px;max-width:100%;min-height:32px;padding:6px 10px;
+border:1px solid #ffffff55;border-radius:6px;background:#0a0c22;color:#e8eaff;font:inherit;
+margin:0 8px 8px 0}
+select.in{padding-right:6px}
+option{background:#14163a;color:#e8eaff}
+input[type=checkbox]{width:18px;height:18px;margin:0;flex:none;accent-color:#7c5cff;
+vertical-align:middle;cursor:pointer}
+label:has(>input[type=checkbox]){cursor:pointer}
+input[type=color].in{width:44px;height:32px;padding:2px;cursor:pointer}
+input[type=number].in{min-width:64px}
+input[type=file]{color:#e8eaff;font:inherit;max-width:100%}
+input[type=file]::file-selector-button{margin-right:10px;padding:5px 12px;border:0;
+border-radius:6px;background:#ffffff1f;color:#e8eaff;font:inherit;cursor:pointer}
 .in::placeholder{color:#e8eaff;opacity:.6}
 .srv{display:flex;align-items:center;gap:12px}
 .planet{width:42px;height:42px;border-radius:50%;flex:none;object-fit:cover;
@@ -133,7 +147,7 @@ input[type=number].in:invalid{border-color:#c2415aaa}
 input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
 .thumb{display:block;width:64px;height:64px;object-fit:cover;border-radius:8px;margin-top:6px}
 .idrow{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
-.idrow .btn{margin-top:22px}
+.idrow .btn{margin-top:21px;min-height:32px}
 .chk:empty{display:none}
 .previews{display:flex;gap:12px;flex-wrap:wrap}
 .previews .card{flex:1 1 280px}
@@ -273,7 +287,7 @@ def _safe_url(url: str | None) -> str | None:
     return url if url and url.startswith(_CDN) else None
 
 
-_BACK_LINK = re.compile(r'<a class="back" href="([^"]*)">')
+_BACK_LINK = re.compile(r'<a class="btn g back" href="([^"]*)">')
 
 
 def _back_button(body: str) -> str:
@@ -731,7 +745,7 @@ def _sub_head(
         f'<div class="top"><div class="brand">{_BRAND}</div>'
         f'<form method="post" action="/logout">{_csrf_field(csrf)}'
         '<button class="btn g" type="submit">Log out</button></form></div>'
-        f'<a class="back" href="{_e(href)}">\u2190 {_e(text)}</a>'
+        f'<a class="btn g back" href="{_e(href)}">\u2190 {_e(text)}</a>'
     )
 
 

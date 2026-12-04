@@ -22,6 +22,7 @@ from bot.web.poster_service import (
     TEMPLATE_CHECK_FAILED,
     TEMPLATE_RESET,
     TEMPLATE_SAVED,
+    PresetError,
     PreviewError,
 )
 
@@ -101,10 +102,11 @@ def register(app: web.Application, service: Any) -> None:
         form = await _read_form(request)
         # The editor's layout (sent with Save, Reset and Cancel) when it is valid.
         kept = _edited(_field(form, "template"))
+        preset = _field(form, "preset") or ""
         if refused := _maintenance(service):
-            return await page(request, refused, 503, template_json=kept)
+            return await page(request, refused, 503, template_json=kept, preset_ref=preset)
         if _field(form, "back") == "1":  # Cancel on the confirmation: back to the editor
-            return await page(request, template_json=kept)
+            return await page(request, template_json=kept, preset_ref=preset)
         if action == "reset":
             raw = to_json(default_template())
         else:
@@ -123,13 +125,14 @@ def register(app: web.Application, service: Any) -> None:
             shown = None if action == "reset" else to_json(template)
             return _html(
                 render_template_confirm(
-                    request["session"].csrf, action, affected, shown, back_json=kept
+                    request["session"].csrf, action, affected, shown, back_json=kept,
+                    preset=preset,
                 )
             )
-        result = await service.poster.store_template(template)
+        result = await service.poster.store_template(template, "" if action == "reset" else preset)
         if result.ok:
             return _redirect(f"/poster?done=template-{'reset' if action == 'reset' else 'saved'}")
-        return await page(request, result, 500, template_json=kept)
+        return await page(request, result, 500, template_json=kept, preset_ref=preset)
 
     async def post_asset_add(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
@@ -139,10 +142,54 @@ def register(app: web.Application, service: Any) -> None:
             _field(form, "kind") or "",
             getattr(form.get("file"), "filename", "") or "",
             await _upload_bytes(form, "file"),
+            _field(form, "name") or "",
         )
         if result.ok:
             return _redirect("/poster?done=asset-saved")
         return await page(request, result, 400)
+
+    async def preset_reply(selected: str) -> web.Response:
+        try:
+            presets = await service.poster.custom_presets()
+        except PresetError as exc:
+            return _text(str(exc), 500)
+        return web.json_response({"presets": presets, "selected": selected})
+
+    async def post_preset_save(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return _text(refused.message, 503)
+        form = await _read_form(request)
+        raw = _field(form, "template")
+        if raw is None:
+            return _text(NO_TEMPLATE, 400)
+        try:
+            ref = await service.poster.save_preset(_field(form, "name") or "", raw)
+        except (TemplateError, PresetError) as exc:
+            return _text(str(exc), 400)
+        return await preset_reply(ref)
+
+    async def post_preset_update(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return _text(refused.message, 503)
+        form = await _read_form(request)
+        raw = _field(form, "template")
+        if raw is None:
+            return _text(NO_TEMPLATE, 400)
+        try:
+            ref = await service.poster.update_preset(_field(form, "preset") or "", raw)
+        except (TemplateError, PresetError) as exc:
+            return _text(str(exc), 400)
+        return await preset_reply(ref)
+
+    async def post_preset_delete(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return _text(refused.message, 503)
+        form = await _read_form(request)
+        try:
+            await service.poster.delete_preset(_field(form, "preset") or "")
+        except PresetError as exc:
+            return _text(str(exc), 400)
+        return await preset_reply("")
 
     async def get_asset_image(request: web.Request) -> web.Response:
         png = await service.poster.asset_image(request.query.get("id", ""))
@@ -156,9 +203,9 @@ def register(app: web.Application, service: Any) -> None:
         if refused := _maintenance(service):
             return await page(request, refused, 503)
         result = await service.poster.remove_asset(_field(await _read_form(request), "id") or "")
-        if result.ok:
+        if result.ok and result.message == ASSET_REMOVED:
             return _redirect("/poster?done=asset-removed")
-        return await page(request, result, 400)
+        return await page(request, result, 200 if result.ok else 400)
 
     async def post_save(request: web.Request) -> web.Response:
         return await store(request, "save")
@@ -171,6 +218,9 @@ def register(app: web.Application, service: Any) -> None:
     app.router.add_post("/poster/preview", post_preview)
     app.router.add_post("/poster/template/save", post_save)
     app.router.add_post("/poster/template/reset", post_reset)
+    app.router.add_post("/poster/presets/save", post_preset_save)
+    app.router.add_post("/poster/presets/update", post_preset_update)
+    app.router.add_post("/poster/presets/delete", post_preset_delete)
     app.router.add_post("/poster/settings", post_settings)
     app.router.add_post("/poster/assets/add", post_asset_add)
     app.router.add_post("/poster/assets/remove", post_asset_remove)

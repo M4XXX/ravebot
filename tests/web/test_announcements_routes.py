@@ -890,7 +890,7 @@ async def test_general_sub_page_has_rules_template_and_back_link(store) -> None:
         resp = await client.get("/announcements/general", headers=headers)
         text = await resp.text()
     assert resp.status == 200
-    assert 'class="back" href="/announcements">\u2190 Back to announcements<' in text
+    assert 'class="btn g back" href="/announcements">\u2190 Back to announcements<' in text
     assert 'action="/logout"' in text
     assert 'href="/announcements/rules/1/edit"' in text and "Add a rule" in text
     assert 'action="/announcements/templates/general/save"' in text
@@ -904,7 +904,7 @@ async def test_start_sub_page_has_only_the_start_template(store) -> None:
         resp = await client.get("/announcements/start", headers=headers)
         text = await resp.text()
     assert resp.status == 200
-    assert 'class="back" href="/announcements">\u2190 Back to announcements<' in text
+    assert 'class="btn g back" href="/announcements">\u2190 Back to announcements<' in text
     assert 'action="/announcements/templates/start/save"' in text
     assert 'action="/announcements/templates/general/save"' not in text
     assert "Add a rule" not in text
@@ -948,7 +948,7 @@ async def test_results_show_on_the_sub_page_they_belong_to(store) -> None:
             data=_form(csrf, text="Go {title}"),
         )
         body = await check.text()
-        assert 'class="back" href="/announcements"' in body
+        assert 'class="btn g back" href="/announcements"' in body
         assert "Preview filled with" in body and 'action="/announcements/rules/add"' not in body
         bad = await client.post(
             "/announcements/rules/add", headers=headers,

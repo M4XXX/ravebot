@@ -259,7 +259,7 @@ The landing page shows the server, a checklist of the bot's permissions and a ti
 - **Event overview:** all upcoming events in one table (date, event, status, genre, location, one column per slot with its time, notes), hand-made events in a second table. Click an open slot to book a DJ from a searchable list, a DJ name to see the DJ's bookings and cancel the booking, or the status to cancel the whole event like `/cancel event`. **Show past events** and **Soonest first** / **Latest first** are remembered in the browser; past events are read only.
 - **Booking rules:** the slot limit per DJ and the cancellation cutoff.
 - **Announcements:** channel and switches, then a page each for the general announcement (posting rules and template) and the start announcement (template), with a check and preview before saving.
-- **Poster:** settings, the drag and drop template editor with snapping guides, a live preview with sample DJs or a real event and a full screen mode, and upload cards for the club logo, the QR code and fonts.
+- **Poster:** settings, the drag and drop template editor with snapping guides, lineup parts placed independently, time colours, lines, frames and glow, shadow and gradient effects, a live preview with sample DJs or a real event and a full screen mode, and upload cards for the club logo, the QR code and fonts.
 - **Data and backup:** download a backup, restore one from a file.
 - **Notion sync** (with Notion turned on): last sync, changes waiting for Notion, errors, open conflicts and warnings with their choices, **Resync all to Notion**, **Rebuild from Notion**, and **Retry the import from Notion** while the bot is paused after a failed one-time import.
 
