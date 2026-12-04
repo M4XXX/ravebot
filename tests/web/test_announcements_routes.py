@@ -268,6 +268,21 @@ async def test_page_shows_channel_switches(store) -> None:
     assert "checked" not in general_box and "checked" in start_box
 
 
+async def test_page_uses_switches_and_keeps_channel_text_with_the_input(store) -> None:
+    store.config[ann_settings.ANNOUNCE_CHANNEL_KEY] = str(CHANNEL_ID)
+    sessions, headers, _ = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        text = await (await client.get("/announcements", headers=headers)).text()
+    for name in ("general", "start", "publish"):
+        tag = text.split(f'name="{name}"')[0].rsplit("<input", 1)[1]
+        assert 'role="switch"' in tag
+    assert text.count('type="checkbox"') == text.count('role="switch"') == 3
+    row = text.split('<div class="chanrow">')[1].split('<div class="row">')[0]
+    assert 'name="channel"' in row and f"Current channel: #announcements ({CHANNEL_ID})" in row
+    assert row.index('name="channel"') < row.index("Current channel:")
+    assert text.index("Current channel:") < text.index('name="general"')
+
+
 async def test_sub_pages_show_rules_and_both_editors(store) -> None:
     await store.add_rule(None, GUILD_ID, 3, datetime.time(18, 0))
     sessions, headers, _ = await _session()

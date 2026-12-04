@@ -120,6 +120,8 @@ margin-right:auto}
 .actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px}
 .actions .cancel{order:-1;margin-right:auto}
 .kv{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
+.chanrow{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 16px}
+.chanrow .kv{padding-left:0;margin:0 0 12px}
 .fld{display:inline-flex;flex-direction:column;width:230px;max-width:100%;margin:0 8px 12px 0;
 vertical-align:top}
 .fld>label{font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}
@@ -1127,6 +1129,13 @@ def render_schedule(
     )
 
 
+def _switch_row(name: str, label: str, checked: bool) -> str:
+    return (
+        f'<div class="row">{toggle(name, label, checked)}'
+        f'<span class="who">{_e(label)}</span></div>'
+    )
+
+
 def _checkbox(name: str, label: str, checked: bool) -> str:
     return (
         f'<label class="row"><input type="checkbox" name="{name}" value="on" '
@@ -1159,7 +1168,7 @@ def render_booking_rules(
         limit, cutoff = values.get("slot_limit_max", ""), values.get("cancel_cutoff_minutes", "")
     slot_card = (
         '<section class="card"><h3>Slot limit</h3>'
-        + _checkbox(
+        + _switch_row(
             "slot_limit_enabled", "Limit how many slots one DJ can book in the same event", on_limit
         )
         + _number_input(
@@ -1172,7 +1181,7 @@ def render_booking_rules(
     )
     cutoff_card = (
         '<section class="card"><h3>Cancellation cutoff</h3>'
-        + _checkbox(
+        + _switch_row(
             "cancel_cutoff_enabled",
             "DJs cannot cancel in the bot shortly before the event",
             on_cutoff,
@@ -1400,16 +1409,18 @@ def _ann_settings_card(
         warn = '<p class="msg err">No channel is set, so nothing is posted.</p>'
     return (
         '<section class="card"><h3>Announcement settings</h3>'
-        f'<p class="kv">{_e(current)}</p>{warn}'
+        f"{warn}"
         f'<form method="post" action="/announcements/settings">{_csrf_field(csrf)}'
+        + '<div class="chanrow">'
         + labeled_input(
             "channel", "Channel ID", channel,
             helper="Only digits. A text channel the bot can post in. Empty clears the channel.",
             maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
         )
-        + _checkbox(GENERAL, "General announcement (before the event, by the rules)", general_on)
-        + _checkbox(START, "Start announcement (when the event starts)", start_on)
-        + _checkbox(
+        + f'<p class="kv">{_e(current)}</p></div>'
+        + _switch_row(GENERAL, "General announcement (before the event, by the rules)", general_on)
+        + _switch_row(START, "Start announcement (when the event starts)", start_on)
+        + _switch_row(
             "publish",
             "Publish new announcements to following servers (announcement channels only)",
             publish_on,
