@@ -22,7 +22,9 @@ from bot.poster.render import TEXT_TYPES, lineup_layout, part_boxes
 from bot.poster.template import (
     CANVAS,
     IMAGE_TYPE,
+    SINGLE_TYPES,
     Element,
+    LineupPart,
     Template,
     default_template,
     from_json,
@@ -82,10 +84,6 @@ def _drawn_boxes(t: Template, count: int) -> list[tuple[str, Rect]]:
     return boxes
 
 
-def _frames(t: Template) -> list[Rect]:
-    return [(e.x, e.y, e.w, e.h) for e in t.elements if e.enabled and e.type == "frame"]
-
-
 def _inner(frame: Rect, thickness: int) -> Rect:
     x, y, w, h = frame
     return (x + thickness, y + thickness, max(0, w - 2 * thickness), max(0, h - 2 * thickness))
@@ -93,6 +91,11 @@ def _inner(frame: Rect, thickness: int) -> Rect:
 
 def check_preset(t: Template) -> None:
     assert from_json(to_json(t)) == t
+    check_layout(t)
+
+
+def check_layout(t: Template) -> None:
+    """The box checks of check_preset; also usable on templates that skip validation."""
     canvas = (0, 0, *CANVAS)
     frames = [(e, (e.x, e.y, e.w, e.h)) for e in t.elements if e.enabled and e.type == "frame"]
     for count in range(1, 13):
@@ -159,6 +162,42 @@ def test_check_preset_accepts_text_inside_frame():
     check_preset(replace(t, elements=(*t.elements, frame, text)))
 
 
+def test_check_layout_rejects_element_off_canvas():
+    # Validation keeps boxes on the poster, so this builds the template unvalidated.
+    t = default_template()
+    with pytest.raises(AssertionError, match="leaves the canvas"):
+        check_layout(_move(t, "qr", x=CANVAS[0] - 100))
+
+
+def _with_parts(t: Template, *parts: LineupPart) -> Template:
+    return replace(t, lineup=replace(t.lineup, parts=parts))
+
+
+_PARTS = (
+    LineupPart("time", 0, 20),
+    LineupPart("name", 22, 58),
+    LineupPart("genre", 22, 58, place="below"),
+    LineupPart("logo", 82, 18, align="right"),
+)
+
+
+def test_check_preset_accepts_default_with_parts():
+    check_preset(_with_parts(default_template(), *_PARTS))
+
+
+def test_check_preset_rejects_part_outside_shrunken_lineup():
+    # Two columns do not fit into a lineup of the smallest width: rows leave the box.
+    t = _move(_with_parts(default_template(), *_PARTS), "lineup", w=20)
+    with pytest.raises(AssertionError, match="leaves the lineup"):
+        check_preset(t)
+
+
+def test_check_preset_rejects_overlapping_parts():
+    parts = (LineupPart("time", 0, 40), *_PARTS[1:])
+    with pytest.raises(AssertionError, match=r"lineup\[0\]\.\w+ overlaps lineup\[0\]"):
+        check_preset(_with_parts(default_template(), *parts))
+
+
 @pytest.mark.parametrize("preset", BUILTIN_PRESETS, ids=lambda p: p.key)
 def test_builtin_preset_passes_the_checks(preset: BuiltinPreset):
     check_preset(preset.template)
@@ -197,6 +236,91 @@ def test_standard_is_the_default_template():
     assert BUILTIN_PRESETS[-1] is standard
 
 
+TRACED = ("logo-column", "centred-columns", "time-and-genre", "framed-boxes")
+
+
+def test_builtin_order_keys_and_names():
+    assert [p.key for p in BUILTIN_PRESETS] == [*TRACED, "standard"]
+    assert BUILTIN_NAMES == (
+        "Logo column", "Centred columns", "Time and genre", "Framed boxes", "Standard",
+    )
+
+
+def _template(key: str) -> Template:
+    preset = builtin_preset(key)
+    assert preset is not None
+    return preset.template
+
+
+def _of_type(t: Template, element_type: str) -> list[Element]:
+    return [e for e in t.elements if e.type == element_type]
+
+
+def _part(t: Template, kind: str) -> LineupPart:
+    return next(p for p in t.lineup.parts if p.kind == kind)
+
+
+def _enabled_texts(t: Template) -> list[str]:
+    return [e.text for e in t.elements if e.enabled and e.type == "text"]
+
+
+@pytest.mark.parametrize("key", TRACED)
+def test_traced_preset_uses_parts_with_logo_column_right(key: str):
+    t = _template(key)
+    assert {e.type for e in t.elements} >= set(SINGLE_TYPES)
+    assert t.lineup.parts
+    logo = _part(t, "logo")
+    assert logo.enabled
+    assert logo.x + logo.w == 100
+    assert logo.align == "right"
+
+
+def test_logo_column_structure():
+    t = _template("logo-column")
+    images = _of_type(t, IMAGE_TYPE)
+    assert [e.id for e in images] == ["badge"]
+    badge = images[0]
+    assert badge.x >= CANVAS[0] // 2 and badge.y + badge.h <= CANVAS[1] // 2
+    assert _part(t, "time").place == "above"
+    assert _part(t, "genre").place == "below"
+    assert _part(t, "name").align == "left"
+    assert len(_of_type(t, "line")) >= 1
+
+
+def test_centred_columns_structure():
+    t = _template("centred-columns")
+    name, time = _part(t, "name"), _part(t, "time")
+    assert name.align == "right"
+    assert name.x < time.x
+    assert not _part(t, "genre").enabled
+    assert len(_of_type(t, "line")) == 2
+    assert "Lineup" in _enabled_texts(t)
+    assert "{notes}" in _enabled_texts(t)
+
+
+def test_time_and_genre_structure():
+    t = _template("time-and-genre")
+    assert len(t.lineup.time_colors) == 2
+    assert t.lineup.time_run == 3
+    assert t.lineup.genre_follows_time
+    assert _part(t, "genre").place == "below"
+    assert next(e for e in t.elements if e.type == "date").text == "{date} · {timezone}"
+    assert len(_of_type(t, "line")) >= 2
+
+
+def test_framed_boxes_structure():
+    t = _template("framed-boxes")
+    frames = _of_type(t, "frame")
+    assert len(frames) >= 5
+    assert all(f.enabled and f.glow > 0 for f in frames)
+    assert _part(t, "genre").place == "below"
+
+
+@pytest.mark.parametrize("key", [k for k in (*TRACED, "standard") if k != "framed-boxes"])
+def test_only_framed_boxes_glows(key: str):
+    assert all(e.glow == 0 for e in _template(key).elements)
+
+
 def test_unknown_key_and_unique_keys_and_names():
     assert builtin_preset("nope") is None
     keys = [p.key for p in BUILTIN_PRESETS]
@@ -223,6 +347,7 @@ def test_name_control(name: str):
 
 def test_name_builtin_and_taken():
     assert preset_name_error("standard", []) == PRESET_NAME_BUILTIN
+    assert preset_name_error("LOGO COLUMN", []) == PRESET_NAME_BUILTIN
     for preset in BUILTIN_PRESETS:
         assert preset_name_error(preset.name.upper(), []) == PRESET_NAME_BUILTIN
         assert preset_name_error(f" {preset.name.lower()} ", []) == PRESET_NAME_BUILTIN
