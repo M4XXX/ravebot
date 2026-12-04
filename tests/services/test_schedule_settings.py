@@ -306,3 +306,16 @@ async def test_apply_store_failure_is_reported(store):
         result = await ss.apply_schedule_change(make_ctx(), GUILD, grid(14), frozenset())
     assert result.ok is False
     rep.assert_not_awaited()
+
+
+async def test_apply_reports_when_replenish_fails_after_the_save(store):
+    with patch(
+        "bot.services.event_replenish.replenish_events", AsyncMock(side_effect=RuntimeError)
+    ):
+        result = await ss.apply_schedule_change(make_ctx(), GUILD, grid(14), frozenset())
+    assert result.ok is True
+    assert result.message == ss.SAVED_EVENTS_LATER
+    assert result.message == (
+        "Saved. New events could not be created right now and will be created later."
+    )
+    assert len(store.saved) == 1

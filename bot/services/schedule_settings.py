@@ -46,6 +46,9 @@ ORIGIN_WINDOW_MAX = 1024
 
 SAVED = "The schedule settings are saved."
 SAVE_FAILED = "Could not save the schedule settings. Nothing was changed. Try again."
+SAVED_EVENTS_LATER = (
+    "Saved. New events could not be created right now and will be created later."
+)
 
 
 @dataclass(frozen=True)
@@ -319,7 +322,8 @@ async def apply_schedule_change(
     drop_rule_ids: frozenset[int],
 ) -> ActionResult:
     """Remove the dropped rules, store the others re-anchored and the four grid keys
-    (one transaction), then create the missing events. Refuses, storing nothing, when
+    (one transaction), then create the missing events (if that fails, the result is
+    still ok, with `SAVED_EVENTS_LATER`). Refuses, storing nothing, when
     the new grid is unknown or rules that remain would hit the same event.
 
     Rules are stored when the schedule is on, the grid changed or a rule is dropped
@@ -347,7 +351,7 @@ async def apply_schedule_change(
         created = await event_replenish.replenish_events(ctx, guild_id)
     except Exception:
         logger.exception("Creating events after a schedule change failed")
-        created = 0
+        return ActionResult(True, SAVED_EVENTS_LATER)
     return ActionResult(True, _saved(created))
 
 

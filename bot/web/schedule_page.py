@@ -6,19 +6,22 @@ service errors into the texts the Discord commands use. Nothing here awaits Noti
 from __future__ import annotations
 
 import datetime
+import hashlib
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from bot.db import config as config_db
 from bot.db import events as db_events
 from bot.db import schedule_rules as db_rules
 from bot.guild import home_guild_id
 from bot.results import ActionResult
-from bot.services import event_replenish
+from bot.services import schedule_settings
 from bot.services.schedule import FIELDS, UNSET, RuleConflict, ScheduleDate
 from bot.services.schedule_rules import Rule
+from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.ui import texts
+from bot.ui.setup_wizard import guild_lock
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,11 @@ SAVE_FAILED = "Could not save the change. Try again."
 BAD_FIELD = "Choose genre or location."
 ANCHORS = 25
 SHOWN_EVENTS = 10
+SCHEDULE_CHANGED = "The schedule changed in the meantime. Please review again."
+CHOOSE_ALL = "Choose which rule to keep for every conflict."
+KEPT_AND_REMOVED = (
+    "A rule you keep in one conflict is removed in another. Choose again."
+)
 
 
 @dataclass(frozen=True)
@@ -65,6 +73,43 @@ def parse_pick(raw: str) -> tuple[str, str] | None:
     return (uid, field) if uid and field in FIELDS else None
 
 
+def plan_digest(plan: SchedulePlan) -> str:
+    """A stable hash of what applying would do: the moved rules, the conflicts and the
+    number of new events. The confirmation step sends it back; a different one at
+    apply time means the data changed after the admin reviewed it."""
+
+    def rule(r: Rule) -> str:
+        return f"{r.id}|{r.field}|{r.value}|{r.every}|{r.anchor.isoformat()}"
+
+    parts = [f"changed={plan.grid_changed}", f"new={plan.new_events}"]
+    parts += [f"move={rule(old)}>{new.anchor.isoformat()}" for old, new in plan.moves]
+    parts += [f"conflict={rule(a)}~{rule(b)}" for a, b in plan.conflicts]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def drops_from_choices(plan: SchedulePlan, choices: Mapping[int, str]) -> frozenset[int]:
+    """The rule ids removed by the choices (conflict index -> "a" keeps the first rule
+    of the pair, "b" the second); unknown indexes and values choose nothing."""
+    drops: set[int] = set()
+    for index, (a, b) in enumerate(plan.conflicts):
+        removed = {"a": b, "b": a}.get(choices.get(index, ""))
+        if removed is not None and removed.id is not None:
+            drops.add(removed.id)
+    return frozenset(drops)
+
+
+def earlier_choices(plan: SchedulePlan, numbers: Mapping[int, int]) -> dict[int, str]:
+    """For every conflict the choice that keeps the earlier rule: the lower rule number
+    shown on the page (`schedule_settings.rule_numbers`)."""
+
+    def number(rule: Rule) -> int:
+        return numbers.get(rule.id, 0) if rule.id is not None else 0
+
+    return {
+        i: "a" if number(a) <= number(b) else "b" for i, (a, b) in enumerate(plan.conflicts)
+    }
+
+
 def _changed(submitted: str, stored: str | None) -> str | None:
     """The submitted value, or UNSET when it equals the stored one (both stripped)."""
     return UNSET if submitted.strip() == (stored or "").strip() else submitted
@@ -97,9 +142,9 @@ class SchedulePageService:
         if guild_id is None:
             return None
         db = self._ctx.db
-        raw_enabled = await config_db.get_value(db, guild_id, "event_schedule_enabled")
-        raw_first = await config_db.get_value(db, guild_id, event_replenish.FIRST_DATE_KEY)
-        raw_look = await config_db.get_value(db, guild_id, "event_lookahead_count")
+        # The values /setup and the Schedule tile compare against (a first date before
+        # today is shown empty: "as soon as the interval allows")
+        grid = await schedule_settings.load_grid(db, guild_id)
         dates, labels = await self._labels(guild_id)
         rules = await db_rules.list_rules(db, guild_id)
         defaults = {}
@@ -108,10 +153,10 @@ class SchedulePageService:
             if value:
                 defaults[field] = value
         return ScheduleOverview(
-            enabled=event_replenish._schedule_enabled(raw_enabled),
-            interval_days=await self._service.interval_days(guild_id),
-            first_date=(raw_first or "").strip() or None,
-            lookahead=event_replenish._to_int(raw_look, 6),
+            enabled=grid.enabled,
+            interval_days=grid.interval_days,
+            first_date=grid.first_date.isoformat() if grid.first_date else None,
+            lookahead=grid.lookahead,
             defaults=defaults,
             rules=[RuleView(r, self._label(labels, r.anchor)) for r in rules],
             dates=dates[:SHOWN_EVENTS],
@@ -122,6 +167,74 @@ class SchedulePageService:
     async def has_pending(self) -> bool:
         guild_id = self._guild_id()
         return guild_id is not None and bool(await self._service.pending_changes(guild_id))
+
+    # --- schedule settings (the Schedule tile) ---
+
+    @staticmethod
+    def parse_settings(raw: Mapping[str, str]) -> tuple[GridSettings | None, str | None]:
+        """The tile's form: the switch (on when ``enabled`` is present), the interval,
+        the first date (empty: as soon as the interval allows) and the future events
+        kept ready. (grid, None) or (None, the /setup error texts)."""
+        checked = schedule_settings.validate_grid(
+            raw.get("interval", ""),
+            raw.get("lookahead", ""),
+            raw.get("first_date", ""),
+            enabled="enabled" in raw,
+        )
+        if isinstance(checked, str):
+            return None, checked
+        return checked, None
+
+    async def change_context(self) -> tuple[GridSettings, dict[int, int]] | None:
+        """(the stored grid, rule id -> number shown) for the confirmation step."""
+        guild_id = self._guild_id()
+        if guild_id is None:
+            return None
+        db = self._ctx.db
+        grid = await schedule_settings.load_grid(db, guild_id)
+        return grid, schedule_settings.rule_numbers(await db_rules.list_rules(db, guild_id))
+
+    async def preview_change(self, new: GridSettings) -> SchedulePlan:
+        """What saving ``new`` would do; stores nothing."""
+        guild_id = self._guild_id()
+        if guild_id is None:
+            return SchedulePlan(False, [], [], 0, NOT_READY)
+        try:
+            return await schedule_settings.plan_schedule_change(self._ctx, guild_id, new)
+        except Exception:
+            logger.exception("Checking the schedule change failed")
+            return SchedulePlan(False, [], [], 0, schedule_settings.SAVE_FAILED)
+
+    async def confirm_change(
+        self, new: GridSettings, drops: frozenset[int], digest: str
+    ) -> ActionResult:
+        """Save ``new``, removing the rules in ``drops``. Under the guild lock of /setup
+        the plan is computed again; nothing is stored when it differs from the one the
+        admin confirmed (``digest``) or a conflict has no choice."""
+        guild_id = self._guild_id()
+        if guild_id is None:
+            return ActionResult(False, NOT_READY)
+        async with guild_lock(guild_id):
+            try:
+                plan = await schedule_settings.plan_schedule_change(self._ctx, guild_id, new)
+            except Exception:
+                logger.exception("Checking the schedule change failed")
+                return ActionResult(False, schedule_settings.SAVE_FAILED)
+            if plan.refusal:
+                return ActionResult(False, plan.refusal)
+            if plan_digest(plan) != digest:
+                return ActionResult(False, SCHEDULE_CHANGED)
+            in_conflict = {r.id for pair in plan.conflicts for r in pair}
+            chosen = frozenset(d for d in drops if d in in_conflict)
+            for a, b in plan.conflicts:
+                removed = (a.id in chosen) + (b.id in chosen)
+                if removed == 0:
+                    return ActionResult(False, CHOOSE_ALL)
+                if removed == 2:
+                    return ActionResult(False, KEPT_AND_REMOVED)
+            return await schedule_settings.apply_schedule_change(
+                self._ctx, guild_id, new, chosen
+            )
 
     # --- defaults ---
 

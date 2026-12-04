@@ -5,16 +5,17 @@ ScheduleService and PostgreSQL, the way the admin page uses it.
 """
 import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from bot.context import BotContext
 from bot.db import events as db_events
-from bot.db.config import set_value
+from bot.db.config import get_value, set_value
 from bot.db.schedule_rules import get_default, insert_rule, list_rules, set_default
 from bot.services.schedule import ScheduleService
 from bot.services.schedule_rules import Rule
+from bot.services.schedule_settings import GridSettings
 from bot.timezone import local_today
 from bot.ui import texts
 from bot.web import schedule_page
@@ -217,3 +218,21 @@ async def test_pending_and_apply(pool, ctx) -> None:
     second = pick_key(events[1].page_id, "genre")
     assert (await page.apply("all", [], [second])).message == texts.apply_done(1)
     assert await page.pending() == []
+
+
+async def test_schedule_change_is_confirmed_with_its_digest(pool, ctx) -> None:
+    events = await _weekly(pool)
+    await insert_rule(pool, GUILD, Rule(None, "genre", "Techno", 2, events[0].date))
+    page = _page(ctx)
+    new = GridSettings(True, 14, None, 6)
+    plan = await page.preview_change(new)
+    assert plan.grid_changed and plan.refusal is None
+    stale = await page.confirm_change(new, frozenset(), "stale")
+    assert (stale.ok, stale.message) == (False, schedule_page.SCHEDULE_CHANGED)
+    assert await get_value(pool, GUILD, "event_interval_days") == "7"
+    with patch("bot.services.event_replenish.replenish_events", AsyncMock(return_value=0)):
+        done = await page.confirm_change(new, frozenset(), schedule_page.plan_digest(plan))
+    assert done.ok
+    assert await get_value(pool, GUILD, "event_interval_days") == "14"
+    [rule] = await list_rules(pool, GUILD)
+    assert rule.value == "Techno"

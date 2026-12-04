@@ -26,6 +26,13 @@ from bot.services.announcement_template import (
     START,
     TemplateCheck,
 )
+from bot.services.schedule_rules import Rule
+from bot.services.schedule_settings import (
+    MAX_INTERVAL_DAYS,
+    MAX_LOOKAHEAD,
+    GridSettings,
+    SchedulePlan,
+)
 from bot.ui import texts
 from bot.web.schedule_page import PendingView, RuleView, ScheduleOverview, pick_key
 from bot.web.service import (
@@ -125,6 +132,10 @@ margin-right:auto}
 .chanrow .kv{padding-left:0;margin:0 0 12px}
 .cardhead{display:flex;align-items:center;justify-content:space-between;gap:8px 16px}
 .cardhead h3{margin:0}
+.hsw{display:inline-flex;align-items:center;gap:10px}
+.conflict{border:1px solid #ffb86b;border-radius:8px;padding:10px 12px;margin:12px 0}
+.conflict b{color:#ffb86b}
+.conflict label{display:flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer}
 .fld{display:inline-flex;flex-direction:column;width:230px;max-width:100%;margin:0 8px 12px 0;
 vertical-align:top}
 .fld>label{font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}
@@ -1121,12 +1132,56 @@ def _event_row(item) -> str:
     )
 
 
+def _schedule_tile(
+    overview: ScheduleOverview, csrf: str, settings: dict[str, str] | None
+) -> str:
+    """The Schedule tile: the switch in the header row, the three grid values and Save.
+    ``settings`` are the typed values after a refused save (the switch is on when its
+    key is present)."""
+    if settings is None:
+        on = overview.enabled
+        interval, lookahead = str(overview.interval_days), str(overview.lookahead)
+        first = overview.first_date or ""
+    else:
+        on = "enabled" in settings
+        interval, lookahead = settings.get("interval", ""), settings.get("lookahead", "")
+        first = settings.get("first_date", "")
+
+    def number(name: str, label: str, value: str, high: int) -> str:
+        return labeled_input(
+            name, label, value, helper=f"A whole number from 1 to {high}.",
+            kind="number", check=f"int:1-{high}",
+            extra=f' min="1" max="{high}" step="1" inputmode="numeric"',
+        )
+
+    return (
+        '<section class="card">'
+        f'<form method="post" action="/schedule/settings">{_csrf_field(csrf)}'
+        '<div class="cardhead"><h3>Schedule</h3><span class="hsw">'
+        '<span class="muted" aria-hidden="true">Scheduled events</span>'
+        + toggle("enabled", "Scheduled events", on)
+        + "</span></div>"
+        + number("interval", "One event every (days)", interval, MAX_INTERVAL_DAYS)
+        + labeled_input(
+            "first_date", "First date", first, kind="date", clear=True,
+            helper="Empty: as soon as the interval allows.",
+        )
+        + number("lookahead", "Future events kept ready", lookahead, MAX_LOOKAHEAD)
+        + '<div class="actions"><button class="btn" type="submit">Save</button></div>'
+        "</form>"
+        '<p class="muted">Turning the schedule on or off or changing the number of future '
+        "events saves right away. A new interval or first date moves the rules; you see "
+        "the effects and confirm them first.</p></section>"
+    )
+
+
 def render_schedule(
     overview: ScheduleOverview,
     anchor_options: list[tuple[str, str]],
     csrf: str,
     message: ActionResult | None = None,
     values: dict[str, str] | None = None,
+    settings: dict[str, str] | None = None,
 ) -> str:
     values = values or {}
     shown_defaults = {
@@ -1139,14 +1194,7 @@ def render_schedule(
             f'event{"s" if overview.pending != 1 else ""} differ from the rules. '
             '<a href="/schedule/apply">Review the changes</a></p>'
         )
-    summary = (
-        '<section class="card"><h3>Schedule</h3>'
-        f'<p class="kv">Scheduled events: {"on" if overview.enabled else "off"}</p>'
-        f'<p class="kv">One event every {_e(overview.interval_days)} days</p>'
-        f'<p class="kv">First date: {_e(overview.first_date or "not set")}</p>'
-        f'<p class="kv">Future events kept ready: {_e(overview.lookahead)}</p>'
-        '<p class="muted">Change these with /setup in Discord.</p></section>'
-    )
+    summary = _schedule_tile(overview, csrf, settings)
     defaults = (
         '<section class="card"><h3>Defaults</h3>'
         f'<form method="post" action="/schedule/defaults">{_csrf_field(csrf)}'
@@ -1338,6 +1386,116 @@ def render_edit_event(
         + '<p class="muted">An empty genre or location goes back to the rules (or stays empty '
         "on a manual event). A value you enter is kept even when rules change.</p>"
         '<div class="actions"><button class="btn" type="submit">Save</button>'
+        '<a class="btn g cancel" href="/schedule">Cancel</a></div></form></section>'
+    )
+
+
+def _day(day: datetime.date | None) -> str:
+    return day.strftime("%d.%m.%Y") if day else "as soon as the interval allows"
+
+
+def _grid_line(old: GridSettings, new: GridSettings) -> str:
+    parts = []
+    if old.interval_days != new.interval_days:
+        parts.append(f"One event every {old.interval_days} days \u2192 {new.interval_days} days.")
+    if old.first_date != new.first_date:
+        parts.append(f"First date: {_day(old.first_date)} \u2192 {_day(new.first_date)}.")
+    if old.enabled != new.enabled:
+        parts.append(f"Scheduled events: {'on' if new.enabled else 'off'}.")
+    if old.lookahead != new.lookahead:
+        parts.append(f"Future events kept ready: {old.lookahead} \u2192 {new.lookahead}.")
+    return " ".join(parts) or "No setting changes."
+
+
+def _numbered(rule: Rule, numbers: dict[int, int]) -> str:
+    number = numbers.get(rule.id, 0) if rule.id is not None else 0
+    return f"Rule {number}" if number else "A rule"
+
+
+def _rule_text(rule: Rule) -> str:
+    return f"{texts.field_name(rule.field)} \u2192 {rule.value} \u00b7 {_every_text(rule.every)}"
+
+
+def _conflict_box(
+    index: int, a: Rule, b: Rule, numbers: dict[int, int], choice: str | None
+) -> str:
+    name_a, name_b = _numbered(a, numbers), _numbered(b, numbers)
+
+    def radio(value: str, keep: str, drop: str) -> str:
+        checked = " checked" if choice == value else ""
+        return (
+            f'<label><input type="radio" name="keep_{index}" value="{value}"{checked}> '
+            f"Keep {_e(keep.lower())} (remove {_e(drop.lower())})</label>"
+        )
+
+    return (
+        f'<fieldset class="conflict"><legend><b>Conflict: two rules hit the same event'
+        "</b></legend>"
+        f"<p>{_e(name_a)} \u00b7 {_e(_rule_text(a))}<br>{_e(name_b)} \u00b7 {_e(_rule_text(b))}</p>"
+        + radio("a", name_a, name_b)
+        + radio("b", name_b, name_a)
+        + "</fieldset>"
+    )
+
+
+def render_schedule_confirm(
+    old: GridSettings,
+    new: GridSettings,
+    plan: SchedulePlan,
+    numbers: dict[int, int],
+    digest: str,
+    csrf: str,
+    choices: dict[int, str] | None = None,
+    message: ActionResult | None = None,
+) -> str:
+    """The confirmation step of a schedule change: its effects and, per conflict, which
+    rule to keep. Everything the next step needs travels in hidden fields."""
+    choices = choices or {}
+    hidden = "".join(
+        f'<input type="hidden" name="{name}" value="{_e(value)}">'
+        for name, value in (
+            ("interval", str(new.interval_days)),
+            ("first_date", new.first_date.isoformat() if new.first_date else ""),
+            ("lookahead", str(new.lookahead)),
+            ("digest", digest),
+        )
+    )
+    if new.enabled:
+        hidden = '<input type="hidden" name="enabled" value="on">' + hidden
+    effects = [
+        f"{_numbered(old_rule, numbers)} ({_rule_text(old_rule)}) moves: "
+        f"{_day(old_rule.anchor)} \u2192 {_day(moved.anchor)}"
+        for old_rule, moved in plan.moves
+    ] or ["No rule moves."]
+    count = plan.new_events
+    effects.append(
+        f"{count} new event{'s' if count != 1 else ''} will be created."
+        if count
+        else "No new events will be created."
+    )
+    listing = "".join(f"<li>{_e(line)}</li>" for line in effects)
+    conflicts = "".join(
+        _conflict_box(i, a, b, numbers, choices.get(i)) for i, (a, b) in enumerate(plan.conflicts)
+    )
+    resolve = ""
+    if plan.conflicts:
+        conflicts = (
+            '<p class="muted">Two rules would set a value for the same event. Choose which '
+            "rule to keep for every conflict; the other one is removed.</p>" + conflicts
+        )
+        resolve = (
+            '<p><button class="btn g" type="submit" name="resolve_all" value="1">'
+            "Resolve all: keep the earlier rule</button></p>"
+        )
+    return _page(
+        f"{_TOP}{_message(message)}"
+        '<section class="card"><h3>Confirm schedule change</h3>'
+        f"<p>{_e(_grid_line(old, new))}</p><ul>{listing}</ul>"
+        '<p class="muted">Upcoming events whose values change are listed after you apply.</p>'
+        f'<form method="post" action="/schedule/settings/confirm">{_csrf_field(csrf)}{hidden}'
+        f"{conflicts}{resolve}"
+        '<div class="actions">'
+        '<button class="btn" type="submit">Apply changes</button>'
         '<a class="btn g cancel" href="/schedule">Cancel</a></div></form></section>'
     )
 
