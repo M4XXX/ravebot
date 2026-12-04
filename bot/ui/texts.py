@@ -88,7 +88,7 @@ EVENTS_FIELD = "Events"
 def event_pick_line(position: int, event: EventInfo, current: bool) -> str:
     """`Event 2 \u00b7 Rave Night \u00b7 <t:..:D>`, bold for the displayed event."""
     day = ts(event.slot_start(0), "D")
-    line = f"{event_button(position)} \u00b7 {event_name(event)} \u00b7 {day}"
+    line = f"{event_button(position)} \u00b7 {escape_text(event_name(event))} \u00b7 {day}"
     return f"**{line}**" if current else line
 
 
@@ -1863,7 +1863,7 @@ def discord_event_create_failed(error: Exception) -> str:
 
 
 def discord_event_not_recorded(name: str) -> str:
-    return f"The Discord event for {name} was created but could not be saved."
+    return f"The Discord event for {escape_text(name)} was created but could not be saved."
 
 
 DISCORD_EVENT_UPDATE_TODO = (
@@ -1872,11 +1872,13 @@ DISCORD_EVENT_UPDATE_TODO = (
 
 
 def discord_event_update_failed(name: str, error: Exception) -> str:
-    return f"The Discord event for {name} could not be updated ({type(error).__name__})."
+    error_name = type(error).__name__
+    return f"The Discord event for {escape_text(name)} could not be updated ({error_name})."
 
 
 def discord_event_delete_failed(name: str, error: Exception) -> str:
-    return f"The Discord event for {name} could not be deleted ({type(error).__name__})."
+    error_name = type(error).__name__
+    return f"The Discord event for {escape_text(name)} could not be deleted ({error_name})."
 
 
 DISCORD_EVENT_COVER_TODO = (
@@ -1885,4 +1887,4 @@ DISCORD_EVENT_COVER_TODO = (
 
 
 def discord_event_cover_refused(name: str) -> str:
-    return f"Discord refused the cover picture for the Discord event of {name}."
+    return f"Discord refused the cover picture for the Discord event of {escape_text(name)}."

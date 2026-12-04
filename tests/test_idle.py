@@ -63,6 +63,17 @@ async def test_poll_notion_skips_while_in_maintenance() -> None:
 
 
 @pytest.mark.asyncio
+async def test_check_reminders_skips_while_in_maintenance() -> None:
+    from bot.cogs.events import EventsCog
+
+    cog = _make_cog_with_bot()
+    cog.ctx.maintenance = "restoring"
+    cog.ctx.reminders_service = MagicMock(send_reminders=AsyncMock())
+    await EventsCog._check_reminders.coro(cog)
+    cog.ctx.reminders_service.send_reminders.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_check_reminders_idle_and_active(monkeypatch) -> None:
     from bot.cogs.events import EventsCog
 

@@ -1112,6 +1112,18 @@ async def test_tab_icon_redirects_to_the_server_icon() -> None:
     assert anon.status == 200 and anon.content_type == "image/png"
 
 
+async def test_tab_icon_ignores_a_server_icon_outside_the_discord_cdn() -> None:
+    service = FakeService()
+    service.server_info = lambda: ServerInfo(
+        1, "Rave Galaxy", "https://cdn.discordapp.com.evil.example/icons/1/abc.png"
+    )
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(service=service, sessions=sessions) as client:
+        resp = await client.get("/icon", headers=headers, allow_redirects=False)
+    assert resp.status == 200 and resp.content_type == "image/png"
+
+
 async def test_every_sub_page_has_the_top_bar_and_back_link() -> None:
     sessions = SessionManager(secret=b"k" * 32)
     headers, _ = _auth(sessions)

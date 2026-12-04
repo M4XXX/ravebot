@@ -283,7 +283,7 @@ def _e(value: object) -> str:
     return escape(str(value), quote=True)
 
 
-def _safe_url(url: str | None) -> str | None:
+def safe_url(url: str | None) -> str | None:
     return url if url and url.startswith(_CDN) else None
 
 
@@ -329,7 +329,7 @@ def _message(message: ActionResult | None) -> str:
 
 
 def _image(url: str | None, css_class: str) -> str:
-    safe = _safe_url(url)
+    safe = safe_url(url)
     if safe is None:
         return f'<div class="{css_class}"></div>'
     return (
@@ -1489,7 +1489,7 @@ def _ann_template_card(
 def _ann_tile(href: str, title: str, status: str, on: bool) -> str:
     dot = '<span class="dot"></span>' if on else ""
     return (
-        f'<a class="tile" href="{href}"><div class="t">{_e(title)} <i>\u2192</i></div>'
+        f'<a class="tile" href="{_e(href)}"><div class="t">{_e(title)} <i>\u2192</i></div>'
         f'<div class="s">{dot}{_e(status)}</div></a>'
     )
 
