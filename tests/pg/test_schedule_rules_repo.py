@@ -99,3 +99,35 @@ async def test_save_schedule_without_rules_keeps_rules_and_missing_defaults(pool
     assert saved == [keep] and await list_rules(pool, 1) == [keep]
     assert await get_default(pool, 1, "genre") == "House"
     assert await get_default(pool, 1, "location") == "Club"
+
+
+async def test_save_schedule_writes_config_keys(pool) -> None:
+    from bot.db.config import get_value
+    from bot.db.schedule_rules import save_schedule
+
+    drop = await insert_rule(pool, 1, Rule(None, "genre", "Techno", 1, D(2026, 1, 2)))
+    keep = await insert_rule(pool, 1, Rule(None, "location", "Club", 1, D(2026, 1, 2)))
+    moved = Rule(keep.id, "location", "Club", 1, D(2026, 1, 16))
+    saved = await save_schedule(
+        pool, 1, [moved], {}, config={"event_interval_days": "14", "first_event_date": ""}
+    )
+    assert saved == [moved] and await get_rule(pool, 1, drop.id) is None
+    assert await get_value(pool, 1, "event_interval_days") == "14"
+    assert await get_value(pool, 1, "first_event_date") == ""
+
+
+async def test_save_schedule_failure_keeps_config_keys(pool) -> None:
+    import pytest
+
+    from bot.db.config import get_value, set_value
+    from bot.db.schedule_rules import save_schedule
+
+    keep = await insert_rule(pool, 1, Rule(None, "genre", "Techno", 1, D(2026, 1, 2)))
+    await set_value(pool, 1, "event_interval_days", "7")
+    with pytest.raises(Exception):  # every = 0 violates the table check
+        await save_schedule(
+            pool, 1, [Rule(None, "genre", "Bad", 0, D(2026, 3, 6))], {},
+            config={"event_interval_days": "14"},
+        )
+    assert await list_rules(pool, 1) == [keep]
+    assert await get_value(pool, 1, "event_interval_days") == "7"

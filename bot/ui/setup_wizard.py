@@ -38,12 +38,14 @@ from bot.services import (
     announcement_settings,
     discord_event_settings,
     poster_settings,
+    schedule_settings,
 )
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.event_replenish import replenish_events
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.outreach import parse_outreach_enabled
-from bot.services.schedule_rules import Field, Rule, reanchor
+from bot.services.schedule_rules import Rule
+from bot.services.schedule_settings import GridSettings
 from bot.timezone import DEFAULT_TIMEZONE, is_valid_timezone, set_timezone
 from bot.ui import setup_rules, texts
 from bot.ui.gates import refuse_in_maintenance
@@ -410,7 +412,9 @@ async def _moved_rule_lines(ctx: "BotContext", guild_id: int, data: dict[str, An
     """`Rule #n moves: old start -> new start` for each rule the new grid moves."""
     if not data.get("rules") or not _grid_changed(data):
         return []
-    moved, refusal = await _reanchored_rules(ctx, guild_id, data)
+    moved, refusal = await schedule_settings.reanchor_rules(
+        ctx, guild_id, await _draft_rule_list(ctx, guild_id, data), _draft_grid(data), True
+    )
     if moved is None:
         return [refusal] if refusal else []
     label = texts.schedule_date_label
@@ -1738,87 +1742,42 @@ def _grid_changed(data: dict[str, Any]) -> bool:
     )
 
 
-_ORIGIN_WINDOW = 32
-_ORIGIN_WINDOW_MAX = 1024
+_ORIGIN_WINDOW = schedule_settings.ORIGIN_WINDOW  # the name the wizard tests use
 
 
-async def _grid_origin(
-    ctx: "BotContext", guild_id: int, data: dict[str, Any]
-) -> datetime.date | None:
-    """The first date replenish will create on the draft's grid: the first projected
-    date after the existing upcoming events (None without a schedule service)."""
-    service = ctx.schedule_service
-    if service is None:
-        return None
-    count = _ORIGIN_WINDOW
-    while count <= _ORIGIN_WINDOW_MAX:
-        dates = await service.upcoming_dates(
-            guild_id,
-            count,
-            interval_days=values(data)["event_interval_days"],
-            first_date=_first_date(data),
-        )
-        projected = next((d.date for d in dates if d.event is None), None)
-        if projected is not None or len(dates) < count:
-            return projected
-        count *= 2
-    return None
-
-
-async def _reanchored_rules(
-    ctx: "BotContext", guild_id: int, data: dict[str, Any]
-) -> tuple[list[tuple[Rule, Rule]] | None, str | None]:
-    """(old rule, rule to store) per draft rule: moved onto the new grid when the
-    interval or first date changed. (None, refusal) when the new grid is unknown."""
-    if "rules" in data:
-        rules = setup_rules.stored_rules(data)
-    else:
-        # A draft from before rules existed: the stored rules still move with the grid
-        rules = await db_rules.list_rules(_db(ctx), guild_id)
-    if not rules or not _grid_changed(data):
-        return [(r, r) for r in rules], None
-    origin = await _grid_origin(ctx, guild_id, data)
-    if origin is None:
-        return None, texts.SETUP_RULES_NO_GRID
-    interval = values(data)["event_interval_days"]
-    return [
-        (r, dataclasses.replace(r, anchor=reanchor(r.anchor, origin, interval)))
-        for r in rules
-    ], None
-
-
-async def _prepare_schedule(
-    ctx: "BotContext", guild_id: int, data: dict[str, Any]
-) -> tuple[list[Rule] | None, str | None]:
-    """The rules to store: (rules, None), (None, None) when nothing changes (schedule
-    off and the grid unchanged: stored rules and defaults stay) or (None, refusal text)
-    when the new grid is unknown or two rules would hit the same event."""
+def _draft_grid(data: dict[str, Any]) -> GridSettings:
+    """The draft's schedule grid."""
     v = values(data)
-    if not v["event_schedule_enabled"] and not _grid_changed(data):
-        return None, None
-    moved, refusal = await _reanchored_rules(ctx, guild_id, data)
-    if moved is None:
-        return None, refusal
-    rules = [new for _, new in moved]
-    numbered = [dataclasses.replace(r, id=i) for i, r in enumerate(rules, 1)]
-    pairs = setup_rules.conflict_pairs(numbered, v["event_interval_days"])
-    if not pairs:
-        return rules, None
-    label = texts.schedule_date_label
-    return None, texts.setup_rules_save_conflict(
-        [
-            (
-                a.id,
-                setup_rules.rule_summary(a, label(texts.PROJECTED_EVENT_NAME, a.anchor)),
-                b.id,
-                setup_rules.rule_summary(b, label(texts.PROJECTED_EVENT_NAME, b.anchor)),
-            )
-            for a, b in pairs  # type: ignore[misc]
-        ]
+    return GridSettings(
+        enabled=bool(v["event_schedule_enabled"]),
+        interval_days=v["event_interval_days"],
+        first_date=_first_date(data),
+        lookahead=v["event_lookahead_count"],
     )
 
 
-async def _store_schedule(
+async def _draft_rule_list(ctx: "BotContext", guild_id: int, data: dict[str, Any]) -> list[Rule]:
+    """The draft's rules with their stored ids (None for new ones)."""
+    if "rules" in data:
+        return setup_rules.stored_rules(data)
+    # A draft from before rules existed: the stored rules still move with the grid
+    return await db_rules.list_rules(_db(ctx), guild_id)
+
+
+async def _draft_schedule(
+    ctx: "BotContext", guild_id: int, data: dict[str, Any]
+) -> tuple[list[Rule] | None, str | None]:
+    """The draft's rules to store, see `schedule_settings.prepare_rules`."""
+    return await schedule_settings.prepare_rules(
+        ctx,
+        guild_id,
+        await _draft_rule_list(ctx, guild_id, data),
+        _draft_grid(data),
+        _grid_changed(data),
+    )
+
+
+async def _store_draft_schedule(
     db: Any, guild_id: int, data: dict[str, Any], rules: list[Rule] | None
 ) -> None:
     """Replace the stored rules with the draft's and write the defaults (one transaction).
@@ -1829,15 +1788,10 @@ async def _store_schedule(
     """
     if rules is None:
         return
-    keys: tuple[tuple[Field, str], ...] = (
-        ("genre", "default_genre"),
-        ("location", "default_location"),
-    )
-    defaults: dict[Field, str | None] = {
-        field: data[key] or None for field, key in keys if key in data
-    }
     replace = "rules" in data or _grid_changed(data)
-    await db_rules.save_schedule(db, guild_id, rules if replace else None, defaults)
+    await schedule_settings.store_schedule(
+        db, guild_id, rules if replace else None, schedule_settings.defaults_from(data)
+    )
 
 
 async def _offer_apply(ctx: "BotContext", inter: Any, guild_id: int) -> None:
@@ -1877,7 +1831,7 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
         if not _complete(draft.data):
             await _private(inter, texts.SETUP_MISSING_VALUES)
             return
-        rules, refusal = await _prepare_schedule(ctx, guild_id, draft.data)
+        rules, refusal = await _draft_schedule(ctx, guild_id, draft.data)
         if refusal is not None:
             await _private(inter, refusal)
             return
@@ -1887,7 +1841,7 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
             await db_config.set_value(db, guild_id, activation.ACTIVE_KEY, "false")
             await _apply_management_backfill(ctx, draft.data, "new")
             await _write_all(db, guild_id, draft.data)
-            await _store_schedule(db, guild_id, draft.data, rules)
+            await _store_draft_schedule(db, guild_id, draft.data, rules)
             await activation.set_active(db, guild_id)
             created, posted = await _run_effects(ctx, guild_id)
             await delete_draft(db, guild_id)
@@ -1982,14 +1936,14 @@ async def save_from_draft(ctx: "BotContext", inter: Any) -> None:
         if not _complete(draft.data):
             await _private(inter, texts.SETUP_MISSING_VALUES)
             return
-        rules, refusal = await _prepare_schedule(ctx, guild_id, draft.data)
+        rules, refusal = await _draft_schedule(ctx, guild_id, draft.data)
         if refusal is not None:
             await _private(inter, refusal)
             return
         try:
             await _apply_management_backfill(ctx, draft.data, "new")
             await _write_all(_db(ctx), guild_id, draft.data)
-            await _store_schedule(_db(ctx), guild_id, draft.data, rules)
+            await _store_draft_schedule(_db(ctx), guild_id, draft.data, rules)
             await delete_draft(_db(ctx), guild_id)
             await _apply_management_backfill(ctx, draft.data, "all")
             await _poster_settings_changed(ctx, inter, draft.data)
