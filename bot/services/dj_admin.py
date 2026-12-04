@@ -20,17 +20,20 @@ from bot.db import events as db_events
 from bot.db import mirror as db_mirror
 from bot.db.bookings import get_dj_slot_locks
 from bot.db.djs import (
+    convert_guest,
     delete_dj,
     dj_name_exists,
+    find_guest_by_discord_name,
     get_all_dj_rows,
     get_dj_row,
     get_logo_image,
     insert_dj,
+    list_named_guests,
     next_guest_id,
     update_dj_fields,
 )
 from bot.guild import home_guild
-from bot.services.discord_lookup import find_member_by_username
+from bot.services.discord_lookup import find_member_by_username, is_person
 from bot.services.dj_sync import sync_dj
 from bot.services.dj_validation import (
     check_link,
@@ -42,6 +45,8 @@ from bot.services.dj_validation import (
 from bot.services.logo import LogoError, process_logo_async
 from bot.services.management_lineup import notify_management
 from bot.sync.worker import changed
+from bot.ui import texts
+from bot.ui.embeds import _safe_dj_name
 
 if TYPE_CHECKING:
     from bot.context import BotContext
@@ -61,7 +66,7 @@ BAD_NAME_TEXT = (
     "This is not a valid Discord user name (2 to 32 characters: letters a to z, digits, "
     "_ and .)."
 )
-NAME_ON_SERVER_TEXT = "This Discord user is on the server. Enter their Discord user ID instead."
+LOOKUP_FAILED_TEXT = "The Discord user name could not be checked; saved as a guest."
 GUEST_ONLY_TEXT = "A Discord user name can be stored only for a guest DJ."
 _NAME_PATTERN = re.compile(r"[a-z0-9_.]{2,32}")
 
@@ -126,7 +131,9 @@ class DjAdminService:
     def __init__(self, ctx: "BotContext", bot: Any) -> None:
         self._ctx = ctx
         self._bot = bot
-        self._lock = asyncio.Lock()  # one add/edit at a time: name checks and guest ids
+        self._lock = asyncio.Lock()  # one add/edit/link at a time: name checks and guest ids
+        # (guest id, member id) pairs already reported as "already a DJ": one note each
+        self._noted: set[tuple[int, int]] = set()
 
     # --- reading ---
 
@@ -223,11 +230,13 @@ class DjAdminService:
         assert clean_name is not None and clean_link is not None
         stored_name = None
         if wanted is not None:
-            member = await self._find_member(wanted)
+            member, failed = await self._find_member(wanted)
             if member is not None:
                 discord_id = int(member.id)
             else:
                 stored_name = wanted
+                if failed:
+                    warnings = (*warnings, LOOKUP_FAILED_TEXT)
         async with self._lock:
             if await dj_name_exists(db, clean_name):
                 return DjResult(False, f'There is already a DJ called "{clean_name}".')
@@ -277,6 +286,7 @@ class DjAdminService:
             return DjResult(False, UNKNOWN_DJ)
         updates: dict[str, object] = {}
         warnings: tuple[str, ...] = ()
+        link_to: Any = None  # the member a guest's new Discord user name belongs to
         if "name" in fields:
             clean_name, err = check_name(fields["name"] or "")
             if err:
@@ -306,8 +316,9 @@ class DjAdminService:
                 wanted = normalize_discord_name(fields["discord_name"])
             except ValueError:
                 return DjResult(False, BAD_NAME_TEXT)
-            if wanted is not None and await self._find_member(wanted) is not None:
-                return DjResult(False, NAME_ON_SERVER_TEXT)
+            # An unchanged name is not looked up again: no Discord call on every save
+            if wanted is not None and wanted != row.get("discord_name"):
+                link_to, _ = await self._find_member(wanted)
             updates["discord_name"] = wanted
         image, err = await self._logo(logo)
         if err:
@@ -316,12 +327,21 @@ class DjAdminService:
             updates["logo_image"] = image
         if not updates:
             return DjResult(False, "Nothing to change.")
+        linked = False
         async with self._lock:
             new_name = updates.get("dj_name")
             if isinstance(new_name, str) and await dj_name_exists(
                 db, new_name, exclude_user_id=dj_id
             ):
                 return DjResult(False, f'There is already a DJ called "{new_name}".')
+            if link_to is not None:
+                existing = await get_dj_row(db, int(link_to.id))
+                if existing is not None:
+                    return DjResult(
+                        False,
+                        f"@{updates['discord_name']} is already the DJ "
+                        f"{existing['dj_name']}. The guest was not linked.",
+                    )
             try:
                 updated = await update_dj_fields(db, dj_id, **updates)
             except asyncpg.UniqueViolationError as exc:
@@ -330,12 +350,112 @@ class DjAdminService:
                 return DjResult(False, _duplicate_text(exc, str(new_name), taken))
             if not updated:
                 return DjResult(False, UNKNOWN_DJ)
+            if link_to is not None:
+                linked = await convert_guest(db, dj_id, int(link_to.id))
         notify_management(self._ctx)
-        fresh = await get_dj_row(db, dj_id)
+        final_id = int(link_to.id) if linked else dj_id
+        fresh = await get_dj_row(db, final_id)
         name = fresh["dj_name"] if fresh is not None else row["dj_name"]
-        await sync_dj(self._ctx, dj_id)
         await self._log(admin_name, "edited", name)
+        if linked:
+            await self._after_link(dj_id, final_id, name, str(updates["discord_name"]))
+            return DjResult(
+                True, f"Saved {name} and linked the guest to @{updates['discord_name']}.",
+                warnings,
+            )
+        await sync_dj(self._ctx, dj_id)
         return DjResult(True, f"Saved {name}.", warnings)
+
+    # --- linking a guest to the member with their Discord user name ---
+
+    async def link_guest(self, member: Any) -> bool:
+        """Link the guest that stores ``member``'s Discord user name to the member.
+
+        Called when a member joins. True when a guest became a normal DJ. When the member
+        is already a DJ nothing is merged and the admin log gets one note.
+        """
+        db = self._ctx.db
+        if db is None or self._ctx.maintenance or not is_person(member):
+            return False
+        name = str(getattr(member, "name", "") or "").lower()
+        if not name:
+            return False
+        guest = await find_guest_by_discord_name(db, name)
+        if guest is None:
+            return False
+        return await self._link(guest, member)
+
+    async def link_all_guests(self, guild: Any) -> int:
+        """Link every guest whose member is on the server already; returns how many.
+
+        Run on the event poll, so a join missed while the bot was offline is not lost.
+        Stops at the first failed Discord lookup (tried again on the next poll).
+        """
+        db = self._ctx.db
+        if db is None or guild is None or self._ctx.maintenance:
+            return 0
+        guests = await list_named_guests(db)
+        # A fully cached member list answers without asking Discord for each guest
+        query = getattr(guild, "chunked", False) is not True
+        linked = 0
+        for guest in guests:
+            try:
+                member = await find_member_by_username(
+                    guild, guest["discord_name"].lower(), query=query
+                )
+            except Exception:
+                logger.warning("Could not look up the members for guest DJs", exc_info=True)
+                break
+            if member is None:
+                continue
+            try:
+                if await self._link(guest, member):
+                    linked += 1
+            except Exception:
+                logger.exception("Linking guest DJ %s failed", guest["discord_user_id"])
+        return linked
+
+    async def _link(self, guest: dict, member: Any) -> bool:
+        db = self._ctx.db
+        assert db is not None
+        guest_id = int(guest["discord_user_id"])
+        real_id = int(member.id)
+        username = str(guest["discord_name"]).lower()
+        async with self._lock:
+            converted = await convert_guest(db, guest_id, real_id)
+        if not converted:
+            if await get_dj_row(db, real_id) is not None and (
+                (guest_id, real_id) not in self._noted
+            ):
+                self._noted.add((guest_id, real_id))
+                await self._post(
+                    "attention",
+                    f"Guest {_safe_dj_name(guest['dj_name'])} matches "
+                    f"@{_safe_dj_name(username)}, who is already a DJ. Not linked.",
+                )
+            return False
+        notify_management(self._ctx)
+        await self._after_link(guest_id, real_id, guest["dj_name"], username)
+        return True
+
+    async def _after_link(self, guest_id: int, real_id: int, dj_name: str, username: str) -> None:
+        """Notion mirror and admin log after a guest became the DJ ``real_id``."""
+        # The old key has no row any more, so the worker trashes its page; the new key
+        # gets a fresh page, and the moved slots point at it.
+        await sync_dj(self._ctx, guest_id)
+        await sync_dj(self._ctx, real_id)
+        db = self._ctx.db
+        if db is not None:
+            try:
+                for lock in await get_dj_slot_locks(db, real_id):
+                    changed(self._ctx, "slot", f"{lock['event_id']}:{lock['slot_index']}")
+            except Exception:
+                logger.warning("Could not queue the slots of DJ %s", real_id, exc_info=True)
+        logger.info("Linked guest DJ %s to Discord user %s", guest_id, real_id)
+        await self._post(
+            "notice",
+            f"The bot linked guest {_safe_dj_name(dj_name)} to @{_safe_dj_name(username)}.",
+        )
 
     # --- delete ---
 
@@ -408,19 +528,32 @@ class DjAdminService:
 
     # --- helpers ---
 
-    async def _find_member(self, name: str) -> Any:
-        """The member of the home server with this account name, or None.
+    async def _find_member(self, name: str) -> tuple[Any, bool]:
+        """(The member of the home server with this account name or None, lookup failed).
 
         A failed lookup counts as not found: the DJ can still be saved (as a guest).
         """
         guild = home_guild(self._bot)
         if guild is None:
-            return None
+            return None, False
         try:
-            return await find_member_by_username(guild, name)
+            return await find_member_by_username(guild, name), False
         except Exception:
             logger.warning("Could not look up a Discord user name", exc_info=True)
-            return None
+            return None, True
+
+    async def _post(self, kind: str, text: str) -> None:
+        """An admin log entry about guest linking (text already escaped). Never raises."""
+        service = self._ctx.log_service
+        if service is None:
+            return
+        try:
+            if kind == "attention":
+                await service.log_attention(texts.LOG_DJ_LIST_TITLE, text)
+            else:
+                await service.log_notice(texts.LOG_DJ_LIST_TITLE, text)
+        except Exception:
+            logger.warning("Could not log the guest link", exc_info=True)
 
     async def _log(self, admin_name: str, action: str, dj_name: str) -> None:
         service = self._ctx.log_service

@@ -456,3 +456,42 @@ async def test_update_dj_fields_accepts_the_discord_name() -> None:
     assert await update_dj_fields(pool, -1, discord_name=None)
     sql, *params = pool.execute.await_args.args
     assert "discord_name = $1" in sql and params == [None, -1]
+
+
+# --- guest linking (Task 6) -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_find_guest_by_discord_name_matches_lowercase_guests_only() -> None:
+    from bot.db.djs import find_guest_by_discord_name
+
+    pool = MagicMock()
+    pool.fetchrow = AsyncMock(return_value={"discord_user_id": -3, "dj_name": "Luna"})
+    found = await find_guest_by_discord_name(pool, "Luna_DJ")
+    assert found == {"discord_user_id": -3, "dj_name": "Luna"}
+    sql, name = pool.fetchrow.await_args.args
+    assert "discord_user_id < 0" in sql and "lower(discord_name) = lower($1)" in sql
+    assert name == "Luna_DJ"
+    pool.fetchrow = AsyncMock(return_value=None)
+    assert await find_guest_by_discord_name(pool, "x") is None
+
+
+@pytest.mark.asyncio
+async def test_list_named_guests() -> None:
+    from bot.db.djs import list_named_guests
+
+    pool = MagicMock()
+    pool.fetch = AsyncMock(return_value=[{"discord_user_id": -1, "discord_name": "a"}])
+    assert await list_named_guests(pool) == [{"discord_user_id": -1, "discord_name": "a"}]
+    sql = pool.fetch.await_args.args[0]
+    assert "discord_user_id < 0" in sql and "discord_name IS NOT NULL" in sql
+
+
+@pytest.mark.asyncio
+async def test_convert_guest_refuses_wrong_kinds_of_ids_without_a_query() -> None:
+    from bot.db.djs import convert_guest
+
+    pool = MagicMock()
+    assert await convert_guest(pool, 5, 123456789012345678) is False
+    assert await convert_guest(pool, -1, -2) is False
+    pool.acquire.assert_not_called()
