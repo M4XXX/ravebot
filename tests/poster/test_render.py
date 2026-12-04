@@ -1,13 +1,15 @@
+import hashlib
 import io
+import time
 from dataclasses import replace
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from bot.poster.data import PosterData, sample_data
 from bot.poster.fonts import FontLibrary
 from bot.poster.render import Box, lineup_layout, render, render_image
-from bot.poster.template import CANVAS, default_template
+from bot.poster.template import CANVAS, Element, default_template
 
 
 @pytest.fixture(scope="module")
@@ -307,3 +309,139 @@ def test_detail_above_puts_detail_box_over_name():
     assert above["detail"].y < above["name"].y
     assert (above["detail"].h, above["name"].h) == (default["detail"].h, default["name"].h)
     assert above["name"].y - (above["detail"].y + above["detail"].h) == 2
+
+
+# --- effects, lines and frames ---
+
+DEFAULT_RENDER_SHA256 = "567ac354df22a1b0ab07dbea789dbd33e56395b8a517db1e002223806f666202"
+
+
+def test_default_render_is_unchanged(fonts: FontLibrary):
+    # Refactor guard: regenerate only on a deliberate rendering change.
+    template = default_template()
+    image = render_image(sample_data(6, template), template, None, {}, fonts)
+    assert hashlib.sha256(image.tobytes()).hexdigest() == DEFAULT_RENDER_SHA256
+
+
+def _title(template):
+    return next(e for e in template.elements if e.type == "title")
+
+
+def _plain(fonts, template, count=6):
+    return render_image(sample_data(count, template), template, None, {}, fonts)
+
+
+def test_explicit_default_effect_keys_render_like_defaults(fonts: FontLibrary):
+    base = default_template()
+    explicit = _with_element(
+        base, _title(base).id, thickness=4, radius=0, glow=0, glow_color="", shadow=False,
+        shadow_x=4, shadow_y=4, shadow_blur=4, shadow_color="#000000", shadow_opacity=60,
+        gradient=False, gradient_color="#FFFFFF", gradient_angle=90,
+    )
+    assert _plain(fonts, base).tobytes() == _plain(fonts, explicit).tobytes()
+
+
+def test_title_with_effects_differs_only_near_title_box(fonts: FontLibrary):
+    base = default_template()
+    title = _title(base)
+    glow = 20
+    fancy = _with_element(
+        base, title.id, glow=glow, shadow=True, gradient=True, gradient_color="#FF00AA",
+    )
+    plain, styled = _plain(fonts, base), _plain(fonts, fancy)
+    assert styled.size == CANVAS == (1080, 1920)
+    bbox = ImageChops.difference(plain, styled).getbbox()
+    assert bbox is not None
+    margin = 3 * glow + 20  # glow tails plus the shadow offset and blur
+    left, top, right, bottom = bbox
+    assert left >= title.x - margin and top >= title.y - margin
+    assert right <= title.x + title.w + margin and bottom <= title.y + title.h + margin
+
+
+def _shape(template, **fields):
+    shape = Element(id="s1", type=fields.pop("type"), x=100, y=100, w=400, h=60, **fields)
+    return replace(template, elements=template.elements + (shape,))
+
+
+def test_line_draws_thickness_rows_at_vertical_centre(fonts: FontLibrary):
+    base = default_template()
+    template = _shape(base, type="line", color="#FF0000", thickness=6)
+    plain, image = _plain(fonts, base), _plain(fonts, template)
+    changed = ImageChops.difference(plain, image).getbbox()
+    top = 100 + (60 - 6) // 2
+    assert changed == (100, top, 500, top + 6)
+    for y in range(top, top + 6):
+        assert image.getpixel((300, y)) == (255, 0, 0)
+
+
+def test_line_thicker_than_box_keeps_thickness_and_clips_to_canvas(fonts: FontLibrary):
+    base = default_template()
+    template = _shape(base, type="line", color="#FF0000", thickness=40)
+    image = _plain(fonts, template)
+    top = 100 + (60 - 40) // 2
+    assert image.getpixel((300, top)) == (255, 0, 0)
+    assert image.getpixel((300, top + 39)) == (255, 0, 0)
+    edge = replace(template.elements[-1], x=-50, y=-10, w=2000, h=20, thickness=40)
+    image = _plain(fonts, replace(base, elements=base.elements + (edge,)))
+    assert image.size == CANVAS
+
+
+def test_frame_colours_edge_not_centre_and_radius_clears_corner(fonts: FontLibrary):
+    base = default_template()
+    plain = _plain(fonts, base)
+    square = _plain(fonts, _shape(base, type="frame", color="#00FF00", thickness=5))
+    assert square.getpixel((100, 100)) == (0, 255, 0)
+    assert square.getpixel((300, 102)) == (0, 255, 0)
+    assert square.getpixel((499, 159)) == (0, 255, 0)
+    assert square.getpixel((300, 130)) == plain.getpixel((300, 130))
+    rounded = _plain(fonts, _shape(base, type="frame", color="#00FF00", thickness=5, radius=20))
+    assert rounded.getpixel((100, 100)) == plain.getpixel((100, 100))
+    assert rounded.getpixel((300, 102)) == (0, 255, 0)
+
+
+def test_shapes_touching_canvas_edge_with_max_glow_render(fonts: FontLibrary):
+    base = default_template()
+    for kind in ("line", "frame"):
+        shape = Element(id="s1", type=kind, x=0, y=0, w=1080, h=1920, glow=40, shadow=True,
+                        gradient=True, color="#FFFFFF")
+        template = replace(base, elements=base.elements + (shape,))
+        assert _plain(fonts, template).size == CANVAS
+
+
+def test_shape_with_glow_lights_outside_the_shape(fonts: FontLibrary):
+    base = default_template()
+    plain = _plain(fonts, base)
+    glowing = _plain(fonts, _shape(base, type="frame", color="#00FF00", thickness=4, glow=12))
+    assert glowing.getpixel((90, 130)) != plain.getpixel((90, 130))
+
+
+def test_disabled_shape_draws_nothing(fonts: FontLibrary):
+    base = default_template()
+    for kind in ("line", "frame"):
+        template = _shape(base, type=kind, color="#FF0000", enabled=False, glow=20)
+        assert _plain(fonts, template).tobytes() == _plain(fonts, base).tobytes()
+
+
+def test_lineup_with_effects_renders_12_djs_fast(fonts: FontLibrary):
+    base = default_template()
+    lineup = next(e for e in base.elements if e.type == "lineup")
+    template = _with_element(
+        base, lineup.id, glow=40, shadow=True, gradient=True, gradient_color="#FF00AA",
+    )
+    data = sample_data(12, template)
+    start = time.perf_counter()
+    image = render_image(data, template, None, {}, fonts)
+    assert time.perf_counter() - start < 2
+    assert image.tobytes() != _plain(fonts, base, 12).tobytes()
+
+
+def test_lineup_glow_uses_lineup_colour_when_glow_colour_empty(fonts: FontLibrary):
+    base = default_template()
+    lineup = next(e for e in base.elements if e.type == "lineup")
+    template = _with_element(base, lineup.id, glow=15, color="#FF0000", glow_color="")
+    image = _plain(fonts, template, 4)
+    plain = _plain(fonts, _with_element(base, lineup.id, color="#FF0000"), 4)
+    diff = ImageChops.difference(image, plain)
+    assert diff.getbbox() is not None
+    r, g, b = ImageStat.Stat(diff).sum
+    assert r > 0 and g == 0 and b == 0  # lit only in the lineup colour (screen on red)

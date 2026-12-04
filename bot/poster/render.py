@@ -4,12 +4,13 @@ No state is shared between calls; loaded fonts are cached per render only.
 """
 import io
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from bot.poster.data import PosterData, SlotData
+from bot.poster.effects import Effects, effects_of, paint_behind, paint_gradient
 from bot.poster.fonts import FontCache, FontLibrary
 from bot.poster.template import CANVAS, Element, LineupStyle, Template
 
@@ -28,6 +29,7 @@ FROST_MAX_TINT = 0.6
 ELLIPSIS = "…"
 BOLD_TYPES = ("title", "subtitle")
 TEXT_TYPES = ("title", "date", "subtitle", "footer", "text")
+SHAPE_TYPES = ("line", "frame")
 IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "GIF")
 BACKGROUND_MAX_PIXELS = 40_000_000
 LOGO_MAX_PIXELS = 16_000_000  # DJ logos, club logo and QR code
@@ -235,6 +237,23 @@ class _Text:
         return found
 
     @staticmethod
+    def _origin(
+        line: _Line, box: Box, centre: bool, baseline_size: int | None, align: str | None
+    ) -> tuple[int, int]:
+        """Baseline origin of the line inside box. The baseline sits where a
+        baseline_size text would sit (default: the line's own size)."""
+        left, top, right, bottom = line.ink
+        spare = box.w - (right - left)
+        if align is None:
+            shift = spare // 2 if centre else 0
+        else:
+            shift = {"left": 0, "center": spare // 2, "right": spare}[align]
+        x = box.x + shift - left
+        size = baseline_size or line.size
+        y = box.y + (box.h - round(size * 1.05)) // 2 + round(size * 0.8)
+        return x, min(max(y, box.y - top), box.y + box.h - bottom)
+
+    @staticmethod
     def draw(
         draw: ImageDraw.ImageDraw,
         line: _Line,
@@ -242,18 +261,22 @@ class _Text:
         color: str,
         centre: bool,
         baseline_size: int | None = None,
+        target: str = "canvas",
+        align: str | None = None,
     ) -> None:
-        """Draw inside box. The baseline sits where a baseline_size text would sit
-        (default: the line's own size), so shrunk lineup names stay on their line."""
-        left, top, right, bottom = line.ink
-        x = box.x + ((box.w - (right - left)) // 2 if centre else 0) - left
-        size = baseline_size or line.size
-        y = box.y + (box.h - round(size * 1.05)) // 2 + round(size * 0.8)
-        y = min(max(y, box.y - top), box.y + box.h - bottom)
-        passes = []
-        if line.outline:
-            passes.append(("#000000", line.outline))
-        passes.append((color, line.bold))
+        """Draw inside box (align left, center or right; None follows centre).
+
+        target "canvas" draws outline then fill in colour; "union" draws both into an
+        L draw as 255; "fill" only the fill pass into an L draw; "outline" only the
+        outline pass (black) onto the canvas.
+        """
+        x, y = _Text._origin(line, box, centre, baseline_size, align)
+        mask = target in ("union", "fill")
+        passes: list[tuple[str | int, int]] = []
+        if line.outline and target != "fill":
+            passes.append((255 if mask else "#000000", line.outline))
+        if target != "outline":
+            passes.append((255 if mask else color, line.bold))
         for fill, stroke in passes:
             offset = 0.0
             for chunk, font in line.runs:
@@ -386,19 +409,73 @@ def render_image(
         if not element.enabled:
             continue
         box = Box(element.type, element.x, element.y, element.w, element.h)
+        fx = effects_of(element)
         if element.type == "lineup":
-            _draw_lineup(canvas, draw, text, data.slots, element, template.lineup)
+            _draw_lineup(canvas, draw, text, data.slots, element, template.lineup, fx)
         elif element.type == "club_logo":
             _paste_fitted(canvas, assets.get("club_logo"), box, Image.Resampling.LANCZOS)
         elif element.type == "qr":
             _paste_fitted(canvas, assets.get("qr"), box, Image.Resampling.NEAREST)
+        elif element.type in SHAPE_TYPES:
+            _draw_shape(canvas, element)
         elif element.type in TEXT_TYPES:
             value = data.texts.get(element.id, "")
             bold = element.type in BOLD_TYPES
             line = text.fit(value, element.font, element.size, min(element.size, 8), box, bold)
-            if line is not None:
+            if line is None:
+                continue
+            if fx is None:
                 text.draw(draw, line, box, element.color, centre=True)
+                continue
+
+            def draw_line(target_draw: ImageDraw.ImageDraw, target: str,
+                          line: _Line = line, box: Box = box, color: str = element.color) -> None:
+                text.draw(target_draw, line, box, color, centre=True, target=target)
+
+            _with_effects(canvas, element, fx, draw_line)
     return canvas
+
+
+def _draw_shape(canvas: Image.Image, element: Element) -> None:
+    """A line (horizontal across the box, centred vertically) or a frame (rounded
+    outline along the box edge), clipped to the canvas, with the element's effects."""
+    mask = Image.new("L", canvas.size, 0)
+    shape = ImageDraw.Draw(mask)
+    if element.type == "line":
+        top = element.y + (element.h - element.thickness) // 2
+        shape.rectangle(
+            (element.x, top, element.x + element.w - 1, top + element.thickness - 1), fill=255
+        )
+    else:
+        shape.rounded_rectangle(
+            (element.x, element.y, element.x + element.w - 1, element.y + element.h - 1),
+            radius=element.radius, outline=255, width=element.thickness,
+        )
+    fx = effects_of(element)
+    if fx is not None:
+        paint_behind(canvas, mask, fx, element.color)
+    canvas.paste(element.color, mask=mask)
+
+
+def _with_effects(
+    canvas: Image.Image,
+    element: Element,
+    fx: Effects,
+    draw_text: Callable[[ImageDraw.ImageDraw, str], None],
+) -> None:
+    """Paint an element's text with its effects. draw_text(draw, target) draws the
+    text with a _Text.draw target; the order is shadow, glow, text (gradient), outline."""
+    union = Image.new("L", canvas.size, 0)
+    draw_text(ImageDraw.Draw(union), "union")
+    paint_behind(canvas, union, fx, element.color)
+    if not fx.gradient:
+        draw_text(ImageDraw.Draw(canvas), "canvas")
+        return
+    draw_text(ImageDraw.Draw(canvas), "outline")
+    fill = Image.new("L", canvas.size, 0)
+    draw_text(ImageDraw.Draw(fill), "fill")
+    box = (element.x, element.y, element.x + element.w, element.y + element.h)
+    paint_gradient(canvas, fill, box, fx, element.color)
 
 
 def _detail(slot: SlotData, style: LineupStyle) -> str:
@@ -414,23 +491,36 @@ def _draw_lineup(
     slots: tuple[SlotData, ...],
     element: Element,
     style: LineupStyle,
+    fx: Effects | None = None,
 ) -> None:
     layout = lineup_layout(len(slots), element, style)
-    for slot, row in zip(slots, layout.rows, strict=True):
-        parts = {part.kind: part for part in layout.parts(row)}
+    rows = [(slot, {part.kind: part for part in layout.parts(row)})
+            for slot, row in zip(slots, layout.rows, strict=True)]
+    fitted: list[tuple[_Line, Box, str, int | None]] = []
+    for slot, parts in rows:
         name = text.fit(
             slot.name, style.name_font, layout.name_size, layout.detail_size, parts["name"], True
         )
         if name is not None:
-            text.draw(
-                draw, name, parts["name"], element.color, centre=False,
-                baseline_size=layout.name_size,
-            )
+            fitted.append((name, parts["name"], "name", layout.name_size))
         detail = text.fit(
             _detail(slot, style), style.detail_font, layout.detail_size, MIN_TEXT,
             parts["detail"], False,
         )
         if detail is not None:
-            text.draw(draw, detail, parts["detail"], element.color, centre=False)
+            fitted.append((detail, parts["detail"], "detail", None))
+
+    def draw_text(target_draw: ImageDraw.ImageDraw, target: str) -> None:
+        for line, box, _, baseline in fitted:
+            text.draw(
+                target_draw, line, box, element.color, centre=False, baseline_size=baseline,
+                target=target,
+            )
+
+    if fx is None:
+        draw_text(draw, "canvas")
+    else:
+        _with_effects(canvas, element, fx, draw_text)
+    for slot, parts in rows:
         if "logo" in parts:
             _paste_fitted(canvas, slot.logo, parts["logo"], Image.Resampling.LANCZOS)
