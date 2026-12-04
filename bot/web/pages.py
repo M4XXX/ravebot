@@ -10,6 +10,7 @@ import datetime
 import json
 import re
 from html import escape
+from typing import Any
 from urllib.parse import quote
 
 from bot.db.announcements import AnnouncementRule
@@ -150,8 +151,13 @@ input[type=number].in:invalid{border-color:#c2415aaa}
 .fld small.count{align-self:flex-end;margin-top:2px}
 input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
 .thumb{display:block;width:64px;height:64px;object-fit:cover;border-radius:8px;margin-top:6px}
-.idrow{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
-.idrow .btn{margin-top:21px;min-height:32px}
+.idrow{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.idrow .fld{margin:0}
+.idrow .in,.idrow .btn{height:34px}
+.idhelp{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
+.idhelp small{width:230px;max-width:100%;opacity:.6;font-size:11.5px;line-height:1.35}
+.idhelp small.err{opacity:1;color:#ff8da1}.idhelp small.warn{opacity:1;color:#ffd9a8}
+.idhelp small.okt{opacity:1;color:#7fe6bb}
 .chk:empty{display:none}
 .previews{display:flex;gap:12px;flex-wrap:wrap}
 .previews .card{flex:1 1 280px}
@@ -689,6 +695,44 @@ def labeled_input(
     ``extra`` holds further fixed attributes (never user input). The helper sits outside
     the label (linked with aria-describedby), so it is not part of the field's name.
     """
+    fid, control = _input_control(
+        name, value, required=required, maxlength=maxlength, kind=kind, check=check,
+        clear=clear, field_id=field_id, extra=extra,
+    )
+    return _labeled(label, fid, control, helper, wide)
+
+
+def labeled_input_parts(
+    name: str, label: str, value: str, *, helper: str = "", **options: Any
+) -> tuple[str, str]:
+    """labeled_input split in two for ``id_row``: (label + input, helper line)."""
+    fid, control = _input_control(name, value, **options)
+    field = f'<div class="fld"><label for="{_e(fid)}">{_e(label)}</label>{control}</div>'
+    return field, f'<small data-helper id="{_e(fid)}-h">{_e(helper)}</small>'
+
+
+def id_row(fields: list[tuple[str, str]], button: str) -> str:
+    """Inputs (from labeled_input_parts) and a button level in one row; the helper
+    lines follow in a row of their own below, each under its input, so a long helper
+    never pushes an input or the button out of line."""
+    inputs = "".join(field for field, _ in fields)
+    helpers = "".join(helper for _, helper in fields)
+    return f'<div class="idrow">{inputs}{button}</div><div class="idhelp">{helpers}</div>'
+
+
+def _input_control(
+    name: str,
+    value: str,
+    *,
+    required: bool = False,
+    maxlength: int | None = None,
+    kind: str = "text",
+    check: str | None = None,
+    clear: bool = False,
+    field_id: str | None = None,
+    extra: str = "",
+) -> tuple[str, str]:
+    """The input of labeled_input in its box: (field id, HTML)."""
     fid = field_id or f"f-{name}"
     attrs = (
         f'class="in" type="{_e(kind)}" id="{_e(fid)}" name="{_e(name)}" value="{_e(value)}" '
@@ -702,7 +746,7 @@ def labeled_input(
         attrs += f' data-check="{_e(check)}"'
     if clear:
         attrs += " data-clear"
-    return _labeled(label, fid, f'<span class="box"><input {attrs}{extra}></span>', helper, wide)
+    return fid, f'<span class="box"><input {attrs}{extra}></span>'
 
 
 def labeled_textarea(
@@ -853,19 +897,30 @@ def render_dj_form(
             "link": row["stream_url_primary"] or "",
             "alt_link": row["stream_url_backup"] or "",
             "vrchat": row["vrchat_name"] or "",
+            "discord_name": row.get("discord_name") or "",
         }
     else:
         shown = {}
     notes = "".join(
         f'<p class="msg warn" role="status">{_e(text)}</p>' for text in (checks or {}).values()
     )
+    check_button = '<button class="btn g" type="button" data-dj-check>Check</button>'
+    name_field = labeled_input_parts(
+        "discord_name", "Discord user name", shown.get("discord_name", ""),
+        helper="Optional \u00b7 the unique @name, not the server nickname",
+        maxlength=33, clear=True, extra=' spellcheck="false" autocapitalize="off"',
+    )
     if row is not None:
         dj_id = int(row["discord_user_id"])
-        discord = labeled_input(
+        id_field = labeled_input_parts(
             "discord_id", "Discord user ID", str(dj_id) if dj_id > 0 else "",
             helper="Cannot be changed." + ("" if dj_id > 0 else " Guest: no Discord user ID."),
             maxlength=25,
             extra=' readonly data-dj-id inputmode="numeric"',
+        )
+        # Only a guest has a Discord user name (until the member joins the server).
+        discord = (
+            id_row([id_field, name_field], check_button) if dj_id < 0 else id_row([id_field], "")
         )
         hidden = f'<input type="hidden" name="id" value="{_e(dj_id)}">'
         intro = ""
@@ -873,22 +928,23 @@ def render_dj_form(
             '<p class="muted">A logo is saved. Choose a file to replace it.</p>'
             if row["has_logo"] else ""
         )
-        check_button = ""
         title, action, submit = "Edit a DJ", "/djs/edit", "Save"
     else:
-        discord = labeled_input(
+        id_field = labeled_input_parts(
             "discord_id", "Discord user ID", shown.get("discord_id", ""),
             helper="Empty = guest. In Discord: right-click the user \u2192 Copy User ID "
             "(developer mode).",
             maxlength=25, kind="text", check="digits:17-20", clear=True,
             extra=' inputmode="numeric"',
         )
+        discord = id_row([id_field, name_field], check_button)
         hidden = logo_note = ""
         intro = (
             '<p class="muted">DJs with a Discord user ID get booking messages from the bot. '
-            "A DJ without one is a guest: the bot books them but never sends them messages.</p>"
+            "Enter the ID or the Discord user name, not both. A DJ without either is a "
+            "guest: the bot books them but never sends them messages. A guest with a name "
+            "is linked automatically when that member joins the server.</p>"
         )
-        check_button = '<button class="btn g" type="button" data-dj-check>Check</button>'
         title, action, submit = "Add a DJ", "/djs/add", "Add DJ"
     return _page(
         f'{_sub_head(csrf, "/djs", "Back to the DJ list")}'
@@ -896,7 +952,7 @@ def render_dj_form(
         f'<section class="card"><h3>{title}</h3>{intro}'
         f'<form method="post" action="{action}" enctype="multipart/form-data">'
         f"{_csrf_field(csrf)}{hidden}{_dj_fields(shown)}"
-        f'<div class="idrow">{discord}{check_button}</div>'
+        f"{discord}"
         '<div class="chk" data-dj-result role="status" aria-live="polite"></div>'
         f"{_logo_field()}{logo_note}"
         f'<div class="actions"><button class="btn" type="submit">{submit}</button>'

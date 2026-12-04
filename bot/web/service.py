@@ -52,6 +52,7 @@ from bot.services.discord_events import (
 )
 from bot.services.discord_events import NAME_LIMIT as DISCORD_NAME_LIMIT
 from bot.services.discord_events import NO_LOCATION
+from bot.services.discord_lookup import find_member_by_username
 from bot.services.dj_admin import parse_discord_id
 from bot.services.lineup import upcoming_event
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -839,13 +840,34 @@ class AdminPageService:
         guild = home_guild(self._bot)
         if not info.on_server or guild is None:
             return DiscordCheck(info, None, None)
-        channel = await self._management_channel(guild)
         member = guild.get_member(user_id)
         if member is None:
             try:
                 member = await guild.fetch_member(user_id)
             except (disnake.NotFound, disnake.HTTPException):
                 member = None
+        return await self._member_check(guild, member, info)
+
+    async def check_discord_name(self, name: str) -> DiscordCheck | None:
+        """Look a member of the server up by their account name (normalized, see
+        normalize_discord_name). None: no member has this name.
+
+        Lookup errors are raised, also when there is no home server to look in.
+        """
+        guild = home_guild(self._bot)
+        if guild is None:
+            raise RuntimeError("no home server")
+        member = await find_member_by_username(guild, name)
+        if member is None:
+            return None
+        info = UserInfo(
+            int(member.id), clean_name(member.display_name), _avatar_url(member), True
+        )
+        return await self._member_check(guild, member, info)
+
+    async def _member_check(self, guild: Any, member: Any, info: UserInfo) -> DiscordCheck:
+        """The check result for a member: can they see the DJ management channel."""
+        channel = await self._management_channel(guild)
         if channel is None or member is None:
             return DiscordCheck(info, None, None)
         name = getattr(channel, "name", None)

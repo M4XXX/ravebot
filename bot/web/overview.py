@@ -27,7 +27,8 @@ from bot.web.pages import (
     _sub_head,
     _sync_card,
     _time,
-    labeled_input,
+    id_row,
+    labeled_input_parts,
 )
 from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus
 
@@ -346,13 +347,17 @@ def render_admins(rows: list[AdminRow], csrf: str, message: ActionResult | None 
         '<p class="muted">Admins can use the bot\'s admin commands in Discord and log in '
         "here. Owners are set with ADMIN_USER_IDS and cannot be removed here.</p>"
         f'<form method="post" action="/admins/add">{_csrf_field(csrf)}'
-        '<div class="idrow">'
-        + labeled_input(
-            "id", "Discord user ID", "", helper="Only digits, 17 to 20 long", required=True,
-            maxlength=25, check="digits:17-20", clear=True, extra=' inputmode="numeric"',
+        + id_row(
+            [
+                labeled_input_parts(
+                    "id", "Discord user ID", "", helper="Only digits, 17 to 20 long",
+                    required=True, maxlength=25, check="digits:17-20", clear=True,
+                    extra=' inputmode="numeric"',
+                )
+            ],
+            '<button class="btn" type="submit">Add admin</button>',
         )
-        + '<button class="btn" type="submit">Add admin</button></div>'
-        "</form></section>"
+        + "</form></section>"
     )
     return _sub_page(
         csrf,

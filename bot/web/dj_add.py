@@ -8,7 +8,12 @@ from typing import Any
 
 from aiohttp import web
 
-from bot.services.dj_admin import parse_discord_id
+from bot.services.dj_admin import (
+    BAD_NAME_TEXT,
+    BOTH_TEXT,
+    normalize_discord_name,
+    parse_discord_id,
+)
 from bot.web.app import _field, _read_form, _upload_bytes
 from bot.web.poster_service import PreviewError
 
@@ -27,10 +32,16 @@ NOT_MEMBER_TEXT = (
 NO_USER_TEXT = "No Discord user has this ID. It can still be saved."
 FAILED_TEXT = "The Discord user could not be checked now. Try again; the DJ can still be added."
 NO_SERVER = "this server"
+PENDING_TEXT = (
+    "No member with this name on this server. The DJ is saved as a guest and linked "
+    "automatically when someone with this name joins."
+)
 
 
 def _result(state: str, text: str, **extra: Any) -> web.Response:
-    will_be = {"guest": "Guest", "invalid": None}.get(state, "Discord DJ")
+    will_be = {"guest": "Guest", "guest_pending": "Guest", "invalid": None}.get(
+        state, "Discord DJ"
+    )
     body = {
         "state": state, "name": None, "avatar": None, "sees_channel": None,
         "will_be": will_be, "text": text, **extra,
@@ -44,8 +55,42 @@ def register(app: web.Application, service: Any) -> None:
     async def get_script(request: web.Request) -> web.Response:
         return web.Response(text=script, content_type="text/javascript", charset="utf-8")
 
+    def member_result(found: Any, **extra: Any) -> web.Response:
+        info = found.info
+        server = service.server_info()
+        text = f"Member of {server.name if server else NO_SERVER}"
+        channel = f"#{found.channel_name}" if found.channel_name else "the DJ channel"
+        if found.sees_channel is True:
+            text += f" · can see {channel}"
+        elif found.sees_channel is False:
+            text += f" · cannot see {channel} yet"
+        return _result(
+            "member", text, sees_channel=found.sees_channel,
+            name=info.name, avatar=info.avatar_url, **extra,
+        )
+
+    async def check_name(raw_name: str) -> web.Response:
+        try:
+            name = normalize_discord_name(raw_name)
+        except ValueError:
+            return _result("invalid", BAD_NAME_TEXT)
+        assert name is not None
+        try:
+            found = await service.check_discord_name(name)
+        except Exception:
+            return _result("unknown", FAILED_TEXT)
+        if found is None:
+            return _result("guest_pending", PENDING_TEXT)
+        return member_result(found, discord_id=str(found.info.user_id))
+
     async def post_check(request: web.Request) -> web.Response:
-        raw = (_field(await _read_form(request), "discord_id") or "").strip()
+        form = await _read_form(request)
+        raw = (_field(form, "discord_id") or "").strip()
+        raw_name = (_field(form, "discord_name") or "").strip()
+        if raw and raw_name:
+            return _result("invalid", BOTH_TEXT)
+        if raw_name:
+            return await check_name(raw_name)
         if not raw:
             return _result("guest", GUEST_TEXT)
         user_id = parse_discord_id(raw)
@@ -61,14 +106,7 @@ def register(app: web.Application, service: Any) -> None:
         details = {"name": info.name, "avatar": info.avatar_url}
         if not info.on_server:
             return _result("not_member", NOT_MEMBER_TEXT, **details)
-        server = service.server_info()
-        text = f"Member of {server.name if server else NO_SERVER}"
-        channel = f"#{found.channel_name}" if found.channel_name else "the DJ channel"
-        if found.sees_channel is True:
-            text += f" · can see {channel}"
-        elif found.sees_channel is False:
-            text += f" · cannot see {channel} yet"
-        return _result("member", text, sees_channel=found.sees_channel, **details)
+        return member_result(found)
 
     async def post_poster_preview(request: web.Request) -> web.Response:
         form = await _read_form(request)

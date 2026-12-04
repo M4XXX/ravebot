@@ -11,6 +11,8 @@
   var csrf = form.querySelector('input[name="csrf"]');
   var nameInput = form.querySelector('input[name="name"]');
   var idInput = form.querySelector('input[name="discord_id"]');
+  // The Discord user name (input name="discord_name"); absent when editing a Discord DJ.
+  var userInput = form.querySelector('input[name="discord_name"]');
   var logoInput = form.querySelector('input[name="logo"]');
   var idField = form.querySelector('input[name="id"]'); // only when editing
   var checkButton = document.querySelector("[data-dj-check]");
@@ -45,6 +47,7 @@
   function showResult(data) {
     clear(resultBox);
     var warn = data.state === "unknown" || data.state === "not_member" ||
+      data.state === "guest_pending" ||
       data.state === "invalid" || data.sees_channel === false;
     var row = el("div", warn ? "row warn" : "row");
     if (data.avatar) {
@@ -59,6 +62,9 @@
     who.appendChild(el("b", "", data.name || (data.state === "guest" ? "Guest" : "Discord user")));
     who.appendChild(el("small", "", data.text));
     row.appendChild(who);
+    if (data.discord_id) {
+      who.appendChild(el("small", "", "Discord user ID " + data.discord_id));
+    }
     if (data.will_be) {
       row.appendChild(el("span", "tag", "Will be: " + data.will_be));
     }
@@ -77,7 +83,13 @@
     }
     var body = new FormData();
     body.append("csrf", csrf.value);
-    body.append("discord_id", idInput.value);
+    // A disabled input is not sent, the same as when the form is submitted.
+    if (!idInput.disabled) {
+      body.append("discord_id", idInput.value);
+    }
+    if (userInput && !userInput.disabled) {
+      body.append("discord_name", userInput.value);
+    }
     fetch("/djs/check", { method: "POST", body: body, credentials: "same-origin" })
       .then(function (response) {
         var type = response.headers.get("Content-Type") || "";
@@ -107,16 +119,36 @@
     checkButton.addEventListener("click", runCheck);
   }
 
-  idInput.addEventListener("input", function () {
-    checkSerial++; // an answer for the old ID no longer applies
+  function onDiscordInput() {
+    checkSerial++; // an answer for the old ID or name no longer applies
     if (checkButton) {
       checkButton.disabled = false;
     }
     clear(resultBox);
-  });
+    exclusive();
+  }
+
+  // ID or name, never both: a value in one disables the other (a disabled input is not
+  // submitted). With both filled (a refused form shown again) both stay usable, so the
+  // admin can clear one. A read-only ID (editing) never takes part.
+  function exclusive() {
+    if (!userInput || idInput.readOnly) {
+      return;
+    }
+    var hasId = idInput.value.trim() !== "";
+    var hasName = userInput.value.trim() !== "";
+    idInput.disabled = hasName && !hasId;
+    userInput.disabled = hasId && !hasName;
+  }
+
+  idInput.addEventListener("input", onDiscordInput);
+  if (userInput) {
+    userInput.addEventListener("input", onDiscordInput);
+  }
+  exclusive();
 
   if (idField) {
-    runCheck(); // editing: show the status of the saved Discord ID on page open
+    runCheck(); // editing: show the status of the saved Discord ID or name on page open
   }
 
   // --- Discord lineup mock ---------------------------------------------------------------

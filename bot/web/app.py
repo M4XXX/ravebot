@@ -29,7 +29,7 @@ from aiohttp import web
 from multidict import MultiDictProxy
 
 from bot.services.announcement_template import GENERAL, START
-from bot.services.dj_admin import parse_discord_id
+from bot.services.dj_admin import BOTH_TEXT, parse_discord_id
 from bot.ui import texts
 from bot.web.auth import (
     COOKIE_NAME,
@@ -346,7 +346,7 @@ def _logo_bytes(form: MultiDictProxy[Any]) -> bytes | None:
     return file.read() or None
 
 
-_DJ_FIELDS = ("name", "link", "alt_link", "vrchat", "discord_id")
+_DJ_FIELDS = ("name", "link", "alt_link", "vrchat", "discord_id", "discord_name")
 
 
 def _dj_values(form: MultiDictProxy[Any]) -> dict[str, str]:
@@ -561,6 +561,8 @@ def create_app(
         form = await _read_form(request)
         values = _dj_values(form)
         raw_discord = values["discord_id"].strip()
+        if raw_discord and values["discord_name"].strip():
+            return await dj_add_page(request, ActionResult(False, BOTH_TEXT), 400, values)
         discord_id = parse_discord_id(raw_discord) if raw_discord else None
         if raw_discord and discord_id is None:
             return await dj_add_page(request, ActionResult(False, FORMAT_MESSAGE), 400, values)
@@ -572,6 +574,7 @@ def create_app(
             vrchat=values["vrchat"],
             discord_id=discord_id,
             logo=_logo_bytes(form),
+            discord_name=values["discord_name"] or None,
         )
         if not result.ok:
             return await dj_add_page(request, ActionResult(False, result.message), 400, values)
@@ -601,18 +604,29 @@ def create_app(
         if row is None:
             return await djs_page(request, ActionResult(False, NO_DJ_MESSAGE), 404)
         values = _dj_values(form)
+
+        def refused(text: str) -> web.Response:
+            page = render_dj_form(
+                request["session"].csrf, row=row,
+                message=ActionResult(False, text), values=values,
+            )
+            return _html(page, 400)
+
+        # The ID cannot be changed (the field is shown read-only); a name next to it is
+        # refused like on the add page.
+        if values["discord_id"].strip() and values["discord_name"].strip():
+            return refused(BOTH_TEXT)
+        fields = {k: values[k] for k in ("name", "link", "alt_link", "vrchat")}
+        if "discord_name" in form:  # only the guest form has it; the service checks
+            fields["discord_name"] = values["discord_name"]
         result = await service.djs.edit_dj(
             admin_name=ADMIN_NAME,
             dj_id=row["discord_user_id"],
-            fields={k: values[k] for k in ("name", "link", "alt_link", "vrchat")},
+            fields=fields,
             logo=_logo_bytes(form),
         )
         if not result.ok:
-            page = render_dj_form(
-                request["session"].csrf, row=row,
-                message=ActionResult(False, result.message), values=values,
-            )
-            return _html(page, 400)
+            return refused(result.message)
         return await djs_page(request, ActionResult(True, result.message, result.warnings))
 
     async def get_dj_delete(request: web.Request) -> web.Response:
