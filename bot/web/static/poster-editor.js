@@ -570,7 +570,8 @@
     return input;
   }
 
-  function numberInput(value, low, high, apply) {
+  // `committed` (optional) runs after the value is accepted on `change` (not while typing).
+  function numberInput(value, low, high, apply, committed) {
     var input = node("input", {
       "class": "in",
       type: "number",
@@ -593,6 +594,9 @@
       }
       value = apply(clamp(parsed, low, high));
       input.value = String(value);
+      if (committed) {
+        committed();
+      }
     });
     return input;
   }
@@ -696,11 +700,16 @@
     var shape = isShape(element);
     props.appendChild(node("h4", {}, "Effects"));
     // Glow strength 0 = off, otherwise MIN_GLOW to MAX_GLOW.
+    var glowWasOn = element.glow > 0;
     field("Glow strength (0 = off)", numberInput(element.glow, 0, MAX_GLOW, function (v) {
       element.glow = v === 1 ? MIN_GLOW : v;
       return element.glow;
+    }, function () {
+      if ((element.glow > 0) !== glowWasOn) {
+        drawProps(); // show or hide the glow colour fields
+      }
     }));
-    if (element.glow > 0) {
+    if (glowWasOn) {
       field("Glow colour: same as " + (shape ? "shape" : "text"),
         checkbox(element.glow_color === "", function (v) {
           element.glow_color = v ? "" : element.color;
