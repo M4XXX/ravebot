@@ -851,6 +851,17 @@ async def test_editor_script_has_no_dangerous_dom_calls(store) -> None:
         assert call not in body, call
 
 
+async def test_editor_script_has_the_preset_actions(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        body = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    for text in ("canonical", "loadPreset", "isModified", "drawPresetBar", "postPreset",
+                 "/poster/presets/save", "/poster/presets/update", "/poster/presets/delete",
+                 "window.confirm", "window.prompt", "MAX_PRESET_NAME", "MAX_PRESETS",
+                 "Replace your unsaved changes with this preset?"):
+        assert text in body, text
+
+
 async def test_page_embeds_the_template_safely(store) -> None:
     hostile = "</script><script>alert(1)</script><!--"
     template = json.loads(TEMPLATE)

@@ -32,6 +32,8 @@
   var MAX_TEXT_LENGTH = 200;
   var MAX_PREVIEW_COUNT = 100;
   var MAX_IMAGES = 10;
+  var MAX_PRESET_NAME = 40;
+  var MAX_PRESETS = 20;
   var IMAGE_TYPE = "image";
   var TITLE_SOURCES = [["text", "Text"], ["image", "Image"]];
   var TEXT_TYPE = "text";
@@ -106,6 +108,20 @@
   var fsButton = document.getElementById("pe-fs");
   var fsExit = document.getElementById("pe-fs-exit");
   var csrf = saveForm.querySelector('input[name="csrf"]').value;
+  var presetSelect = document.getElementById("pe-preset");
+  var basedOn = document.getElementById("pe-based-on");
+  var modifiedMark = document.getElementById("pe-modified");
+  var presetReset = document.getElementById("pe-preset-reset");
+  var presetSave = document.getElementById("pe-preset-save");
+  var presetUpdate = document.getElementById("pe-preset-update");
+  var presetDelete = document.getElementById("pe-preset-delete");
+  var presetsBlock = document.getElementById("poster-presets");
+  var basedOnBlock = document.getElementById("poster-based-on");
+  var presets = presetsBlock ? JSON.parse(presetsBlock.textContent) : [];
+  var base = basedOnBlock
+    ? JSON.parse(basedOnBlock.textContent)
+    : { ref: "", name: "", removed: false };
+  var loaded = null; // canonical form of the template as last loaded or stored
 
   var boxes = {}; // element id -> box node
   var positionFields = {}; // x, y, w, h -> input of the selected element
@@ -202,6 +218,7 @@
 
   function changed() {
     dirty = true;
+    showModified();
     schedulePreview();
   }
 
@@ -1377,10 +1394,228 @@
   });
   window.addEventListener("resize", rescale);
 
+  // ---- presets ----
+  // A preset is a template to start from. Choosing, resetting, saving, updating and deleting
+  // presets never changes the template posters use; only Save does. The server checks
+  // every value again.
+
+  // The template as text with sorted keys, so two equal templates compare equal.
+  function canonical(value) {
+    if (Array.isArray(value)) {
+      return "[" + value.map(canonical).join(",") + "]";
+    }
+    if (value !== null && typeof value === "object") {
+      return "{" + Object.keys(value).sort().map(function (key) {
+        return JSON.stringify(key) + ":" + canonical(value[key]);
+      }).join(",") + "}";
+    }
+    return JSON.stringify(value);
+  }
+
+  function findPreset(ref) {
+    for (var i = 0; i < presets.length; i += 1) {
+      if (presets[i].ref === ref) {
+        return presets[i];
+      }
+    }
+    return null;
+  }
+
+  function customPresets() {
+    return presets.filter(function (preset) {
+      return !preset.builtin;
+    });
+  }
+
+  function isModified() {
+    var entry = findPreset(base.ref);
+    return entry !== null && canonical(template) !== canonical(entry.template);
+  }
+
+  function showModified() {
+    modifiedMark.hidden = !isModified();
+    if (!modifiedMark.hidden) {
+      modifiedMark.textContent = "Modified";
+    }
+  }
+
+  function drawPresetBar() {
+    var entry = findPreset(base.ref);
+    while (presetSelect.firstChild) {
+      presetSelect.removeChild(presetSelect.firstChild);
+    }
+    presetSelect.appendChild(node("option", { value: "" }, "Choose a preset"));
+    [["Built-in", true], ["Your presets", false]].forEach(function (group) {
+      var members = presets.filter(function (preset) {
+        return preset.builtin === group[1];
+      });
+      if (!members.length) {
+        return;
+      }
+      var holder = node("optgroup", { label: group[0] });
+      members.forEach(function (preset) {
+        holder.appendChild(node("option", { value: preset.ref }, preset.name));
+      });
+      presetSelect.appendChild(holder);
+    });
+    presetSelect.value = entry ? entry.ref : "";
+    if (entry) {
+      basedOn.textContent = "Based on: " + entry.name;
+    } else if (base.removed && base.name) {
+      basedOn.textContent = base.name + " (removed)";
+    } else {
+      basedOn.textContent = "";
+    }
+    presetReset.disabled = !entry;
+    presetUpdate.disabled = !entry || entry.builtin;
+    presetDelete.disabled = !entry || entry.builtin;
+    showModified();
+  }
+
+  // Puts `source` (a template object) into the editor.
+  function useTemplate(source) {
+    template = JSON.parse(JSON.stringify(source));
+    selectedId = null;
+    darken.value = String(template.darken);
+    outline.checked = template.outline;
+    drawCanvas();
+    refresh();
+  }
+
+  function loadPreset(ref) {
+    var entry = findPreset(ref);
+    if (!entry) {
+      drawPresetBar();
+      return;
+    }
+    if (canonical(template) !== loaded
+        && !window.confirm("Replace your unsaved changes with this preset?")) {
+      drawPresetBar(); // keeps the selection on the base
+      return;
+    }
+    useTemplate(entry.template);
+    base = { ref: entry.ref, name: entry.name, removed: false };
+    loaded = canonical(template);
+    changed(); // preview; unsaved
+    drawPresetBar();
+  }
+
+  // Sends one preset request; resolves with the JSON of the answer, rejects with its text.
+  function postPreset(path, fields) {
+    var body = new FormData();
+    body.append("csrf", csrf);
+    Object.keys(fields).forEach(function (name) {
+      body.append(name, fields[name]);
+    });
+    return fetch(path, { method: "POST", body: body, credentials: "same-origin" })
+      .then(function (response) {
+        var type = response.headers.get("Content-Type") || "";
+        if (response.ok && type.indexOf("application/json") === 0) {
+          return response.json();
+        }
+        if (type.indexOf("text/plain") === 0) {
+          return response.text().then(function (text) {
+            throw new Error(text);
+          });
+        }
+        throw new Error("The preset could not be saved. Reload the page and try again.");
+      });
+  }
+
+  function presetFailed(error) {
+    showStatus(error && error.message ? error.message : "The preset request failed.", false);
+  }
+
+  // Takes the answer of a save or update: the new custom list and the preset to base on.
+  function presetsSaved(data, message) {
+    presets = presets.filter(function (preset) {
+      return preset.builtin;
+    }).concat(data.presets);
+    var entry = findPreset(data.selected);
+    base = entry
+      ? { ref: entry.ref, name: entry.name, removed: false }
+      : { ref: "", name: "", removed: false };
+    loaded = canonical(template);
+    drawPresetBar();
+    showStatus(message, true);
+  }
+
+  function nameProblem(name) {
+    if (Array.from(name).length < 1 || Array.from(name).length > MAX_PRESET_NAME) {
+      return "The preset name must be 1 to " + MAX_PRESET_NAME + " characters.";
+    }
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(name)) {
+      return "The preset name must not contain control characters.";
+    }
+    return "";
+  }
+
+  presetSelect.addEventListener("change", function () {
+    loadPreset(presetSelect.value);
+  });
+  presetReset.addEventListener("click", function () {
+    if (findPreset(base.ref)) {
+      loadPreset(base.ref);
+    }
+  });
+  presetSave.addEventListener("click", function () {
+    if (customPresets().length >= MAX_PRESETS) {
+      showStatus("There are already " + MAX_PRESETS + " presets. Delete one first.", false);
+      return;
+    }
+    var answer = window.prompt("Name of the new preset (up to " + MAX_PRESET_NAME
+      + " characters)", "");
+    if (answer === null) {
+      return;
+    }
+    var name = answer.trim();
+    var problem = nameProblem(name);
+    if (problem) {
+      showStatus(problem, false);
+      return;
+    }
+    postPreset("/poster/presets/save", { name: name, template: JSON.stringify(template) })
+      .then(function (data) {
+        presetsSaved(data, "Preset saved.");
+      })
+      .catch(presetFailed);
+  });
+  presetUpdate.addEventListener("click", function () {
+    var entry = findPreset(base.ref);
+    if (!entry || entry.builtin) {
+      return;
+    }
+    postPreset("/poster/presets/update", { preset: entry.ref, template: JSON.stringify(template) })
+      .then(function (data) {
+        presetsSaved(data, "Preset updated.");
+      })
+      .catch(presetFailed);
+  });
+  presetDelete.addEventListener("click", function () {
+    var entry = findPreset(base.ref);
+    if (!entry || entry.builtin) {
+      return;
+    }
+    if (!window.confirm("Delete the preset " + entry.name + "?")) {
+      return;
+    }
+    postPreset("/poster/presets/delete", { preset: entry.ref })
+      .then(function (data) {
+        presets = presets.filter(function (preset) {
+          return preset.builtin;
+        }).concat(data.presets);
+        base = { ref: entry.ref, name: entry.name, removed: true };
+        drawPresetBar();
+        showStatus("Preset deleted.", true);
+      })
+      .catch(presetFailed);
+  });
+
   // ---- save, reset, leaving ----
 
   saveForm.addEventListener("submit", function () {
     saveForm.querySelector('input[name="template"]').value = JSON.stringify(template);
+    saveForm.querySelector('input[name="preset"]').value = base.ref;
     leaving = true;
     cancelScheduledPreview();
     previewQueued = false;
@@ -1408,5 +1643,8 @@
 
   drawCanvas();
   refresh();
+  // What the editor last loaded: the base preset, or the page's template without a base.
+  loaded = canonical(findPreset(base.ref) ? findPreset(base.ref).template : template);
+  drawPresetBar();
   preview();
 })();
