@@ -15,7 +15,7 @@ from bot.db.config import get_value, set_value
 from bot.db.schedule_rules import get_default, insert_rule, list_rules, set_default
 from bot.services.schedule import ScheduleService
 from bot.services.schedule_rules import Rule
-from bot.services.schedule_settings import GridSettings
+from bot.services.schedule_settings import GridSettings, load_grid
 from bot.timezone import local_today
 from bot.ui import texts
 from bot.web import schedule_page
@@ -231,7 +231,8 @@ async def test_schedule_change_is_confirmed_with_its_digest(pool, ctx) -> None:
     assert (stale.ok, stale.message) == (False, schedule_page.SCHEDULE_CHANGED)
     assert await get_value(pool, GUILD, "event_interval_days") == "7"
     with patch("bot.services.event_replenish.replenish_events", AsyncMock(return_value=0)):
-        done = await page.confirm_change(new, frozenset(), schedule_page.plan_digest(plan))
+        digest = schedule_page.plan_digest(plan, await load_grid(pool, GUILD), new)
+        done = await page.confirm_change(new, frozenset(), digest)
     assert done.ok
     assert await get_value(pool, GUILD, "event_interval_days") == "14"
     [rule] = await list_rules(pool, GUILD)

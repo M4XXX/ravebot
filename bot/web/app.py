@@ -393,7 +393,13 @@ def _keep_choices(form: MultiDictProxy[Any]) -> dict[int, str]:
     choices: dict[int, str] = {}
     for key, value in form.items():
         index = key.removeprefix("keep_")
-        if index != key and index.isdigit() and len(index) <= 6 and isinstance(value, str):
+        if (
+            index != key
+            and index.isascii()
+            and index.isdigit()
+            and len(index) <= 6
+            and isinstance(value, str)
+        ):
             choices[int(index)] = value
     return choices
 
@@ -798,10 +804,16 @@ def create_app(
         old, numbers = context
         if choices is None:
             choices = {}
+        digest = plan_digest(plan, old, new)
         page = render_schedule_confirm(
-            old, new, plan, numbers, plan_digest(plan), request["session"].csrf, choices, message
+            old, new, plan, numbers, digest, request["session"].csrf, choices, message
         )
         return _html(page, status)
+
+    async def _digest(plan: SchedulePlan, new: GridSettings) -> str:
+        """The digest of ``plan`` with the stored grid it was computed against."""
+        context = await _schedule_service().change_context()
+        return plan_digest(plan, context[0] if context is not None else None, new)
 
     async def settings_saved(request: web.Request, result: ActionResult) -> web.Response:
         later = result.message == schedule_settings.SAVED_EVENTS_LATER
@@ -839,7 +851,7 @@ def create_app(
                                        settings=values)
         if plan.grid_changed or plan.conflicts:
             return await settings_confirm_page(request, new, plan, values)
-        result = await schedule.confirm_change(new, frozenset(), plan_digest(plan))
+        result = await schedule.confirm_change(new, frozenset(), await _digest(plan, new))
         if not result.ok:
             return await schedule_page(request, result, 400, settings=values)
         return await settings_saved(request, result)
@@ -856,7 +868,7 @@ def create_app(
             context = await schedule.change_context()
             numbers = context[1] if context is not None else {}
             changed = None
-            if plan_digest(plan) != digest:
+            if plan_digest(plan, context[0] if context else None, new) != digest:
                 changed = ActionResult(False, SCHEDULE_CHANGED)
             return await settings_confirm_page(
                 request, new, plan, values, earlier_choices(plan, numbers), changed
@@ -866,7 +878,7 @@ def create_app(
             return await settings_saved(request, result)
         fresh = await schedule.preview_change(new)
         # The choices are kept only while the conflicts they point at are the same
-        kept = choices if plan_digest(fresh) == digest else {}
+        kept = choices if await _digest(fresh, new) == digest else {}
         return await settings_confirm_page(request, new, fresh, values, kept, result, 400)
 
     async def _rule_or_none(request: web.Request) -> Any:

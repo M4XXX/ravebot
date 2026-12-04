@@ -161,48 +161,102 @@ def _plan(conflicts=(), moves=(), new_events=2, changed=True) -> SchedulePlan:
     return SchedulePlan(changed, list(moves), list(conflicts), new_events, None)
 
 
+OLD = GridSettings(True, 7, None, 6)
+NEW = GridSettings(True, 14, None, 6)
+RULE_C = Rule(11, "genre", "House", 1, DAY)
+
+
+def _digest(plan: SchedulePlan, old: GridSettings = OLD, new: GridSettings = NEW) -> str:
+    return schedule_page.plan_digest(plan, old, new)
+
+
+def _stored(plan: SchedulePlan, old: GridSettings = OLD):
+    """Patches: the plan (conflicts with a dropped rule disappear, as in the real
+    service), the stored grid and apply; yields the apply mock."""
+
+    async def planner(ctx, guild_id, new, drop_rule_ids=frozenset()):
+        left = [(a, b) for a, b in plan.conflicts
+                if a.id not in drop_rule_ids and b.id not in drop_rule_ids]
+        return SchedulePlan(plan.grid_changed, plan.moves, left, plan.new_events, None)
+
+    return (
+        patch.object(ss, "plan_schedule_change", AsyncMock(side_effect=planner)),
+        patch.object(ss, "load_grid", AsyncMock(return_value=old)),
+        patch.object(
+            ss, "apply_schedule_change", AsyncMock(return_value=ActionResult(True, ss.SAVED))
+        ),
+    )
+
+
 def test_plan_digest_is_stable_and_follows_the_effects() -> None:
     moved = (RULE_A, Rule(3, "location", "Hall B", 2, DAY + datetime.timedelta(7)))
     one = _plan([(RULE_A, RULE_B)], [moved])
     same = _plan([(RULE_A, RULE_B)], [moved])
-    assert schedule_page.plan_digest(one) == schedule_page.plan_digest(same)
-    assert len(schedule_page.plan_digest(one)) >= 32
+    assert _digest(one) == _digest(same)
+    assert len(_digest(one)) >= 32
     for other in (
         _plan([(RULE_A, RULE_B)], [moved], new_events=3),
         _plan([], [moved]),
         _plan([(RULE_A, RULE_B)], []),
     ):
-        assert schedule_page.plan_digest(other) != schedule_page.plan_digest(one)
+        assert _digest(other) != _digest(one)
+    # the stored grid and the new grid are part of it
+    assert _digest(one, old=GridSettings(True, 7, None, 9)) != _digest(one)
+    assert _digest(one, old=GridSettings(False, 7, None, 6)) != _digest(one)
+    assert _digest(one, new=GridSettings(True, 14, None, 8)) != _digest(one)
 
 
 async def test_confirm_with_a_stale_digest_stores_nothing() -> None:
     page, _ = _page()
     plan = _plan([(RULE_A, RULE_B)])
-    with (
-        patch.object(ss, "plan_schedule_change", AsyncMock(return_value=plan)),
-        patch.object(ss, "apply_schedule_change", AsyncMock()) as apply,
-    ):
-        result = await page.confirm_change(GridSettings(True, 14, None, 6), frozenset({9}), "x")
+    p_plan, p_grid, p_apply = _stored(plan)
+    with p_plan, p_grid, p_apply as apply:
+        result = await page.confirm_change(NEW, frozenset({9}), "x")
     assert not result.ok and result.message == schedule_page.SCHEDULE_CHANGED
     assert result.message == "The schedule changed in the meantime. Please review again."
+    apply.assert_not_awaited()
+
+
+async def test_confirm_refuses_when_the_stored_lookahead_changed_since_the_preview() -> None:
+    page, _ = _page()
+    plan = _plan([(RULE_A, RULE_B)])
+    reviewed = _digest(plan)  # the admin saw the stored grid OLD
+    p_plan, p_grid, p_apply = _stored(plan, old=GridSettings(True, 7, None, 9))
+    with p_plan, p_grid, p_apply as apply:
+        result = await page.confirm_change(NEW, frozenset({9}), reviewed)
+    assert not result.ok and result.message == schedule_page.SCHEDULE_CHANGED
     apply.assert_not_awaited()
 
 
 async def test_confirm_refuses_a_conflict_without_a_choice() -> None:
     page, _ = _page()
     plan = _plan([(RULE_A, RULE_B)])
-    digest = schedule_page.plan_digest(plan)
+    p_plan, p_grid, p_apply = _stored(plan)
+    with p_plan, p_grid, p_apply as apply:
+        missing = await page.confirm_change(NEW, frozenset(), _digest(plan))
+        # a rule id that is not in a conflict is no choice
+        foreign = await page.confirm_change(NEW, frozenset({77}), _digest(plan))
+    assert not missing.ok and missing.message == schedule_page.CHOOSE_ALL
+    assert missing.message == "Choose which rule to keep for every conflict."
+    assert not foreign.ok and foreign.message == schedule_page.CHOOSE_ALL
+    apply.assert_not_awaited()
+
+
+async def test_confirm_refuses_when_conflicts_remain_with_the_drops() -> None:
+    page, _ = _page()
+    plan = _plan([(RULE_A, RULE_B)])
+    left = _plan([(RULE_B, RULE_C)])
+
+    async def planner(ctx, guild_id, new, drop_rule_ids=frozenset()):
+        return left if drop_rule_ids else plan
+
     with (
-        patch.object(ss, "plan_schedule_change", AsyncMock(return_value=plan)),
+        patch.object(ss, "plan_schedule_change", AsyncMock(side_effect=planner)),
+        patch.object(ss, "load_grid", AsyncMock(return_value=OLD)),
         patch.object(ss, "apply_schedule_change", AsyncMock()) as apply,
     ):
-        missing = await page.confirm_change(GridSettings(True, 14, None, 6), frozenset(), digest)
-        # a rule id that is not in a conflict is no choice
-        foreign = await page.confirm_change(
-            GridSettings(True, 14, None, 6), frozenset({77}), digest
-        )
-    assert not missing.ok and missing.message == schedule_page.CHOOSE_ALL
-    assert not foreign.ok and foreign.message == schedule_page.CHOOSE_ALL
+        result = await page.confirm_change(NEW, frozenset({3}), _digest(plan))
+    assert not result.ok and result.message == schedule_page.CHOOSE_ALL
     apply.assert_not_awaited()
 
 
@@ -210,7 +264,6 @@ async def test_confirm_applies_the_drops_under_the_guild_lock() -> None:
     from bot.ui.setup_wizard import guild_lock
 
     page, _ = _page()
-    new = GridSettings(True, 14, None, 6)
     plan = _plan([(RULE_A, RULE_B)])
     held: list[bool] = []
 
@@ -218,17 +271,35 @@ async def test_confirm_applies_the_drops_under_the_guild_lock() -> None:
         held.append(guild_lock(guild_id).locked())
         return ActionResult(True, ss.SAVED)
 
+    p_plan, p_grid, _ = _stored(plan)
     with (
-        patch.object(ss, "plan_schedule_change", AsyncMock(return_value=plan)) as plan_call,
+        p_plan as plan_call, p_grid,
         patch.object(ss, "apply_schedule_change", AsyncMock(side_effect=apply)) as apply_call,
     ):
-        result = await page.confirm_change(
-            new, frozenset({9, 77}), schedule_page.plan_digest(plan)
-        )
+        result = await page.confirm_change(NEW, frozenset({9, 77}), _digest(plan))
     assert result.ok
-    plan_call.assert_awaited_once_with(page._ctx, 7, new)
-    apply_call.assert_awaited_once_with(page._ctx, 7, new, frozenset({9}))
+    assert plan_call.await_args_list[0].args == (page._ctx, 7, NEW)
+    apply_call.assert_awaited_once_with(page._ctx, 7, NEW, frozenset({9}))
     assert held == [True]
+
+
+async def test_three_rules_on_one_event_can_be_resolved() -> None:
+    """A, B, C all conflict: pairs (A,B), (A,C), (B,C). Keeping A removes B and C;
+    the (B,C) pair is then resolved by the other choices, whatever its radio says."""
+    page, _ = _page()
+    plan = _plan([(RULE_A, RULE_B), (RULE_A, RULE_C), (RULE_B, RULE_C)])
+    for choices in ({0: "a", 1: "a", 2: "a"}, {0: "a", 1: "a", 2: "b"}, {0: "a", 1: "a"}):
+        drops = schedule_page.drops_from_choices(plan, choices)
+        assert drops == frozenset({9, 11})
+        p_plan, p_grid, p_apply = _stored(plan)
+        with p_plan, p_grid, p_apply as apply:
+            result = await page.confirm_change(NEW, drops, _digest(plan))
+        assert result.ok, choices
+        apply.assert_awaited_once_with(page._ctx, 7, NEW, frozenset({9, 11}))
+    # Resolve all keeps rule 1 only
+    numbers = {3: 1, 9: 2, 11: 3}
+    earlier = schedule_page.earlier_choices(plan, numbers)
+    assert schedule_page.drops_from_choices(plan, earlier) == frozenset({9, 11})
 
 
 async def test_confirm_refuses_without_a_server() -> None:
@@ -240,15 +311,14 @@ async def test_confirm_refuses_without_a_server() -> None:
 
 async def test_preview_change_passes_the_grid() -> None:
     page, _ = _page()
-    new = GridSettings(True, 14, None, 6)
     plan = _plan()
     with patch.object(ss, "plan_schedule_change", AsyncMock(return_value=plan)) as call:
-        assert await page.preview_change(new) is plan
-    call.assert_awaited_once_with(page._ctx, 7, new)
+        assert await page.preview_change(NEW) is plan
+    call.assert_awaited_once_with(page._ctx, 7, NEW)
 
 
 def test_drops_from_choices_and_earlier_rule() -> None:
-    plan = _plan([(RULE_A, RULE_B), (RULE_B, Rule(11, "genre", "House", 1, DAY))])
+    plan = _plan([(RULE_A, RULE_B), (RULE_B, RULE_C)])
     # keep_0=a drops rule 9; keep_1=b drops rule 9 again; a missing choice drops nothing
     assert schedule_page.drops_from_choices(plan, {0: "a", 1: "b"}) == frozenset({9})
     assert schedule_page.drops_from_choices(plan, {1: "a"}) == frozenset({11})
@@ -256,22 +326,9 @@ def test_drops_from_choices_and_earlier_rule() -> None:
     # the earlier rule is the lower number shown on the page, not the first of the pair
     numbers = {3: 2, 9: 1, 11: 3}
     assert schedule_page.earlier_choices(plan, numbers) == {0: "b", 1: "a"}
-
-
-async def test_confirm_refuses_a_rule_kept_in_one_conflict_and_removed_in_another() -> None:
-    page, _ = _page()
-    rule_c = Rule(11, "genre", "House", 1, DAY)
-    # keep 9 over 3 (drop 3) and keep 3 over 11 (drop 11): 3 is kept and removed
-    plan = _plan([(RULE_A, RULE_B), (RULE_A, rule_c)])
-    with (
-        patch.object(ss, "plan_schedule_change", AsyncMock(return_value=plan)),
-        patch.object(ss, "apply_schedule_change", AsyncMock()) as apply,
-    ):
-        result = await page.confirm_change(
-            GridSettings(True, 14, None, 6), frozenset({3, 11}), schedule_page.plan_digest(plan)
-        )
-    assert not result.ok and result.message == schedule_page.KEPT_AND_REMOVED
-    apply.assert_not_awaited()
+    # a chain A-B, B-C kept greedily by number: rule 1 (id 3) kept, 9 dropped, 11 kept
+    chain = schedule_page.earlier_choices(plan, {3: 1, 9: 2, 11: 3})
+    assert schedule_page.drops_from_choices(plan, chain) == frozenset({9})
 
 
 async def test_preview_failure_becomes_a_refusal() -> None:

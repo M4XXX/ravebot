@@ -7,7 +7,13 @@ import pytest
 from bot.results import ActionResult
 from bot.services.schedule import ScheduleDate
 from bot.services.schedule_rules import Rule
-from bot.services.schedule_settings import SAVED, SAVED_EVENTS_LATER, GridSettings, SchedulePlan
+from bot.services.schedule_settings import (
+    SAVE_FAILED,
+    SAVED,
+    SAVED_EVENTS_LATER,
+    GridSettings,
+    SchedulePlan,
+)
 from bot.ui import texts
 from bot.web import schedule_page
 from bot.web.auth import SessionManager
@@ -93,7 +99,7 @@ class FakeSchedule:
         return self.plan
 
     async def change_context(self):
-        return GridSettings(True, 7, DAY, 6), dict(self.numbers)
+        return STORED, dict(self.numbers)
 
     async def confirm_change(self, new, drops, digest):
         self.calls.append(("confirm", new, drops, digest))
@@ -389,6 +395,7 @@ RULE_B = Rule(9, "genre", "Techno", 4, DAY)
 MOVED = Rule(3, "location", "Hall B", 2, DAY + datetime.timedelta(14))
 SETTINGS = {"enabled": "on", "interval": "14", "first_date": "", "lookahead": "6"}
 NEW_GRID = GridSettings(True, 14, None, 6)
+STORED = GridSettings(True, 7, DAY, 6)  # FakeSchedule.change_context
 
 
 def _changing_plan() -> SchedulePlan:
@@ -428,7 +435,8 @@ async def test_switch_and_lookahead_only_apply_without_confirmation() -> None:
     assert resp.status == 303 and resp.headers["Location"] == "/schedule?done=settings"
     grid = GridSettings(False, 7, None, 9)
     assert service.schedule.calls == [
-        ("preview", grid), ("confirm", grid, frozenset(), plan_digest(service.schedule.plan))
+        ("preview", grid),
+        ("confirm", grid, frozenset(), plan_digest(service.schedule.plan, STORED, grid)),
     ]
     assert SAVED in shown
 
@@ -466,7 +474,7 @@ async def test_interval_change_shows_the_confirmation() -> None:
     assert "05.12.2026 → 19.12.2026" in text and "Rule 1" in text
     assert "2 new events will be created" in text
     assert 'action="/schedule/settings/confirm"' in text
-    digest = plan_digest(service.schedule.plan)
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
     assert f'<input type="hidden" name="digest" value="{digest}">' in text
     assert f'<input type="hidden" name="csrf" value="{csrf}">' in text
     for name, value in (("enabled", "on"), ("interval", "14"), ("first_date", ""),
@@ -487,7 +495,7 @@ async def test_resolve_all_preselects_the_lower_rule_number() -> None:
     service = _service()
     service.schedule.plan = _changing_plan()
     service.schedule.numbers = {3: 2, 9: 1}  # rule 9 is shown as rule 1: the earlier one
-    digest = plan_digest(service.schedule.plan)
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
     async with make_client(service, sessions) as client:
         resp = await client.post(
             "/schedule/settings/confirm", headers=headers,
@@ -505,7 +513,7 @@ async def test_confirm_passes_the_dropped_rule_and_hands_over_to_apply() -> None
     headers, csrf = _auth(sessions)
     service = _service()
     service.schedule.plan = _changing_plan()
-    digest = plan_digest(service.schedule.plan)
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
     async with make_client(service, sessions) as client:
         done = await client.post(
             "/schedule/settings/confirm", headers=headers,
@@ -528,7 +536,7 @@ async def test_confirm_passes_the_dropped_rule_and_hands_over_to_apply() -> None
 @pytest.mark.parametrize(
     ("message", "stale"),
     [(schedule_page.SCHEDULE_CHANGED, True), (schedule_page.CHOOSE_ALL, False),
-     (schedule_page.KEPT_AND_REMOVED, False)],
+     (SAVE_FAILED, False)],
 )
 async def test_refused_confirm_shows_the_confirmation_again(message, stale) -> None:
     sessions = SessionManager(secret=b"k" * 32)
@@ -536,7 +544,7 @@ async def test_refused_confirm_shows_the_confirmation_again(message, stale) -> N
     service = _service()
     service.schedule.plan = _changing_plan()
     service.schedule.result = ActionResult(False, message)
-    digest = plan_digest(service.schedule.plan)
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
     async with make_client(service, sessions) as client:
         resp = await client.post(
             "/schedule/settings/confirm", headers=headers,
@@ -611,6 +619,56 @@ async def test_confirm_body_may_hold_many_choices_and_settings_stays_small() -> 
         )
     assert many.status == 303
     assert big.status == 413
+
+
+async def test_resolve_all_resolves_three_rules_on_one_event() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    rule_c = Rule(11, "genre", "House", 1, DAY)
+    service.schedule.plan = SchedulePlan(
+        True, [], [(RULE, RULE_B), (RULE, rule_c), (RULE_B, rule_c)], 0, None
+    )
+    service.schedule.numbers = {3: 1, 9: 2, 11: 3}
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    async with make_client(service, sessions) as client:
+        text = await (await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest, resolve_all="1"),
+        )).text()
+        checked = {
+            i: v for i in range(3) for v in "ab"
+            if f'name="keep_{i}" value="{v}" checked' in text
+        }
+        resp = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest,
+                       **{f"keep_{i}": v for i, v in checked.items()}),
+            allow_redirects=False,
+        )
+    assert checked[0] == "a" and checked[1] == "a"  # rule 1 is kept against 2 and 3
+    assert len(checked) == 3
+    assert resp.status == 303
+    confirms = [c for c in service.schedule.calls if c[0] == "confirm"]
+    assert confirms == [("confirm", NEW_GRID, frozenset({9, 11}), digest)]
+
+
+async def test_non_ascii_digit_choice_is_ignored_not_a_crash() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    service.schedule.result = ActionResult(False, schedule_page.CHOOSE_ALL)
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest, **{"keep_\u00b2": "a"}),
+        )
+        text = await resp.text()
+    assert resp.status == 400 and schedule_page.CHOOSE_ALL in text
+    confirms = [c for c in service.schedule.calls if c[0] == "confirm"]
+    assert confirms == [("confirm", NEW_GRID, frozenset(), digest)]
 
 
 async def test_confirmation_escapes_rule_values() -> None:

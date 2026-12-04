@@ -33,9 +33,6 @@ ANCHORS = 25
 SHOWN_EVENTS = 10
 SCHEDULE_CHANGED = "The schedule changed in the meantime. Please review again."
 CHOOSE_ALL = "Choose which rule to keep for every conflict."
-KEPT_AND_REMOVED = (
-    "A rule you keep in one conflict is removed in another. Choose again."
-)
 
 
 @dataclass(frozen=True)
@@ -73,15 +70,24 @@ def parse_pick(raw: str) -> tuple[str, str] | None:
     return (uid, field) if uid and field in FIELDS else None
 
 
-def plan_digest(plan: SchedulePlan) -> str:
-    """A stable hash of what applying would do: the moved rules, the conflicts and the
-    number of new events. The confirmation step sends it back; a different one at
-    apply time means the data changed after the admin reviewed it."""
+def _grid_key(grid: GridSettings | None) -> str:
+    if grid is None:
+        return "none"
+    first = grid.first_date.isoformat() if grid.first_date else ""
+    return f"{grid.enabled}|{grid.interval_days}|{first}|{grid.lookahead}"
+
+
+def plan_digest(plan: SchedulePlan, old: GridSettings | None, new: GridSettings) -> str:
+    """A stable hash of what applying would do: the stored grid (``old``), the new one,
+    the moved rules, the conflicts and the number of new events. The confirmation step
+    sends it back; a different one at apply time means the data changed after the
+    admin reviewed it."""
 
     def rule(r: Rule) -> str:
         return f"{r.id}|{r.field}|{r.value}|{r.every}|{r.anchor.isoformat()}"
 
-    parts = [f"changed={plan.grid_changed}", f"new={plan.new_events}"]
+    parts = [f"old={_grid_key(old)}", f"grid={_grid_key(new)}"]
+    parts += [f"changed={plan.grid_changed}", f"new={plan.new_events}"]
     parts += [f"move={rule(old)}>{new.anchor.isoformat()}" for old, new in plan.moves]
     parts += [f"conflict={rule(a)}~{rule(b)}" for a, b in plan.conflicts]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
@@ -99,15 +105,32 @@ def drops_from_choices(plan: SchedulePlan, choices: Mapping[int, str]) -> frozen
 
 
 def earlier_choices(plan: SchedulePlan, numbers: Mapping[int, int]) -> dict[int, str]:
-    """For every conflict the choice that keeps the earlier rule: the lower rule number
-    shown on the page (`schedule_settings.rule_numbers`)."""
+    """"Resolve all: keep the earlier rule": going through the rules by the number shown
+    on the page (`schedule_settings.rule_numbers`), a rule is kept unless it conflicts
+    with a rule already kept. Per conflict the choice that keeps the kept rule (when
+    both are removed by other conflicts, the earlier one is named)."""
 
-    def number(rule: Rule) -> int:
-        return numbers.get(rule.id, 0) if rule.id is not None else 0
+    def number(rule: Rule) -> tuple[int, int]:
+        return (numbers.get(rule.id, 0) if rule.id is not None else 0, rule.id or 0)
 
-    return {
-        i: "a" if number(a) <= number(b) else "b" for i, (a, b) in enumerate(plan.conflicts)
-    }
+    rules = {r.id: r for pair in plan.conflicts for r in pair}
+    against: dict[int | None, set[int | None]] = {}
+    for a, b in plan.conflicts:
+        against.setdefault(a.id, set()).add(b.id)
+        against.setdefault(b.id, set()).add(a.id)
+    kept: set[int | None] = set()
+    for rule in sorted(rules.values(), key=number):
+        if not against[rule.id] & kept:
+            kept.add(rule.id)
+    choices: dict[int, str] = {}
+    for i, (a, b) in enumerate(plan.conflicts):
+        if a.id in kept:
+            choices[i] = "a"
+        elif b.id in kept:
+            choices[i] = "b"
+        else:
+            choices[i] = "a" if number(a) <= number(b) else "b"
+    return choices
 
 
 def _changed(submitted: str, stored: str | None) -> str | None:
@@ -205,6 +228,29 @@ class SchedulePageService:
             logger.exception("Checking the schedule change failed")
             return SchedulePlan(False, [], [], 0, schedule_settings.SAVE_FAILED)
 
+    async def _check_change(
+        self, guild_id: int, new: GridSettings, drops: frozenset[int], digest: str
+    ) -> tuple[str | None, frozenset[int]]:
+        """(refusal or None, the rules to remove) for ``confirm_change``."""
+        ctx = self._ctx
+        plan = await schedule_settings.plan_schedule_change(ctx, guild_id, new)
+        if plan.refusal:
+            return plan.refusal, frozenset()
+        old = await schedule_settings.load_grid(ctx.db, guild_id)
+        if plan_digest(plan, old, new) != digest:
+            return SCHEDULE_CHANGED, frozenset()
+        in_conflict = {r.id for pair in plan.conflicts for r in pair}
+        chosen = frozenset(d for d in drops if d in in_conflict)
+        # A conflict is resolved when at least one of its rules is removed (also by the
+        # choice of another conflict); none may remain with the chosen rules removed.
+        if any(a.id not in chosen and b.id not in chosen for a, b in plan.conflicts):
+            return CHOOSE_ALL, chosen
+        if chosen:
+            rest = await schedule_settings.plan_schedule_change(ctx, guild_id, new, chosen)
+            if rest.refusal or rest.conflicts:
+                return rest.refusal or CHOOSE_ALL, chosen
+        return None, chosen
+
     async def confirm_change(
         self, new: GridSettings, drops: frozenset[int], digest: str
     ) -> ActionResult:
@@ -216,22 +262,12 @@ class SchedulePageService:
             return ActionResult(False, NOT_READY)
         async with guild_lock(guild_id):
             try:
-                plan = await schedule_settings.plan_schedule_change(self._ctx, guild_id, new)
+                refusal, chosen = await self._check_change(guild_id, new, drops, digest)
             except Exception:
                 logger.exception("Checking the schedule change failed")
                 return ActionResult(False, schedule_settings.SAVE_FAILED)
-            if plan.refusal:
-                return ActionResult(False, plan.refusal)
-            if plan_digest(plan) != digest:
-                return ActionResult(False, SCHEDULE_CHANGED)
-            in_conflict = {r.id for pair in plan.conflicts for r in pair}
-            chosen = frozenset(d for d in drops if d in in_conflict)
-            for a, b in plan.conflicts:
-                removed = (a.id in chosen) + (b.id in chosen)
-                if removed == 0:
-                    return ActionResult(False, CHOOSE_ALL)
-                if removed == 2:
-                    return ActionResult(False, KEPT_AND_REMOVED)
+            if refusal is not None:
+                return ActionResult(False, refusal)
             return await schedule_settings.apply_schedule_change(
                 self._ctx, guild_id, new, chosen
             )
