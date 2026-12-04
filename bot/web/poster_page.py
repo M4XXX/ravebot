@@ -270,6 +270,8 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
         f'<div class="ed" id="pe-editor"{edited}>'
         '<div class="ed-col"><h4>Elements</h4><ul class="ed-list" id="pe-elements"></ul>'
         '<button class="btn g" type="button" id="pe-add">+ Add own text</button>'
+        '<button class="btn g" type="button" id="pe-add-line">+ Add line</button>'
+        '<button class="btn g" type="button" id="pe-add-frame">+ Add frame</button>'
         "<h4>Whole poster</h4>"
         '<label class="ed-f"><span>Darken background (%)</span>'
         '<input class="in" type="number" id="pe-darken" min="0" max="90" step="1"></label>'

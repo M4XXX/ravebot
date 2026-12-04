@@ -19,10 +19,23 @@
   var DETAIL_POSITIONS = [[false, "below the name"], [true, "above the name"]];
   var MAX_TWO_COLUMN_ABOVE = 100;
   var MAX_TEXT_BOXES = 10;
+  var MAX_SHAPES = 10; // of each shape type
+  var MIN_GLOW = 2;
+  var MAX_GLOW = 40;
+  var MIN_THICKNESS = 1;
+  var MAX_THICKNESS = 40;
+  var MAX_RADIUS = 200;
+  var MAX_SHADOW_OFFSET = 20;
+  var MAX_SHADOW_BLUR = 20;
+  var MAX_PERCENT = 100;
+  var MAX_ANGLE = 360;
   var MAX_TEXT_LENGTH = 200;
   var MAX_PREVIEW_COUNT = 100;
   var TEXT_TYPE = "text";
   var TEXT_KINDS = ["title", "date", "subtitle", "footer", TEXT_TYPE];
+  var SHAPE_TYPES = ["line", "frame"];
+  // Effects are offered for these (not for the club logo and the QR code).
+  var EFFECT_TYPES = TEXT_KINDS.concat(["lineup"], SHAPE_TYPES);
   var LABELS = {
     title: "Title",
     date: "Date",
@@ -31,7 +44,9 @@
     club_logo: "Club logo",
     qr: "QR code",
     footer: "Footer text",
-    text: "Own text"
+    text: "Own text",
+    line: "Line",
+    frame: "Frame"
   };
   var DATE_FORMATS = [
     ["weekday_dmy", "Saturday 14.11.2026"],
@@ -55,6 +70,10 @@
 
   var list = document.getElementById("pe-elements");
   var addButton = document.getElementById("pe-add");
+  var addButtons = {
+    line: document.getElementById("pe-add-line"),
+    frame: document.getElementById("pe-add-frame")
+  };
   var darken = document.getElementById("pe-darken");
   var outline = document.getElementById("pe-outline");
   var fontAll = document.getElementById("pe-font-all");
@@ -118,6 +137,16 @@
     }).length;
   }
 
+  function shapeCount(type) {
+    return template.elements.filter(function (e) {
+      return e.type === type;
+    }).length;
+  }
+
+  function isShape(element) {
+    return SHAPE_TYPES.indexOf(element.type) >= 0;
+  }
+
   function label(element) {
     if (element.type !== TEXT_TYPE) {
       return LABELS[element.type] || element.type;
@@ -135,6 +164,8 @@
   }
 
   // Keeps the box inside the canvas and at least MIN_BOX in size, in whole pixels.
+  // A line's height is only its grab area: the line itself is `thickness` px high and
+  // centred in the box.
   function fit(element) {
     element.w = clamp(Math.round(element.w), MIN_BOX, CANVAS_W);
     element.h = clamp(Math.round(element.h), MIN_BOX, CANVAS_H);
@@ -415,28 +446,48 @@
       });
       item.appendChild(toggle);
       item.appendChild(pick);
-      if (element.type === TEXT_TYPE) {
+      if (element.type === TEXT_TYPE || isShape(element)) {
         var remove = node(
           "button",
           { type: "button", "class": "x", "aria-label": "Remove " + label(element) },
           "×"
         );
         remove.addEventListener("click", function () {
-          removeTextBox(element.id);
+          removeElement(element.id);
         });
         item.appendChild(remove);
       }
       list.appendChild(item);
     });
     addButton.disabled = textBoxCount() >= MAX_TEXT_BOXES;
+    SHAPE_TYPES.forEach(function (type) {
+      addButtons[type].disabled = shapeCount(type) >= MAX_SHAPES;
+    });
   }
 
-  function newTextId() {
+  function newId(prefix) {
     for (var n = 1; ; n++) {
-      if (!find("text" + n)) {
-        return "text" + n;
+      if (!find(prefix + n)) {
+        return prefix + n;
       }
     }
+  }
+
+  // Every effect key at its default (mirrors the defaults of Element in template.py).
+  function effectDefaults() {
+    return {
+      glow: 0,
+      glow_color: "",
+      shadow: false,
+      shadow_x: 4,
+      shadow_y: 4,
+      shadow_blur: 4,
+      shadow_color: "#000000",
+      shadow_opacity: 60,
+      gradient: false,
+      gradient_color: "#FFFFFF",
+      gradient_angle: 90
+    };
   }
 
   function addTextBox() {
@@ -444,7 +495,7 @@
       return;
     }
     var element = {
-      id: newTextId(),
+      id: newId("text"),
       type: TEXT_TYPE,
       x: 32,
       y: 900,
@@ -457,15 +508,47 @@
       size: 43,
       frost: false,
       frost_blur: 16,
-      frost_tone: 30
+      frost_tone: 30,
+      thickness: 4,
+      radius: 0
     };
+    Object.assign(element, effectDefaults());
     template.elements.push(element);
     changed();
     drawCanvas();
     select(element.id);
   }
 
-  function removeTextBox(id) {
+  function addShape(type) {
+    if (shapeCount(type) >= MAX_SHAPES) {
+      return;
+    }
+    var element = {
+      id: newId(type),
+      type: type,
+      x: 32,
+      y: 900,
+      w: 1016,
+      h: type === "line" ? 20 : 300,
+      enabled: true,
+      text: "",
+      font: fonts.length ? fonts[0].id : "michroma",
+      color: "#FFFFFF",
+      size: 43,
+      frost: false,
+      frost_blur: 16,
+      frost_tone: 30,
+      thickness: 4,
+      radius: type === "frame" ? 20 : 0
+    };
+    Object.assign(element, effectDefaults());
+    template.elements.push(element);
+    changed();
+    drawCanvas();
+    select(element.id);
+  }
+
+  function removeElement(id) {
     template.elements = template.elements.filter(function (e) {
       return e.id !== id;
     });
@@ -583,14 +666,91 @@
     props.appendChild(scale);
   }
 
-  function colorInput(element) {
+  function colorInput(element, key) {
+    key = key || "color";
     var input = node("input", { type: "color", "class": "in" });
-    input.value = element.color.toLowerCase();
+    input.value = element[key].toLowerCase();
     input.addEventListener("input", function () {
-      element.color = input.value.toUpperCase();
+      element[key] = input.value.toUpperCase();
       changed();
     });
     return input;
+  }
+
+  function shapeFields(element) {
+    field("Colour", colorInput(element));
+    field("Thickness (px)", numberInput(element.thickness, MIN_THICKNESS, MAX_THICKNESS,
+      function (v) {
+        element.thickness = v;
+        return v;
+      }));
+    if (element.type === "frame") {
+      field("Corner radius (px)", numberInput(element.radius, 0, MAX_RADIUS, function (v) {
+        element.radius = v;
+        return v;
+      }));
+    }
+  }
+
+  function effectFields(element) {
+    var shape = isShape(element);
+    props.appendChild(node("h4", {}, "Effects"));
+    // Glow strength 0 = off, otherwise MIN_GLOW to MAX_GLOW.
+    field("Glow strength (0 = off)", numberInput(element.glow, 0, MAX_GLOW, function (v) {
+      element.glow = v === 1 ? MIN_GLOW : v;
+      return element.glow;
+    }));
+    if (element.glow > 0) {
+      field("Glow colour: same as " + (shape ? "shape" : "text"),
+        checkbox(element.glow_color === "", function (v) {
+          element.glow_color = v ? "" : element.color;
+          drawProps();
+        }));
+      if (element.glow_color !== "") {
+        field("Glow colour", colorInput(element, "glow_color"));
+      }
+    }
+    field("Drop shadow", checkbox(element.shadow, function (v) {
+      element.shadow = v;
+      drawProps();
+    }));
+    if (element.shadow) {
+      field("Shadow X", numberInput(element.shadow_x, -MAX_SHADOW_OFFSET, MAX_SHADOW_OFFSET,
+        function (v) {
+          element.shadow_x = v;
+          return v;
+        }));
+      field("Shadow Y", numberInput(element.shadow_y, -MAX_SHADOW_OFFSET, MAX_SHADOW_OFFSET,
+        function (v) {
+          element.shadow_y = v;
+          return v;
+        }));
+      field("Shadow blur", numberInput(element.shadow_blur, 0, MAX_SHADOW_BLUR, function (v) {
+        element.shadow_blur = v;
+        return v;
+      }));
+      field("Shadow colour", colorInput(element, "shadow_color"));
+      field("Shadow opacity (%)", numberInput(element.shadow_opacity, 0, MAX_PERCENT,
+        function (v) {
+          element.shadow_opacity = v;
+          return v;
+        }));
+    }
+    if (shape) {
+      return; // a gradient is ignored for lines and frames
+    }
+    field("Colour gradient", checkbox(element.gradient, function (v) {
+      element.gradient = v;
+      drawProps();
+    }));
+    if (element.gradient) {
+      field("Second colour", colorInput(element, "gradient_color"));
+      field("Angle (0 = left to right, 90 = top to bottom)", numberInput(element.gradient_angle,
+        0, MAX_ANGLE, function (v) {
+          element.gradient_angle = v;
+          return v;
+        }));
+    }
   }
 
   function positionField(element, key, labelText) {
@@ -696,12 +856,17 @@
       lineupFields(element);
     } else if (TEXT_KINDS.indexOf(element.type) >= 0) {
       textFields(element);
+    } else if (isShape(element)) {
+      shapeFields(element);
     }
     positionField(element, "x", "X");
     positionField(element, "y", "Y");
     positionField(element, "w", "Width");
     positionField(element, "h", "Height");
     frostFields(element);
+    if (EFFECT_TYPES.indexOf(element.type) >= 0) {
+      effectFields(element);
+    }
   }
 
   function refresh() {
@@ -947,6 +1112,11 @@
     }
   });
   addButton.addEventListener("click", addTextBox);
+  SHAPE_TYPES.forEach(function (type) {
+    addButtons[type].addEventListener("click", function () {
+      addShape(type);
+    });
+  });
 
   drawCanvas();
   refresh();

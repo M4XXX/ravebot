@@ -1118,3 +1118,58 @@ async def test_logo_and_qr_cards_show_the_image_and_fonts_their_name(store) -> N
             'alt="Club logo: club&lt;b&gt;.png"') in cards[0]
     assert 'src="/poster/assets/image?id=2"' in cards[1] and "<span>qr.png</span>" not in page
     assert "<span>Orb.ttf</span>" in cards[2] and "athumb" not in cards[2]
+
+
+# --- shapes and effects in the editor --------------------------------------------------------
+
+
+def _shape_template(**line_changes) -> dict:
+    template = json.loads(TEMPLATE)
+    line = {"id": "line1", "type": "line", "x": 32, "y": 900, "w": 1016, "h": 20,
+            "color": "#FFFFFF", "thickness": 4}
+    line.update(line_changes)
+    frame = {"id": "frame1", "type": "frame", "x": 32, "y": 1000, "w": 1016, "h": 300,
+             "thickness": 4, "radius": 20}
+    template["elements"] += [line, frame]
+    for element in template["elements"]:
+        if element["type"] == "title":
+            element.update(glow=12, glow_color="#FF00FF", shadow=True, shadow_x=6, shadow_y=6,
+                           shadow_blur=8, shadow_opacity=80, gradient=True,
+                           gradient_color="#00FFFF", gradient_angle=45)
+    return template
+
+
+async def test_page_has_the_shape_buttons(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+    assert 'id="pe-add-line"' in page and 'id="pe-add-frame"' in page
+
+
+async def test_editor_script_has_the_shape_and_effect_panels(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        body = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    for name in ("shapeFields", "effectFields", "pe-add-line", "pe-add-frame"):
+        assert name in body, name
+
+
+async def test_preview_with_shapes_and_effects_is_a_jpeg(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf,
+        template=json.dumps(_shape_template()),
+    )
+    assert resp.status == 200 and resp.content_type == "image/jpeg"
+    assert Image.open(io.BytesIO(body)).size == (1080, 1920)
+
+
+async def test_preview_with_a_zero_thickness_shape_is_400_and_stores_nothing(store) -> None:
+    store.template = "stored"
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf,
+        template=json.dumps(_shape_template(thickness=0)),
+    )
+    assert resp.status == 400 and resp.content_type == "text/plain" and body
+    assert store.template == "stored"
