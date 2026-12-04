@@ -326,8 +326,10 @@ async def test_posters_survive_a_backup_round_trip(  # noqa: ANN001
     poster = await _make(pool)
     await db_posters.set_vote(pool, poster.id, ADMIN, "accept")
     await db_posters.upsert_background(pool, _background())
-    await db_posters.save_template(pool, G, "{}")
+    await db_posters.save_template(pool, G, "{}", "custom:7", "Mine")
     await db_posters.put_asset(pool, G, "qr", "qr.png", b"\x00\xff")
+    image_id = await db_posters.put_asset(pool, G, "image", "hero", b"\x89img")
+    preset_id = await db_posters.create_preset(pool, G, "Night", '{"a": 2}')
     stored = await db_posters.get_poster(pool, poster.id)
     backup = await export_database(pool)
     await pool.execute("TRUNCATE posters, poster_backgrounds, poster_templates, "
@@ -345,6 +347,12 @@ async def test_posters_survive_a_backup_round_trip(  # noqa: ANN001
     assert await db_posters.get_template(pool, G) == "{}"
     assert (await db_posters.load_assets(pool, G))[0].data == b"\x00\xff"
     assert (await _make(pool)).id == poster.id + 1  # the serial continues
+    assert await db_posters.get_template_preset(pool, G) == ("custom:7", "Mine")
+    presets = await db_posters.list_presets(pool, G)
+    assert [(p.id, p.name, p.template) for p in presets] == [(preset_id, "Night", '{"a": 2}')]
+    images = [a for a in await db_posters.load_assets(pool, G) if a.kind == "image"]
+    assert [(a.id, a.name, a.data) for a in images] == [(image_id, "hero", b"\x89img")]
+    assert await db_posters.create_preset(pool, G, "Later", "{}") > preset_id  # sequence restored
 
 
 async def test_poster_blobs_and_votes_survive_an_import_into_empty_tables(  # noqa: ANN001

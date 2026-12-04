@@ -351,6 +351,7 @@ def _editor_card(
         '<button class="btn" type="submit">Save</button></form>'
         f'<form method="post" action="/poster/template/reset" id="pe-reset">{_csrf_field(csrf)}'
         '<input type="hidden" name="template" value="">'
+        '<input type="hidden" name="preset" value="">'
         '<button class="btn red" type="submit">Reset</button></form>'
         "</div></div></div></div></section>"
         f'<script src="{EDITOR_SCRIPT}" defer></script>'
@@ -403,13 +404,15 @@ def render_template_confirm(
         else ""
     )
     ref = f'<input type="hidden" name="preset" value="{_e(preset)}">'
+    # Confirm on a reset stores no base; Cancel keeps the real one.
+    confirm_ref = '<input type="hidden" name="preset" value="">' if action == "reset" else ref
     return _page(
         f'<div class="top"><div class="brand">{_BRAND}</div></div>'
         f'<section class="card"><h3>{_e(verb)}?</h3>'
         f"<p>{affected} upcoming {noun} will get a new poster for review.</p>"
         '<div class="actions">'
         f'<form method="post" action="/poster/template/{_e(action)}">{_csrf_field(csrf)}'
-        f'<input type="hidden" name="confirm" value="1">{hidden}{ref}'
+        f'<input type="hidden" name="confirm" value="1">{hidden}{confirm_ref}'
         '<button class="btn" type="submit">Confirm</button></form>'
         f'<form class="cancel" method="post" action="/poster/template/save">{_csrf_field(csrf)}'
         f'<input type="hidden" name="back" value="1">{back}{ref}'

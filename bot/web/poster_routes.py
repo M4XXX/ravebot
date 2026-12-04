@@ -126,7 +126,7 @@ def register(app: web.Application, service: Any) -> None:
             return _html(
                 render_template_confirm(
                     request["session"].csrf, action, affected, shown, back_json=kept,
-                    preset="" if action == "reset" else preset,
+                    preset=preset,
                 )
             )
         result = await service.poster.store_template(template, "" if action == "reset" else preset)

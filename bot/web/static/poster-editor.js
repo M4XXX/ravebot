@@ -194,6 +194,10 @@
   }
 
   function label(element) {
+    if (element.type === IMAGE_TYPE) {
+      var shownName = imageName(element.asset);
+      return shownName === null ? "Image (" + element.id + ")" : "Image: " + shownName;
+    }
     if (element.type !== TEXT_TYPE) {
       return LABELS[element.type] || element.type;
     }
@@ -925,7 +929,7 @@
 
   function imageFields(element) {
     field("Image", imageSelect(element));
-    if (element.asset !== 0 && imageName(element.asset) === null) {
+    if (element.type !== "title" && element.asset !== 0 && imageName(element.asset) === null) {
       props.appendChild(node(
         "p", { "class": "muted" }, "The chosen image was removed. The poster draws nothing here."
       ));
@@ -1462,7 +1466,7 @@
     if (entry) {
       basedOn.textContent = "Based on: " + entry.name;
     } else if (base.removed && base.name) {
-      basedOn.textContent = base.name + " (removed)";
+      basedOn.textContent = "Based on: " + base.name + " (removed)";
     } else {
       basedOn.textContent = "";
     }
@@ -1585,6 +1589,10 @@
     if (!entry || entry.builtin) {
       return;
     }
+    if (!window.confirm("Overwrite the preset \"" + entry.name
+        + "\" with the current layout?")) {
+      return;
+    }
     postPreset("/poster/presets/update", { preset: entry.ref, template: JSON.stringify(template) })
       .then(function (data) {
         presetsSaved(data, "Preset updated.");
@@ -1623,6 +1631,7 @@
   resetForm.addEventListener("submit", function () {
     // Sent along so Cancel on the confirmation can bring the edits back.
     resetForm.querySelector('input[name="template"]').value = JSON.stringify(template);
+    resetForm.querySelector('input[name="preset"]').value = base.ref;
     leaving = true;
     cancelScheduledPreview();
     previewQueued = false;
@@ -1644,7 +1653,10 @@
   drawCanvas();
   refresh();
   // What the editor last loaded: the base preset, or the page's template without a base.
-  loaded = canonical(findPreset(base.ref) ? findPreset(base.ref).template : template);
+  // Kept edits (dirty) have no clean state without a base, so they always count as unsaved.
+  loaded = findPreset(base.ref)
+    ? canonical(findPreset(base.ref).template)
+    : dirty ? null : canonical(template);
   drawPresetBar();
   preview();
 })();

@@ -1815,3 +1815,36 @@ async def test_page_shows_a_removed_base(store) -> None:
     async with make_client(service, sessions) as client:
         page = await (await client.get("/poster", headers=headers)).text()
     assert _block(page, "poster-based-on") == {"ref": "custom:5", "name": "Gone", "removed": True}
+
+
+async def test_cancel_of_a_reset_keeps_the_base(store) -> None:
+    service = PosterFake()
+    sessions, headers, csrf = _session()
+    _, body = await _post(
+        service, "/poster/template/reset", sessions, headers, csrf,
+        template=_edited_template(), preset="builtin:logo-column",
+    )
+    confirm = body.decode()
+    confirm_form = confirm.split('action="/poster/template/reset"')[1].split("</form>")[0]
+    assert 'name="preset" value=""' in confirm_form  # Confirm stores no base
+    cancel = confirm.split('name="back" value="1"')[1].split("</form>")[0]
+    assert 'name="preset" value="builtin:logo-column"' in cancel
+    _, page = await _post(
+        service, "/poster/template/save", sessions, headers, csrf,
+        back="1", template=_edited_template(), preset="builtin:logo-column",
+    )
+    assert _block(page.decode(), "poster-based-on")["ref"] == "builtin:logo-column"
+
+
+async def test_reset_form_has_a_preset_field(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+        script = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+    reset_form = page.split('id="pe-reset"')[1].split("</form>")[0]
+    assert 'name="preset"' in reset_form
+    assert ": dirty ? null : canonical(template)" in script
+    assert "Overwrite the preset" in script
+    assert '"Based on: " + base.name + " (removed)"' in script
+    assert '"Image (" + element.id + ")"' in script
+    assert 'element.type !== "title" && element.asset !== 0' in script
