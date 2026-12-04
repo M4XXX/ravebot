@@ -127,7 +127,8 @@ def _preview_card() -> str:
         '<div style="white-space:pre-wrap;overflow-wrap:anywhere" '
         "data-de-pv-description></div></div>"
         '<p class="msg err" role="status" data-de-pv-problems hidden></p>'
-        '<p class="muted">Preview with sample data. Nothing is sent to Discord.</p>'
+        '<p class="muted">Preview with the next upcoming event, or sample data when there is '
+        "none. Nothing is sent to Discord.</p>"
         "</section>"
     )
 
