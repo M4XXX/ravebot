@@ -10,6 +10,7 @@ from bot.poster.template import (
     LineupStyle,
     Template,
     TemplateError,
+    asset_users,
     default_template,
     from_json,
     to_json,
@@ -442,3 +443,102 @@ def test_glow_limits_accepted():
 def test_stored_template_without_new_keys_equals_defaults():
     assert from_json(OLD_RAW) == default_template()
     assert from_json(OLD_RAW).lineup == LineupStyle()
+
+
+def _image(n: int, **kw) -> dict:
+    return {"id": f"image{n}", "type": "image", "x": 0, "y": 0, "w": 100, "h": 100, **kw}
+
+
+def test_image_keys_left_out_at_default():
+    raw = to_json(default_template())
+    assert raw == OLD_RAW
+    assert '"asset"' not in raw
+    assert '"source"' not in raw
+
+
+def test_image_and_title_source_round_trip():
+    t = default_template()
+    title = replace(t.elements[0], source="image", asset=7)
+    t = replace(
+        t, elements=(title, *t.elements[1:], Element("image1", "image", 700, 80, 300, 300, asset=7))
+    )
+    raw = to_json(t)
+    assert '"asset": 7' in raw
+    assert '"source": "image"' in raw
+    assert from_json(raw) == t
+
+
+def test_ten_images_accepted_eleven_refused():
+    data = _data()
+    data["elements"] += [_image(n) for n in range(10)]
+    assert from_json(json.dumps(data))
+    data["elements"].append(_image(10))
+    with pytest.raises(TemplateError, match="At most 10 image elements are allowed."):
+        from_json(json.dumps(data))
+
+
+def _set(element_id, **kw):
+    def mutate(data):
+        _element(data, element_id).update(kw)
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _set("title", asset=-1),
+        _set("title", asset=2**31),
+        _set("title", asset=True),
+        _set("title", asset="1"),
+        _set("title", source="logo"),
+        _set("date", source="image"),
+        _set("date", source="image", asset=1),
+        _set("club_logo", asset=3),
+        _set("lineup", asset=3),
+    ],
+)
+def test_image_fields_refused(mutate):
+    data = _data()
+    mutate(data)
+    with pytest.raises(TemplateError):
+        from_json(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"type": "text", "source": "image"},
+        {"type": "text", "asset": 3},
+        {"type": "image", "source": "image"},
+        {"type": "image", "asset": -1},
+        {"type": "image", "asset": 2**31},
+        {"type": "image", "asset": True},
+    ],
+)
+def test_image_fields_refused_on_added_elements(extra):
+    data = _data()
+    data["elements"].append({"id": "x", "x": 0, "y": 0, "w": 100, "h": 100, **extra})
+    with pytest.raises(TemplateError):
+        from_json(json.dumps(data))
+
+
+def test_asset_zero_accepted():
+    data = _data()
+    _element(data, "title").update(source="image", asset=0)
+    data["elements"].append(_image(1, asset=0))
+    assert from_json(json.dumps(data))
+
+
+def test_asset_max_accepted():
+    data = _data()
+    data["elements"].append(_image(1, asset=2**31 - 1))
+    assert from_json(json.dumps(data))
+
+
+def test_asset_users():
+    data = _data()
+    _element(data, "title").update(source="image", asset=5)
+    data["elements"] += [_image(1, asset=5), _image(2, asset=6)]
+    t = from_json(json.dumps(data))
+    assert asset_users(t, 5) == ("title", "image1")
+    assert asset_users(t, 9) == ()

@@ -1,7 +1,7 @@
 """Poster template: elements, default layout, JSON and validation.
 
 Boxes are pixels on CANVAS. The lineup element is styled by LineupStyle, so its
-text and size are unused; club_logo and qr ignore text, font, color and size.
+text and size are unused; club_logo, qr and image ignore text, font, color and size.
 """
 import json
 import re
@@ -17,6 +17,10 @@ CANVAS = (1080, 1920)
 SINGLE_TYPES = ("title", "date", "subtitle", "lineup", "club_logo", "qr", "footer")
 TEXT_TYPE = "text"
 SHAPE_TYPES = ("line", "frame")
+IMAGE_TYPE = "image"
+MAX_IMAGES = 10
+TITLE_SOURCES = ("text", "image")
+MAX_ASSET_ID = 2**31 - 1
 MAX_SHAPES = 10
 PART_KINDS = ("time", "name", "genre", "logo")
 PART_ALIGNS = ("left", "center", "right")
@@ -79,6 +83,8 @@ class Element:
     gradient: bool = False
     gradient_color: str = "#FFFFFF"
     gradient_angle: int = 90
+    asset: int = 0  # 0 = no image
+    source: str = "text"  # title only: "text" or "image"
 
 
 @dataclass(frozen=True)
@@ -148,7 +154,7 @@ _OPTIONAL_KEYS = {
     Element: (
         "frost", "frost_blur", "frost_tone", "thickness", "radius", "glow", "glow_color",
         "shadow", "shadow_x", "shadow_y", "shadow_blur", "shadow_color", "shadow_opacity",
-        "gradient", "gradient_color", "gradient_angle",
+        "gradient", "gradient_color", "gradient_angle", "asset", "source",
     ),
     LineupStyle: (
         "detail_above", "parts", "time_colors", "time_run", "genre_follows_time",
@@ -248,6 +254,9 @@ def _validate(t: Template) -> None:
     _require(
         counts[TEXT_TYPE] <= MAX_TEXT_BOXES, f"At most {MAX_TEXT_BOXES} text boxes are allowed."
     )
+    _require(
+        counts[IMAGE_TYPE] <= MAX_IMAGES, f"At most {MAX_IMAGES} image elements are allowed."
+    )
     for shape in SHAPE_TYPES:
         _require(counts[shape] <= MAX_SHAPES, f"At most {MAX_SHAPES} {shape} elements are allowed.")
     for element_type in SINGLE_TYPES:
@@ -257,7 +266,7 @@ def _validate(t: Template) -> None:
 def _validate_element(e: Element) -> None:
     width, height = CANVAS
     _require(
-        e.type == TEXT_TYPE or e.type in SINGLE_TYPES or e.type in SHAPE_TYPES,
+        e.type in (TEXT_TYPE, IMAGE_TYPE) or e.type in SINGLE_TYPES or e.type in SHAPE_TYPES,
         f"Unknown element type: {e.type}",
     )
     _require(e.w >= MIN_BOX and e.h >= MIN_BOX, f"{e.id}: the box is smaller than {MIN_BOX} px.")
@@ -277,6 +286,24 @@ def _validate_element(e: Element) -> None:
         f"{e.id}: text is longer than {MAX_TEXT_LENGTH} characters.",
     )
     _validate_effects(e)
+    _validate_image(e)
+
+
+def _validate_image(e: Element) -> None:
+    _require(0 <= e.asset <= MAX_ASSET_ID, f"{e.id}: asset must be 0 to {MAX_ASSET_ID}.")
+    _require(e.source in TITLE_SOURCES, f"{e.id}: source must be text or image.")
+    _require(
+        e.source == "text" or e.type == "title", f"{e.id}: only the title can use an image source."
+    )
+    _require(
+        e.asset == 0 or e.type in ("title", IMAGE_TYPE),
+        f"{e.id}: only the title and image elements can use an asset.",
+    )
+
+
+def asset_users(t: Template, asset_id: int) -> tuple[str, ...]:
+    """Ids of the elements that name this asset."""
+    return tuple(e.id for e in t.elements if e.asset == asset_id)
 
 
 def _validate_effects(e: Element) -> None:
