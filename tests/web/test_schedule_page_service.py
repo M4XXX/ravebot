@@ -4,6 +4,8 @@ import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from bot.results import ActionResult
 from bot.services import schedule_settings as ss
 from bot.services.schedule import PendingChange, RuleConflict, ScheduleDate
@@ -341,3 +343,30 @@ async def test_preview_failure_becomes_a_refusal() -> None:
     with patch.object(ss, "plan_schedule_change", AsyncMock(side_effect=RuntimeError)):
         plan = await page.preview_change(GridSettings(True, 14, None, 6))
     assert plan.refusal == ss.SAVE_FAILED
+
+
+@pytest.mark.parametrize("action", ["add", "edit", "remove"])
+async def test_rule_writes_wait_for_the_schedule_change_lock(action, monkeypatch) -> None:
+    import asyncio
+
+    from bot.ui import setup_wizard
+    from bot.ui.setup_wizard import guild_lock
+
+    monkeypatch.setattr(setup_wizard, "_guild_locks", {})  # a lock per test event loop
+    page, schedule = _page()
+    schedule.add_rule.return_value = RULE
+    schedule.edit_rule.return_value = RULE
+    schedule.remove_rule.return_value = True
+    schedule.upcoming_dates.return_value = []
+    calls = {
+        "add": lambda: page.add_rule("location", "Hall B", "2", DAY.isoformat()),
+        "edit": lambda: page.edit_rule(3, "location", "Hall B", "2", DAY.isoformat()),
+        "remove": lambda: page.remove_rule(3),
+    }
+    write = getattr(schedule, f"{action}_rule")
+    async with guild_lock(7):  # a schedule change being applied
+        task = asyncio.create_task(calls[action]())
+        await asyncio.sleep(0.01)
+        write.assert_not_called()
+    assert (await task).ok
+    write.assert_awaited_once()

@@ -341,10 +341,12 @@ class SchedulePageService:
         if isinstance(rule, str):
             return ActionResult(False, rule)
         try:
-            if rule_id is None:
-                saved = await self._service.add_rule(guild_id, rule)
-            else:
-                saved = await self._service.edit_rule(guild_id, rule)
+            # The lock of a schedule change: its save removes rules it did not plan with
+            async with guild_lock(guild_id):
+                if rule_id is None:
+                    saved = await self._service.add_rule(guild_id, rule)
+                else:
+                    saved = await self._service.edit_rule(guild_id, rule)
         except RuleConflict as exc:
             _, labels = await self._labels(guild_id)
             lines = [
@@ -379,7 +381,8 @@ class SchedulePageService:
         if guild_id is None:
             return ActionResult(False, NOT_READY)
         try:
-            removed = await self._service.remove_rule(guild_id, rule_id)
+            async with guild_lock(guild_id):  # see _save_rule
+                removed = await self._service.remove_rule(guild_id, rule_id)
         except Exception:
             logger.exception("Removing a schedule rule failed")
             return ActionResult(False, SAVE_FAILED)
