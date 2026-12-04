@@ -75,8 +75,10 @@ class EventsCog(commands.Cog):
         """Event poll: syncs Notion, reads the events from Postgres, replenishes, refreshes lineup.
 
         Order per cycle: (0) the Notion sync cycle when Notion is set up
-        (ctx.sync_cycle), (1) list_events(), (2) auto-create events, (3) fully-booked
-        check, (4) lineup refresh.
+        (ctx.sync_cycle), then linking guest DJs whose member is on the server
+        (DjAdminService.link_all_guests; the first cycle at startup catches joins missed
+        while the bot was offline), (1) list_events(), (2) auto-create events,
+        (3) fully-booked check, (4) lineup refresh.
 
         On DB unavailability: skips cycle (guard handles logging).
         On a failed event read: logs a warning, posts to the log channel, skips cycle.

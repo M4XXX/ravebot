@@ -67,6 +67,7 @@ BAD_NAME_TEXT = (
     "_ and .)."
 )
 LOOKUP_FAILED_TEXT = "The Discord user name could not be checked; saved as a guest."
+LINK_FAILED_TEXT = "Saved. Linking to the Discord account failed and will be retried."
 GUEST_ONLY_TEXT = "A Discord user name can be stored only for a guest DJ."
 _NAME_PATTERN = re.compile(r"[a-z0-9_.]{2,32}")
 
@@ -351,7 +352,12 @@ class DjAdminService:
             if not updated:
                 return DjResult(False, UNKNOWN_DJ)
             if link_to is not None:
-                linked = await convert_guest(db, dj_id, int(link_to.id))
+                try:
+                    linked = await convert_guest(db, dj_id, int(link_to.id))
+                except Exception:
+                    # The edit is saved; the event poll (link_all_guests) tries again
+                    logger.exception("Linking guest DJ %s failed", dj_id)
+                    warnings = (*warnings, LINK_FAILED_TEXT)
         notify_management(self._ctx)
         final_id = int(link_to.id) if linked else dj_id
         fresh = await get_dj_row(db, final_id)
@@ -424,8 +430,12 @@ class DjAdminService:
         async with self._lock:
             converted = await convert_guest(db, guest_id, real_id)
         if not converted:
-            if await get_dj_row(db, real_id) is not None and (
+            # Note only a real conflict: another DJ owns the id while the guest still
+            # exists. Guest gone means a concurrent path already linked it.
+            if (
                 (guest_id, real_id) not in self._noted
+                and await get_dj_row(db, guest_id) is not None
+                and await get_dj_row(db, real_id) is not None
             ):
                 self._noted.add((guest_id, real_id))
                 await self._post(

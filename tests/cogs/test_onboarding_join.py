@@ -37,8 +37,11 @@ async def test_join_in_another_guild_does_nothing() -> None:
 async def test_join_without_the_service_does_nothing() -> None:
     cog, _ = _cog()
     cog.ctx.dj_admin_service = None
+    cog.ctx.db = MagicMock()
     with patch.object(mod, "is_home", return_value=True):
-        await cog.on_member_join(_member())
+        assert await cog.on_member_join(_member()) is None
+    assert cog.ctx.db.mock_calls == []
+    assert cog.ctx.log_service.mock_calls == []
 
 
 async def test_an_error_while_linking_is_logged_not_raised(caplog) -> None:

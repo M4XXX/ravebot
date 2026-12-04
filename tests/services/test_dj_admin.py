@@ -579,12 +579,61 @@ async def test_link_guest_when_the_member_is_already_a_dj_notes_once() -> None:
     assert text == "Guest Luna matches @luna\\_dj, who is already a DJ. Not linked."
 
 
+def _rows_by_id(rows):
+    async def get_row(_db, dj_id):
+        return rows.get(dj_id)
+
+    return AsyncMock(side_effect=get_row)
+
+
 async def test_link_guest_lost_race_does_not_note() -> None:
+    # A concurrent path linked the guest first: the real id holds the converted row and
+    # the guest row is gone. That is not "already a DJ".
     service, ctx = _link_service()
-    with _linking(converted=False, existing=None) as fns:
+    converted_row = {**ROW, "discord_user_id": UID, "dj_name": "Luna"}
+    with _linking(converted=False) as fns, patch.object(
+        mod, "get_dj_row", new=_rows_by_id({UID: converted_row})
+    ):
         assert await service.link_guest(_person()) is False
     fns["sync_dj"].assert_not_awaited()
     ctx.log_service.log_attention.assert_not_awaited()
+
+
+async def test_link_guest_when_another_dj_owns_the_id_notes_once() -> None:
+    service, ctx = _link_service()
+    rows = {-4: {**ROW, "discord_user_id": -4, "dj_name": "Luna"},
+            UID: {**ROW, "discord_user_id": UID, "dj_name": "Nova"}}
+    with _linking(converted=False) as fns, patch.object(
+        mod, "get_dj_row", new=_rows_by_id(rows)
+    ):
+        assert await service.link_guest(_person()) is False
+        assert await service.link_guest(_person()) is False
+    fns["sync_dj"].assert_not_awaited()
+    ctx.log_service.log_attention.assert_awaited_once()
+    assert ctx.log_service.log_attention.await_args.args[1] == (
+        "Guest Luna matches @luna\\_dj, who is already a DJ. Not linked."
+    )
+
+
+async def test_edit_link_failure_keeps_the_save_and_warns() -> None:
+    service, ctx = _service()
+    ctx.log_service = MagicMock(log_dj_list_change=AsyncMock(), log_notice=AsyncMock())
+    update = AsyncMock(return_value=True)
+    convert = AsyncMock(side_effect=RuntimeError("connection lost"))
+    with _Patched(
+        get_dj_row=_rows_by_id({-1: ROW}), update_dj_fields=update, convert_guest=convert,
+        notify_management=MagicMock(),
+    ) as fns, _home(), _lookup(_person()):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert result.ok and result.message == "Saved Moonbeat."
+    assert result.warnings == (
+        "Saved. Linking to the Discord account failed and will be retried.",
+    )
+    update.assert_awaited_once()
+    fns["sync_dj"].assert_awaited_once_with(ctx, -1)
+    ctx.log_service.log_notice.assert_not_awaited()
 
 
 async def test_link_all_guests_converts_members_already_on_the_server() -> None:
