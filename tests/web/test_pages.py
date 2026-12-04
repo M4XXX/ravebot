@@ -360,6 +360,7 @@ def _poster_data():
     return PosterPageData(
         PosterSettings(True, None, True, False, True), None, [],
         to_json(default_template()), ["michroma"], [AssetInfo(1, 5, "font", "a.ttf")], [],
+        [], {"ref": "", "name": "", "removed": False},
     )
 
 

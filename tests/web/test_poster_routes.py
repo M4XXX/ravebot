@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import aiohttp
+import asyncpg
 import disnake
 import pytest
 from PIL import Image
@@ -23,8 +24,16 @@ from bot.db import config as db_config
 from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
+from bot.poster import presets as pr
 from bot.poster.fonts import FONT_DIR
-from bot.poster.template import Element, default_template, from_json, to_json
+from bot.poster.template import (
+    Element,
+    Template,
+    TemplateError,
+    default_template,
+    from_json,
+    to_json,
+)
 from bot.services import poster_settings
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -38,6 +47,7 @@ from bot.web.poster_service import (
     NO_TEXT_CHANNEL,
     SETTINGS_SAVED,
     PosterPageService,
+    PresetError,
 )
 from tests.web.test_app import HEADERS, FakeService, _auth, make_client
 
@@ -61,6 +71,10 @@ class Store:
         self.files: dict[int, bytes] = {}
         self.latest = None
         self.copy: bytes | None = None
+        self.presets: list[db_posters.PosterPreset] = []
+        self.preset_ref = ""
+        self.preset_name = ""
+        self.fail_presets = False
 
     async def get_value(self, db, guild_id, key):
         return self.config.get(key)
@@ -80,8 +94,37 @@ class Store:
     async def list_events(self, db, include_past=False):
         return []
 
-    async def save_template(self, db, guild_id, raw):
+    async def save_template(self, db, guild_id, raw, preset_ref="", preset_name=""):
         self.template = raw
+        self.preset_ref = preset_ref
+        self.preset_name = preset_name
+
+    async def get_template_preset(self, db, guild_id):
+        return self.preset_ref, self.preset_name
+
+    async def list_presets(self, db, guild_id):
+        return sorted(self.presets, key=lambda p: (p.name.lower(), p.id))
+
+    async def create_preset(self, db, guild_id, name, template):
+        if self.fail_presets:
+            raise RuntimeError("db down")
+        if any(p.name.lower() == name.lower() for p in self.presets):
+            raise asyncpg.UniqueViolationError("duplicate")
+        preset_id = max([p.id for p in self.presets], default=0) + 1
+        self.presets.append(db_posters.PosterPreset(preset_id, guild_id, name, template))
+        return preset_id
+
+    async def update_preset(self, db, guild_id, preset_id, template):
+        for i, p in enumerate(self.presets):
+            if p.id == preset_id:
+                self.presets[i] = replace(p, template=template)
+                return True
+        return False
+
+    async def delete_preset(self, db, guild_id, preset_id):
+        before = len(self.presets)
+        self.presets = [p for p in self.presets if p.id != preset_id]
+        return len(self.presets) != before
 
     async def load_assets(self, db, guild_id):
         return [
@@ -182,7 +225,8 @@ def store(monkeypatch) -> Store:
     for name in (
         "get_template", "list_assets", "save_template", "load_assets", "latest_poster",
         "get_background_copy",
-        "put_asset", "delete_asset", "get_image_asset",
+        "put_asset", "delete_asset", "get_image_asset", "get_template_preset", "list_presets",
+        "create_preset", "update_preset", "delete_preset",
     ):
         monkeypatch.setattr(db_posters, name, getattr(s, name))
     monkeypatch.setattr(db_events, "list_events", s.list_events)
@@ -1407,3 +1451,167 @@ async def test_largest_template_fits_the_body_limit(store) -> None:
         PosterFake(), "/poster/template/save", sessions, headers, csrf, template=raw
     )
     assert resp.status == 200 and 'name="confirm" value="1"' in body.decode()
+
+
+# --- presets (service level) ----------------------------------------------------
+
+
+def _t(text: str = "Hello") -> Template:
+    return replace(default_template(), elements=tuple(
+        replace(e, text=text) if e.id == "footer" else e for e in default_template().elements
+    ))
+
+
+def _preset(store: Store, name: str, template: Template | None = None) -> int:
+    pid = max([p.id for p in store.presets], default=0) + 1
+    raw = to_json(template or _t(name))
+    store.presets.append(db_posters.PosterPreset(pid, GUILD_ID, name, raw))
+    return pid
+
+
+async def test_page_data_presets_builtins_then_custom_by_name(store) -> None:
+    _preset(store, "beta")
+    _preset(store, "Alpha")
+    store.presets.append(db_posters.PosterPreset(9, GUILD_ID, "Broken", "not json"))
+    data = await PosterFake().poster.page_data()
+    assert data is not None
+    keys = [p["ref"] for p in data.presets]
+    assert keys[:5] == [f"builtin:{b.key}" for b in pr.BUILTIN_PRESETS]
+    assert [p["name"] for p in data.presets[5:]] == ["Alpha", "beta"]
+    assert [p["builtin"] for p in data.presets] == [True] * 5 + [False] * 2
+    assert data.presets[5]["template"] == asdict(_t("Alpha"))
+    assert data.based_on == {"ref": "", "name": "", "removed": False}
+
+
+async def test_save_preset_stores_without_images_and_leaves_template(store) -> None:
+    store.template = "stored"
+    service = PosterFake()
+    t = default_template()
+    t = replace(t, elements=tuple(
+        replace(e, asset=3) if e.id == "title" else e for e in t.elements
+    ))
+    ref = await service.poster.save_preset("  Mine  ", to_json(t))
+    assert ref == "custom:1"
+    assert store.presets[0].name == "Mine"
+    assert store.presets[0].template == to_json(pr.without_images(t))
+    assert store.template == "stored" and service.changed == 0
+
+
+@pytest.mark.parametrize("name,message", [
+    ("", pr.PRESET_NAME_LENGTH),
+    ("x" * 41, pr.PRESET_NAME_LENGTH),
+    ("a\nb", pr.PRESET_NAME_CONTROL),
+    ("STANDARD", pr.PRESET_NAME_BUILTIN),
+    ("MINE", pr.PRESET_NAME_TAKEN),
+])
+async def test_save_preset_refuses_bad_names(store, name, message) -> None:
+    store.template = "stored"
+    _preset(store, "Mine")
+    service = PosterFake()
+    with pytest.raises(PresetError, match=re.escape(message)):
+        await service.poster.save_preset(name, to_json(default_template()))
+    assert len(store.presets) == 1 and store.template == "stored" and service.changed == 0
+
+
+async def test_save_preset_limit_and_invalid_json(store) -> None:
+    store.template = "stored"
+    for i in range(pr.MAX_PRESETS):
+        _preset(store, f"P{i}")
+    service = PosterFake()
+    with pytest.raises(PresetError, match=re.escape(pr.PRESET_LIMIT)):
+        await service.poster.save_preset("New", to_json(default_template()))
+    store.presets.pop()
+    with pytest.raises(TemplateError):
+        await service.poster.save_preset("New", "{nope")
+    assert len(store.presets) == pr.MAX_PRESETS - 1
+    assert store.template == "stored" and service.changed == 0
+
+
+async def test_save_preset_race_and_database_error(store, monkeypatch) -> None:
+    service = PosterFake()
+    store.presets.append(db_posters.PosterPreset(1, GUILD_ID, "Race", to_json(_t())))
+
+    async def stale(db, guild_id):
+        return []
+
+    with monkeypatch.context() as m:
+        m.setattr(db_posters, "list_presets", stale)
+        with pytest.raises(PresetError, match=re.escape(pr.PRESET_NAME_TAKEN)):
+            await service.poster.save_preset("race", to_json(_t()))
+    store.fail_presets = True
+    with pytest.raises(PresetError, match="could not be saved"):
+        await service.poster.save_preset("Other", to_json(_t()))
+
+
+async def test_update_preset_overwrites_and_keeps_name(store) -> None:
+    pid = _preset(store, "Mine")
+    store.template = "stored"
+    service = PosterFake()
+    t = default_template()
+    t = replace(t, elements=tuple(
+        replace(e, asset=4) if e.id == "title" else e for e in t.elements
+    ))
+    assert await service.poster.update_preset(f"custom:{pid}", to_json(t)) == f"custom:{pid}"
+    assert store.presets[0].name == "Mine"
+    assert store.presets[0].template == to_json(pr.without_images(t))
+    assert store.template == "stored" and service.changed == 0
+
+
+@pytest.mark.parametrize("ref", ["builtin:standard", "custom:abc", "custom:99", "", "custom:-1"])
+async def test_update_and_delete_unknown_refs(store, ref) -> None:
+    _preset(store, "Mine")
+    service = PosterFake()
+    with pytest.raises(PresetError, match=re.escape(pr.PRESET_UNKNOWN)):
+        await service.poster.update_preset(ref, to_json(default_template()))
+    with pytest.raises(PresetError, match=re.escape(pr.PRESET_UNKNOWN)):
+        await service.poster.delete_preset(ref)
+    assert len(store.presets) == 1 and service.changed == 0
+
+
+async def test_update_preset_invalid_json(store) -> None:
+    pid = _preset(store, "Mine")
+    with pytest.raises(TemplateError):
+        await PosterFake().poster.update_preset(f"custom:{pid}", "{nope")
+
+
+async def test_delete_preset_keeps_stored_base_name(store) -> None:
+    pid = _preset(store, "Mine")
+    store.preset_ref, store.preset_name = f"custom:{pid}", "Mine"
+    service = PosterFake()
+    await service.poster.delete_preset(f"custom:{pid}")
+    assert store.presets == [] and store.preset_name == "Mine" and service.changed == 0
+    data = await service.poster.page_data()
+    assert data is not None
+    assert data.based_on == {"ref": f"custom:{pid}", "name": "Mine", "removed": True}
+
+
+async def test_store_template_stores_the_base(store) -> None:
+    service = PosterFake()
+    _preset(store, "x")
+    _preset(store, "y")
+    _preset(store, "Mine")
+    await service.poster.store_template(default_template(), "custom:3")
+    assert (store.preset_ref, store.preset_name) == ("custom:3", "Mine")
+    await service.poster.store_template(default_template(), "builtin:framed-boxes")
+    assert (store.preset_ref, store.preset_name) == ("builtin:framed-boxes", "Framed boxes")
+    for ref in ("custom:999", "builtin:nope", "x", "custom:z", ""):
+        await service.poster.store_template(default_template(), ref)
+        assert (store.preset_ref, store.preset_name) == ("", "")
+    await service.poster.store_template(default_template())
+    assert store.template == to_json(default_template()) and service.changed == 8
+
+
+async def test_based_on_shows_current_name_and_affected_ignores_base(store) -> None:
+    pid = _preset(store, "Mine")
+    service = PosterFake()
+    t = _t()
+    await service.poster.store_template(t, f"custom:{pid}")
+    store.presets[0] = replace(store.presets[0], name="Renamed")
+    data = await service.poster.page_data()
+    assert data is not None
+    assert data.based_on == {"ref": f"custom:{pid}", "name": "Renamed", "removed": False}
+    await service.poster.store_template(t, "builtin:standard")
+    assert await service.poster.affected(t) == 0
+    data = await service.poster.page_data()
+    assert data is not None and data.based_on["name"] == "Standard"
+    assert [p["name"] for p in await service.poster.custom_presets()] == ["Renamed"]

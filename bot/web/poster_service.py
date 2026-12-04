@@ -5,9 +5,10 @@ The first server is the only one the bot serves (as for the announcements page).
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
+import asyncpg
 import disnake
 
 from bot.context import BotContext
@@ -19,6 +20,16 @@ from bot.notion.models import EventInfo
 from bot.poster.data import PosterData, one_line, sample_data, sample_data_with_dj
 from bot.poster.dim import render_dimmed
 from bot.poster.fonts import BUILTIN_IDS, check_font
+from bot.poster.presets import (
+    BUILTIN_PRESETS,
+    MAX_PRESETS,
+    PRESET_LIMIT,
+    PRESET_NAME_TAKEN,
+    PRESET_UNKNOWN,
+    builtin_preset,
+    preset_name_error,
+    without_images,
+)
 from bot.poster.render import render
 from bot.poster.template import (
     Template,
@@ -72,12 +83,28 @@ MAX_IMAGE_ASSETS = 20
 MAX_FONT_BYTES = 5 * 1024 * 1024
 MAX_FONTS = 10
 MAX_ASSET_NAME = 100
+PRESET_FAILED = "The preset could not be saved. Please try again."
+MAX_PRESET_ID = 2**31 - 1
 DEFAULT_PREVIEW_COUNT = 6
 MAX_PREVIEW_COUNT = 100
 
 
 class PreviewError(ValueError):
     """The preview input is refused; the text is shown to the admin."""
+
+
+class PresetError(ValueError):
+    """The preset input is refused; the text is shown to the admin."""
+
+
+def _parse_ref(ref: str) -> tuple[str, str | int] | None:
+    """("builtin", key) or ("custom", id) of a preset ref, None for anything else."""
+    kind, _, value = ref.partition(":")
+    if kind == "builtin" and value:
+        return "builtin", value
+    if kind == "custom" and value.isascii() and value.isdigit() and int(value) <= MAX_PRESET_ID:
+        return "custom", int(value)
+    return None
 
 
 @dataclass(frozen=True)
@@ -91,6 +118,8 @@ class PosterPageData:
     font_ids: list[str]  # shipped fonts, then `upload:<asset id>` of uploaded fonts
     assets: list[AssetInfo]
     events: list[EventInfo]  # upcoming events for the preview, nearest first
+    presets: list[dict[str, Any]]  # {ref, name, builtin, template}: built-ins, then custom
+    based_on: dict[str, Any]  # {ref, name, removed} of the stored template's preset
 
 
 class PosterPageService:
@@ -123,6 +152,141 @@ class PosterPageService:
             logger.warning("Could not read the events for the poster page", exc_info=True)
             return []
 
+    @staticmethod
+    def _builtin_entries() -> list[dict[str, Any]]:
+        return [
+            {"ref": f"builtin:{b.key}", "name": b.name, "builtin": True,
+             "template": asdict(b.template)}
+            for b in BUILTIN_PRESETS
+        ]
+
+    async def _custom_entries(self, db: Any, guild_id: int) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        for row in await db_posters.list_presets(db, guild_id):
+            try:
+                template = from_json(row.template)
+            except TemplateError:
+                logger.warning("Poster page: preset %s unreadable, skipped", row.id)
+                continue
+            entries.append({
+                "ref": f"custom:{row.id}", "name": row.name, "builtin": False,
+                "template": asdict(template),
+            })
+        return entries
+
+    async def _based_on(self, db: Any, guild_id: int) -> dict[str, Any]:
+        ref, stored = await db_posters.get_template_preset(db, guild_id)
+        parsed = _parse_ref(ref)
+        none = {"ref": "", "name": "", "removed": False}
+        if parsed is None:
+            return none
+        kind, value = parsed
+        if kind == "builtin":
+            builtin = builtin_preset(str(value))
+            if builtin is None:
+                return none
+            return {"ref": ref, "name": builtin.name, "removed": False}
+        rows = await db_posters.list_presets(db, guild_id)
+        found = next((r for r in rows if r.id == value), None)
+        if found is None:
+            return {"ref": ref, "name": stored, "removed": True}
+        return {"ref": ref, "name": found.name, "removed": False}
+
+    async def custom_presets(self) -> list[dict[str, Any]]:
+        """The custom preset entries (as in the page data); raises PresetError."""
+        target = self._target()
+        if target is None:
+            raise PresetError(texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            return await self._custom_entries(db, guild.id)
+        except Exception:
+            logger.exception("Could not read the poster presets")
+            raise PresetError(PRESET_FAILED) from None
+
+    async def save_preset(self, raw_name: str, raw_template: str) -> str:
+        """Store the template, without images, as a new preset; returns its ref.
+
+        Raises TemplateError and PresetError. Never touches the stored template.
+        """
+        template = from_json(raw_template)
+        target = self._target()
+        if target is None:
+            raise PresetError(texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        name = raw_name.strip()
+        try:
+            rows = await db_posters.list_presets(db, guild.id)
+            error = preset_name_error(name, [r.name for r in rows])
+            if error:
+                raise PresetError(error)
+            if len(rows) >= MAX_PRESETS:
+                raise PresetError(PRESET_LIMIT)
+            preset_id = await db_posters.create_preset(
+                db, guild.id, name, to_json(without_images(template))
+            )
+        except PresetError:
+            raise
+        except asyncpg.UniqueViolationError:
+            raise PresetError(PRESET_NAME_TAKEN) from None
+        except Exception:
+            logger.exception("Could not save a poster preset")
+            raise PresetError(PRESET_FAILED) from None
+        return f"custom:{preset_id}"
+
+    @staticmethod
+    def _custom_id(ref: str) -> int:
+        parsed = _parse_ref(ref)
+        if parsed is None or parsed[0] != "custom":
+            raise PresetError(PRESET_UNKNOWN)
+        return int(parsed[1])
+
+    async def update_preset(self, ref: str, raw_template: str) -> str:
+        """Overwrite a custom preset's template (without images), keeping its name."""
+        preset_id = self._custom_id(ref)
+        template = from_json(raw_template)
+        target = self._target()
+        if target is None:
+            raise PresetError(texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            found = await db_posters.update_preset(
+                db, guild.id, preset_id, to_json(without_images(template))
+            )
+        except Exception:
+            logger.exception("Could not update a poster preset")
+            raise PresetError(PRESET_FAILED) from None
+        if not found:
+            raise PresetError(PRESET_UNKNOWN)
+        return f"custom:{preset_id}"
+
+    async def delete_preset(self, ref: str) -> None:
+        """Delete a custom preset. The stored template keeps its base name."""
+        preset_id = self._custom_id(ref)
+        target = self._target()
+        if target is None:
+            raise PresetError(texts.SCHEDULE_NOT_READY)
+        db, guild = target
+        try:
+            found = await db_posters.delete_preset(db, guild.id, preset_id)
+        except Exception:
+            logger.exception("Could not delete a poster preset")
+            raise PresetError(PRESET_FAILED) from None
+        if not found:
+            raise PresetError(PRESET_UNKNOWN)
+
+    async def _base_name(self, db: Any, guild_id: int, ref: str) -> str | None:
+        """The current name of the preset a ref names, None when it names none."""
+        parsed = _parse_ref(ref)
+        if parsed is None:
+            return None
+        kind, value = parsed
+        if kind == "builtin":
+            builtin = builtin_preset(str(value))
+            return None if builtin is None else builtin.name
+        rows = await db_posters.list_presets(db, guild_id)
+        return next((r.name for r in rows if r.id == value), None)
+
     async def page_data(self) -> PosterPageData | None:
         """The page data, or None while the bot is not ready."""
         target = self._target()
@@ -141,6 +305,8 @@ class PosterPageService:
             font_ids=[*BUILTIN_IDS, *(f"upload:{a.id}" for a in assets if a.kind == "font")],
             assets=assets,
             events=await self._events(db),
+            presets=[*self._builtin_entries(), *await self._custom_entries(db, guild.id)],
+            based_on=await self._based_on(db, guild.id),
         )
 
     def _check_channel(self, guild: Any, raw: str, stored: int | None) -> int | None | str:
@@ -222,14 +388,21 @@ class PosterPageService:
             logger.exception("Could not count the events a poster template changes")
             return None
 
-    async def store_template(self, template: Template) -> ActionResult:
-        """Store the template and schedule the posters to be checked again."""
+    async def store_template(self, template: Template, preset_ref: str = "") -> ActionResult:
+        """Store the template and schedule the posters to be checked again.
+
+        The ref of the editor's base is stored with the preset's current name when it
+        names a built-in or a custom preset of this server, else nothing."""
         target = self._target()
         if target is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         db, guild = target
         try:
-            await db_posters.save_template(db, guild.id, to_json(template))
+            name = await self._base_name(db, guild.id, preset_ref)
+            await db_posters.save_template(
+                db, guild.id, to_json(template),
+                preset_ref if name is not None else "", name or "",
+            )
         except Exception:
             logger.exception("Could not save the poster template")
             return ActionResult(False, TEMPLATE_SAVE_FAILED)
