@@ -8,6 +8,7 @@ import html
 import io
 import json
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -22,7 +23,7 @@ from bot.db import events as db_events
 from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
 from bot.poster.fonts import FONT_DIR
-from bot.poster.template import default_template, from_json, to_json
+from bot.poster.template import Element, default_template, from_json, to_json
 from bot.services import poster_settings
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -87,7 +88,7 @@ class Store:
         ]
 
     async def put_asset(self, db, guild_id, kind, name, data):
-        same = [a for a in self.assets if a.kind == kind and kind != "font"]
+        same = [a for a in self.assets if a.kind == kind and kind not in ("font", "image")]
         if same:
             self.assets.remove(same[0])
             asset_id = same[0].id
@@ -102,7 +103,7 @@ class Store:
 
     async def get_image_asset(self, db, guild_id, asset_id):
         for a in self.assets:
-            if a.id == asset_id and a.kind in ("club_logo", "qr"):
+            if a.id == asset_id and a.kind in ("club_logo", "qr", "image"):
                 return self.files[asset_id]
         return None
 
@@ -1078,14 +1079,14 @@ async def test_assets_have_one_card_each_without_a_type_picker(store) -> None:
     grid = page.split('<div class="agrid">')[1]
     cards = grid.split('<section class="card">')[1:]
     assert [c.split("<h3>")[1].split("</h3>")[0] for c in cards] == [
-        "Club logo", "QR code", "Fonts"
+        "Club logo", "QR code", "Images", "Fonts"
     ]
     for card, kind, check in zip(
-        cards, ("club_logo", "qr", "font"), ("image", "image", "font"), strict=True
+        cards, ("club_logo", "qr", "image", "font"), ("image",) * 3 + ("font",), strict=True
     ):
         assert f'<input type="hidden" name="kind" value="{kind}">' in card
         assert f'data-file="{check}"' in card and 'action="/poster/assets/add"' in card
-    assert "licence" in cards[2] and "licence" not in cards[0] + cards[1]
+    assert "licence" in cards[3] and "licence" not in cards[0] + cards[1] + cards[2]
 
 
 def test_confirm_page_has_cancel_left_and_confirm_right() -> None:
@@ -1117,7 +1118,105 @@ async def test_logo_and_qr_cards_show_the_image_and_fonts_their_name(store) -> N
     assert ('<img class="athumb" src="/poster/assets/image?id=1" '
             'alt="Club logo: club&lt;b&gt;.png"') in cards[0]
     assert 'src="/poster/assets/image?id=2"' in cards[1] and "<span>qr.png</span>" not in page
-    assert "<span>Orb.ttf</span>" in cards[2] and "athumb" not in cards[2]
+    assert "<span>Orb.ttf</span>" in cards[3] and "athumb" not in cards[3]
+
+
+# --- image uploads ---------------------------------------------------------------------------
+
+
+def _image_assets(store, n: int) -> None:
+    store.assets = [AssetInfo(i, GUILD_ID, "image", f"i{i}.png") for i in range(1, n + 1)]
+    store.files = {i: b"x" for i in range(1, n + 1)}
+
+
+async def test_image_upload_is_named_and_added(store) -> None:
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    form = _form(csrf, kind="image", name=" Mascot ")
+    form.add_field("file", _png(), filename="m.png", content_type="application/octet-stream")
+    async with make_client(service, sessions) as client:
+        resp = await client.post("/poster/assets/add", headers=headers, data=form)
+        assert resp.status == 200
+    assert [(a.kind, a.name) for a in store.assets] == [("image", "Mascot")]
+    assert Image.open(io.BytesIO(store.files[1])).format == "PNG"
+    assert service.changed == 1
+    await _upload(service, sessions, headers, csrf, "image", _png(), "other.png")
+    assert [a.name for a in store.assets] == ["Mascot", "other.png"]
+
+
+async def test_twenty_first_image_refused(store) -> None:
+    _image_assets(store, 20)
+    sessions, headers, csrf = _session()
+    resp, text = await _upload(PosterFake(), sessions, headers, csrf, "image", _png())
+    assert resp.status == 400 and len(store.assets) == 20
+    assert web_poster_service.IMAGE_LIMIT in text
+
+
+async def test_bad_images_refused(store) -> None:
+    sessions, headers, csrf = _session()
+    for data in (b"not an image", b"\0" * 6_000_000):
+        resp, text = await _upload(PosterFake(), sessions, headers, csrf, "image", data)
+        assert resp.status == 400 and store.assets == []
+        assert web_poster_service.IMAGE_INVALID in text
+
+
+async def test_images_card_lists_thumbnails_and_embeds_the_data(store) -> None:
+    store.assets = [
+        AssetInfo(1, GUILD_ID, "image", "<b>Mascot"),
+        AssetInfo(2, GUILD_ID, "font", "Orb.ttf"),
+        AssetInfo(3, GUILD_ID, "image", "Two"),
+    ]
+    store.files = {1: b"\x89PNG-1", 2: b"f", 3: b"\x89PNG-3"}
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        page = await (await client.get("/poster", headers=headers)).text()
+        ok = await client.get("/poster/assets/image?id=1", headers=headers)
+        assert ok.status == 200 and await ok.read() == b"\x89PNG-1"
+        assert ok.headers["Cache-Control"] == "no-store"
+        assert (await client.get("/poster/assets/image?id=2", headers=headers)).status == 404
+    cards = page.split('<div class="agrid">')[1].split('<section class="card">')[1:]
+    assert [c.split("</h3>")[0] for c in cards] == [
+        "<h3>Club logo", "<h3>QR code", "<h3>Images", "<h3>Fonts"
+    ]
+    images = cards[2]
+    assert 'name="name"' in images and 'maxlength="100"' in images
+    for n in (1, 3):
+        assert f'src="/poster/assets/image?id={n}"' in images
+    assert "&lt;b&gt;Mascot" in images and "<b>Mascot" not in page
+    assert "PNG or JPEG, max. 5 MB, at most 20 images." in images
+    block = page.split('id="poster-images">')[1].split("</script>")[0]
+    assert "<" not in block
+    assert json.loads(block) == [{"id": 1, "name": "<b>Mascot"}, {"id": 3, "name": "Two"}]
+
+
+def _used_template() -> str:
+    t = default_template()
+    title = replace(next(e for e in t.elements if e.id == "title"), source="image", asset=1)
+    rest = tuple(e for e in t.elements if e.id != "title")
+    box = Element("image1", "image", 700, 80, 300, 300, asset=1)
+    return to_json(replace(t, elements=(title, *rest, box)))
+
+
+async def test_remove_used_image_names_the_parts(store) -> None:
+    _image_assets(store, 2)
+    store.template = _used_template()
+    before = store.template
+    sessions, headers, csrf = _session()
+    service = PosterFake()
+    resp, body = await _post(service, "/poster/assets/remove", sessions, headers, csrf, id="1")
+    assert resp.status == 200 and [a.id for a in store.assets] == [2]
+    assert "Removed. It was used by: Title, image box image1." in body.decode()
+    assert store.template == before and service.changed == 1
+    resp, _ = await _post(service, "/poster/assets/remove", sessions, headers, csrf, id="2")
+    assert resp.status == 200 and str(resp.url).endswith("?done=asset-removed")
+
+
+async def test_preview_with_removed_image_renders(store) -> None:
+    sessions, headers, csrf = _session()
+    resp, body = await _post(
+        PosterFake(), "/poster/preview", sessions, headers, csrf, template=_used_template()
+    )
+    assert resp.status == 200 and Image.open(io.BytesIO(body)).size == (1080, 1920)
 
 
 # --- shapes and effects in the editor --------------------------------------------------------

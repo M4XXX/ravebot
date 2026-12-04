@@ -22,7 +22,7 @@ from bot.web.pages import (
 )
 from bot.web.poster_service import PosterPageData
 
-ASSET_IMAGE_PATH = "/poster/assets/image"  # the stored club logo or QR code
+ASSET_IMAGE_PATH = "/poster/assets/image"  # the stored club logo, QR code or image
 
 
 _CARD_CSS = (
@@ -95,6 +95,10 @@ _ASSET_CARDS = (
         "PNG or JPEG, max. 5 MB. A new QR code replaces the old one.", "image",
     ),
     (
+        "image", "Images", "image/png,image/jpeg",
+        "PNG or JPEG, max. 5 MB, at most 20 images.", "image",
+    ),
+    (
         "font", "Fonts", ".ttf,.otf,font/ttf,font/otf",
         "TTF or OTF, max. 5 MB, at most 10 fonts.", "font",
     ),
@@ -135,6 +139,17 @@ def _asset_card(data: PosterPageData, csrf: str, kind: str, title: str, accept: 
     )
     listing = f"<ul>{rows}</ul>" if rows else '<p class="muted">Nothing uploaded yet.</p>'
     field_id = f"f-file-{kind}"
+    name_field = (
+        _labeled(
+            "Name",
+            f"f-name-{kind}",
+            f'<input class="in" type="text" id="f-name-{kind}" name="name" maxlength="100" '
+            f'aria-describedby="f-name-{kind}-h">',
+            "Shown in the editor. Empty uses the file name.",
+        )
+        if kind == "image"
+        else ""
+    )
     licence = (
         '<p class="muted">By uploading a font you confirm that you have the licence to use '
         "it for posters. You are responsible for the licence of every font you upload.</p>"
@@ -153,6 +168,7 @@ def _asset_card(data: PosterPageData, csrf: str, kind: str, title: str, accept: 
             f'aria-describedby="{field_id}-h" accept="{accept}" data-file="{check}">',
             hint,
         )
+        + name_field
         + licence
         + '<div class="actions"><button class="btn" type="submit">Upload</button></div>'
         "</form></section>"
@@ -258,6 +274,10 @@ def _editor_card(data: PosterPageData, csrf: str, template_json: str | None) -> 
             "poster-template", asdict(from_json(template_json or data.template_json))
         )
         + _json_block("poster-fonts", _fonts(data))
+        + _json_block(
+            "poster-images",
+            [{"id": a.id, "name": a.name} for a in data.assets if a.kind == "image"],
+        )
         + '<p class="muted">Drag a box to move it, drag its corner to resize it. Arrow keys '
         "move the selected box by 1 px, with Shift by 10 px. Saving applies to all events.</p>"
         '<div class="ed-wrap" id="pe-wrap">'

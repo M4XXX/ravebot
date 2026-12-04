@@ -139,6 +139,7 @@ def register(app: web.Application, service: Any) -> None:
             _field(form, "kind") or "",
             getattr(form.get("file"), "filename", "") or "",
             await _upload_bytes(form, "file"),
+            _field(form, "name") or "",
         )
         if result.ok:
             return _redirect("/poster?done=asset-saved")
@@ -156,9 +157,9 @@ def register(app: web.Application, service: Any) -> None:
         if refused := _maintenance(service):
             return await page(request, refused, 503)
         result = await service.poster.remove_asset(_field(await _read_form(request), "id") or "")
-        if result.ok:
+        if result.ok and result.message == ASSET_REMOVED:
             return _redirect("/poster?done=asset-removed")
-        return await page(request, result, 400)
+        return await page(request, result, 200 if result.ok else 400)
 
     async def post_save(request: web.Request) -> web.Response:
         return await store(request, "save")
