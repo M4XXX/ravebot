@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from bot.poster.data import PosterData, SlotData
+from bot.poster.data import PosterData, SlotData, image_key
 from bot.poster.effects import Effects, effects_of, paint_behind, paint_gradient
 from bot.poster.fonts import FontCache, FontLibrary
 from bot.poster.template import CANVAS, Element, LineupPart, LineupStyle, Template
@@ -413,13 +413,14 @@ def _background(
 
 def _paste_fitted(
     canvas: Image.Image, data: bytes | None, box: Box, resample: Image.Resampling
-) -> None:
-    """Scale the image to fit inside box (up or down), centred; skip undecodable data."""
+) -> bool:
+    """Scale the image to fit inside box (up or down), centred; skip undecodable data.
+    True when the image was pasted."""
     if box.w <= 0 or box.h <= 0:
-        return
+        return False
     image = _open(data, LOGO_MAX_PIXELS, (box.w, box.h))
     if image is None:
-        return
+        return False
     image = image.convert("RGBA")
     scale = min(box.w / image.width, box.h / image.height)
     size = (
@@ -429,6 +430,7 @@ def _paste_fitted(
     image = image.resize(size, resample)
     position = (box.x + (box.w - size[0]) // 2, box.y + (box.h - size[1]) // 2)
     canvas.paste(image, position, image)
+    return True
 
 
 def _frost(canvas: Image.Image, element: Element) -> None:
@@ -500,9 +502,17 @@ def render_image(
             _paste_fitted(canvas, assets.get("club_logo"), box, Image.Resampling.LANCZOS)
         elif element.type == "qr":
             _paste_fitted(canvas, assets.get("qr"), box, Image.Resampling.NEAREST)
+        elif element.type == "image":
+            if element.asset:
+                key = image_key(element.asset)
+                _paste_fitted(canvas, assets.get(key), box, Image.Resampling.LANCZOS)
         elif element.type in SHAPE_TYPES:
             _draw_shape(canvas, element)
         elif element.type in TEXT_TYPES:
+            if element.type == "title" and element.source == "image" and element.asset:
+                key = image_key(element.asset)
+                if _paste_fitted(canvas, assets.get(key), box, Image.Resampling.LANCZOS):
+                    continue
             value = data.texts.get(element.id, "")
             bold = element.type in BOLD_TYPES
             line = text.fit(value, element.font, element.size, min(element.size, 8), box, bold)

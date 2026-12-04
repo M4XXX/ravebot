@@ -671,3 +671,93 @@ def test_draw_uses_time_colour(fonts: FontLibrary, monkeypatch):
     image = _plain(fonts, template, 4)
     assert sorted(set(calls)) == [0, 1, 2, 3]
     assert (0, 255, 0) in {c for _, c in image.getcolors(1 << 20)}
+
+
+# --- image elements and the image title ---
+
+def _red(size=(40, 20)) -> bytes:
+    return _png(size, (255, 0, 0))
+
+
+def _image_element(asset: int = 4) -> Element:
+    return Element(id="img1", type="image", x=100, y=700, w=400, h=400, asset=asset)
+
+
+def _with_image(template, asset: int = 4):
+    return replace(template, elements=(*template.elements, _image_element(asset)))
+
+
+def _render(fonts, template, assets):
+    return render_image(sample_data(6, template), template, None, assets, fonts)
+
+
+def test_image_element_draws_fitted_and_centred_inside_its_box(fonts: FontLibrary):
+    base = default_template()
+    plain = _render(fonts, base, {})
+    drawn = _render(fonts, _with_image(base), {"image:4": _red()})
+    bbox = ImageChops.difference(plain, drawn).getbbox()
+    # 40x20 scaled into 400x400: 400 x 200, centred vertically.
+    assert bbox == (100, 800, 500, 1000)
+    assert drawn.getpixel((300, 900)) == (255, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("asset", "assets"),
+    [(0, {"image:4": b"x"}), (4, {}), (4, {"image:4": b"junk"}), (4, {"image:5": b"x"})],
+)
+def test_image_element_without_usable_image_draws_nothing(fonts, asset, assets):
+    base = default_template()
+    plain = _render(fonts, base, {})
+    assert _render(fonts, _with_image(base, asset), assets).tobytes() == plain.tobytes()
+
+
+def _image_title(template, asset: int = 4):
+    return _with_element(template, _title(template).id, source="image", asset=asset)
+
+
+def test_image_title_shows_the_image_without_text(fonts: FontLibrary):
+    base = default_template()
+    title = _title(base)
+    tpl = _image_title(base)
+    png = _red((100, 50))
+    drawn = _render(fonts, tpl, {"image:4": png})
+    plain = _render(fonts, base, {})
+    left, top, right, bottom = ImageChops.difference(plain, drawn).getbbox()
+    assert left >= title.x and top >= title.y
+    assert right <= title.x + title.w and bottom <= title.y + title.h
+    box = (title.x, title.y, title.x + title.w, title.y + title.h)
+    pasted = _region(drawn, box)
+    assert pasted.getpixel((title.w // 2, title.h // 2)) == (255, 0, 0)
+
+
+def test_image_title_ink_is_only_the_image(fonts: FontLibrary):
+    base = default_template()
+    title = _title(base)
+    off = _with_element(base, title.id, enabled=False)
+    tpl = _image_title(base)
+    img = _red((100, 50))
+    as_title = _render(fonts, tpl, {"image:4": img})
+    as_element = _render(
+        fonts,
+        replace(off, elements=(*off.elements, Element(
+            id="img1", type="image", x=title.x, y=title.y, w=title.w, h=title.h, asset=4))),
+        {"image:4": img},
+    )
+    assert as_title.tobytes() == as_element.tobytes()
+
+
+@pytest.mark.parametrize("assets", [{}, {"image:4": b"junk"}])
+def test_image_title_falls_back_to_the_text_title(fonts, assets):
+    base = default_template()
+    assert _render(fonts, _image_title(base), assets).tobytes() == _plain(fonts, base).tobytes()
+    assert _render(fonts, _image_title(base, 0), {"image:4": _red()}).tobytes() == (
+        _plain(fonts, base).tobytes()
+    )
+
+
+def test_image_title_draws_no_glow(fonts: FontLibrary):
+    base = default_template()
+    tpl = _image_title(base)
+    glowing = _with_element(tpl, _title(tpl).id, glow=30, shadow=True)
+    assets = {"image:4": _red((100, 50))}
+    assert _render(fonts, glowing, assets).tobytes() == _render(fonts, tpl, assets).tobytes()

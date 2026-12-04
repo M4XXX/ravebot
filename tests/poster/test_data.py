@@ -9,12 +9,13 @@ from bot.poster.data import (
     SlotData,
     build_poster_data,
     fill_placeholders,
+    image_key,
     input_digest,
     sample_data,
     sample_logo,
 )
 from bot.poster.fonts import FontLibrary
-from bot.poster.template import Template, default_template
+from bot.poster.template import Element, Template, default_template
 
 ZONE = "Europe/Berlin"
 
@@ -228,3 +229,66 @@ def test_digest_with_parts_ignores_content_of_disabled_parts(fonts: FontLibrary)
     base = _parts_digest(hidden, fonts)
     assert _parts_digest(hidden, fonts, logo=b"other") == base
     assert _parts_digest(hidden, fonts, genre="Techno") == base
+
+
+DEFAULT_DIGEST = "843ec2ae74f1cd0657dddc8e22b2ea659cbc9a00580e2470d448171d157ef674"
+
+
+def test_default_digest_is_unchanged(fonts: FontLibrary):
+    # Guard: regenerate only on a deliberate change of what the digest covers.
+    t = default_template()
+    assert input_digest(sample_data(6, t), t, {}, fonts) == DEFAULT_DIGEST
+
+
+def _image_template(asset: int = 4, enabled: bool = True, title_asset: int = 0) -> Template:
+    base = default_template()
+    elements = tuple(
+        replace(e, source="image", asset=title_asset) if e.id == "title" and title_asset else e
+        for e in base.elements
+    )
+    image = Element(id="img1", type="image", x=10, y=10, w=100, h=100, asset=asset, enabled=enabled)
+    return replace(base, elements=(*elements, image))
+
+
+def _idigest(t: Template, assets: dict, fonts: FontLibrary) -> str:
+    return input_digest(sample_data(6, t), t, assets, fonts)
+
+
+def test_image_key():
+    assert image_key(7) == "image:7"
+
+
+def test_digest_of_image_elements(fonts: FontLibrary):
+    t = _image_template()
+    base = _idigest(t, {"image:4": b"a"}, fonts)
+    assert _idigest(t, {"image:4": b"a"}, fonts) == base
+    assert _idigest(t, {"image:4": b"b"}, fonts) != base
+    assert _idigest(t, {}, fonts) != base
+    assert _idigest(t, {"image:4": b"a", "image:5": b"x"}, fonts) == base
+
+
+def test_digest_ignores_unused_image_assets(fonts: FontLibrary):
+    none = _image_template(asset=0)
+    assert _idigest(none, {"image:4": b"a"}, fonts) == _idigest(none, {"image:4": b"b"}, fonts)
+    off = _image_template(enabled=False)
+    assert _idigest(off, {"image:4": b"a"}, fonts) == _idigest(off, {"image:4": b"b"}, fonts)
+
+
+def test_digest_with_an_unused_image_element_adds_only_the_template(fonts: FontLibrary):
+    t = _image_template(asset=0)
+    with_assets = _idigest(t, {"image:4": b"a"}, fonts)
+    assert with_assets == _idigest(t, {}, fonts)
+
+
+def test_image_elements_add_no_text(fonts: FontLibrary):
+    t = _image_template()
+    data = sample_data(6, t)
+    more = replace(data, texts={**data.texts, "img1": "Hello"})
+    assert input_digest(more, t, {}, fonts) == input_digest(data, t, {}, fonts)
+
+
+def test_title_image_is_part_of_the_digest(fonts: FontLibrary):
+    t = _image_template(asset=0, title_asset=4)
+    base = _idigest(t, {"image:4": b"a"}, fonts)
+    assert _idigest(t, {"image:4": b"b"}, fonts) != base
+    assert _idigest(t, {}, fonts) != base

@@ -39,7 +39,13 @@ from bot.db.posters import Poster
 from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.poster.cover import render_cover
-from bot.poster.data import ASSET_KEYS, PosterData, build_poster_data, input_digest
+from bot.poster.data import (
+    ASSET_KEYS,
+    PosterData,
+    build_poster_data,
+    image_key,
+    input_digest,
+)
 from bot.poster.fonts import FontLibrary
 from bot.poster.render import render
 from bot.poster.rules import PosterState, is_approved
@@ -507,6 +513,8 @@ class PosterService:
         for asset in await db_posters.load_assets(self.db, guild_id):
             if asset.kind in ASSET_KEYS:
                 assets[asset.kind] = asset.data
+            elif asset.kind == "image":
+                assets[image_key(asset.id)] = asset.data
             elif asset.kind == "font":
                 uploads[f"upload:{asset.id}"] = asset.data
         fonts = await self._font_library(uploads)
