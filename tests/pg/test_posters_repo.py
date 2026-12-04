@@ -240,6 +240,16 @@ async def test_image_asset_is_only_a_logo_or_qr_of_the_guild(pool) -> None:  # n
     assert await db_posters.get_image_asset(pool, G, 999_999) is None
 
 
+async def test_image_assets_are_added_and_readable(pool) -> None:  # noqa: ANN001
+    one = await db_posters.put_asset(pool, G, "image", "a.png", b"one")
+    two = await db_posters.put_asset(pool, G, "image", "b.png", b"two")
+    font = await db_posters.put_asset(pool, G, "font", "one.ttf", b"font")
+    assert one.id != two.id
+    assert await db_posters.get_image_asset(pool, G, one.id) == b"one"
+    assert await db_posters.get_image_asset(pool, G, two.id) == b"two"
+    assert await db_posters.get_image_asset(pool, G, font.id) is None
+
+
 async def test_unknown_asset_kinds_are_refused(pool) -> None:  # noqa: ANN001
     with pytest.raises(asyncpg.CheckViolationError):
         await db_posters.put_asset(pool, G, "video", "a", b"a")

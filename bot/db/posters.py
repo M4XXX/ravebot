@@ -39,7 +39,7 @@ class AssetInfo:
 
     id: int
     guild_id: int
-    kind: str  # club_logo, qr, font
+    kind: str  # club_logo, qr, font, image
     name: str
 
 
@@ -318,10 +318,10 @@ async def put_asset(
 
 
 async def get_image_asset(pool: asyncpg.Pool, guild_id: int, asset_id: int) -> bytes | None:
-    """The stored PNG of the guild's club logo or QR code with this id (never a font)."""
+    """The stored PNG of the guild's club logo, QR code or image with this id, never a font."""
     return await pool.fetchval(
         "SELECT data FROM poster_assets "
-        "WHERE guild_id = $1 AND id = $2 AND kind IN ('club_logo', 'qr')",
+        "WHERE guild_id = $1 AND id = $2 AND kind IN ('club_logo', 'qr', 'image')",
         guild_id,
         asset_id,
     )
