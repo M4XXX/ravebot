@@ -354,8 +354,9 @@ def render_admins(
     add = (
         '<section class="card"><h3>Add an admin</h3>'
         '<p class="muted">Admins can use the bot\'s admin commands switched on for them in '
-        "Discord and log in here. Owners are set with ADMIN_USER_IDS and cannot be removed "
-        "here.</p>"
+        "Discord. The admin page password gives full control of this page, including "
+        "changing rights, and belongs to owners only. Owners are set with ADMIN_USER_IDS "
+        "and cannot be removed here.</p>"
         f'<form method="post" action="/admins/add">{_csrf_field(csrf)}'
         + id_row(
             [

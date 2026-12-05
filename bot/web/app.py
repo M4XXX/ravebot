@@ -359,12 +359,9 @@ def _right_keys(form: MultiDictProxy[Any]) -> list[str]:
 
 
 async def _default_rights(service: Any) -> tuple[dict[str, bool] | None, bool]:
-    """(the default rights, unreadable) for the Admins page tile; test fakes may lack it."""
-    getter = getattr(service, "default_rights", None)
-    if not callable(getter):
-        return None, False
+    """(the default rights, unreadable) for the Admins page tile."""
     try:
-        defaults = await cast(Any, getter)()
+        defaults = await service.default_rights()
     except Exception:
         logger.warning("Could not read the default rights for the admin page", exc_info=True)
         return None, True

@@ -111,7 +111,8 @@ class AdminRegistry:
             inserted = await add_web_admin(self._db, user_id)
             # An existing row means the id is an admin in the database: cache it either way.
             self._added = [*self._added, user_id]
-            self._custom.pop(user_id, None)
+            if inserted:
+                self._custom.pop(user_id, None)
             return inserted
 
     async def remove(self, user_id: int) -> bool:

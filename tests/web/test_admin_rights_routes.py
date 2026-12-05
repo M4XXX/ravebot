@@ -171,6 +171,8 @@ async def test_admin_list_has_an_edit_link_for_added_admins_only(store) -> None:
     assert f"/admins/rights?id={OWNER}" not in page
     assert "Uses defaults" in page
     assert "Admins can use the bot's admin commands switched on for them in Discord" in page
+    assert "log in here" not in page
+    assert "password gives full control of this page, including changing rights" in page
 
 
 async def test_admin_list_tags_an_admin_with_custom_rights(store) -> None:  # noqa: ANN001

@@ -660,3 +660,9 @@ def test_toggle_renders_a_switch_checkbox() -> None:
 
 def test_every_page_carries_the_toggle_css() -> None:
     assert ".tgl-track" in render_login()
+
+
+def test_disabled_buttons_look_disabled() -> None:
+    from bot.web.pages import CSS
+
+    assert ".btn:disabled{opacity:.45;cursor:not-allowed}" in CSS

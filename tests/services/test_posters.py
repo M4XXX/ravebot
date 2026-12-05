@@ -662,9 +662,9 @@ async def test_accept_still_counts_when_the_rights_did_not_load(env) -> None:
 async def test_vote_and_new_background_need_the_poster_right(env) -> None:
     msg = await _reviewed(env)
     env.rights_off.add((ADMIN, "button:poster-review"))
-    assert await env.service.vote(msg.id, ADMIN, "accept") == texts.POSTER_ADMINS_ONLY
-    assert await env.service.vote(msg.id, ADMIN, "block") == texts.POSTER_ADMINS_ONLY
-    assert await env.service.new_background(msg.id, ADMIN) == texts.POSTER_ADMINS_ONLY
+    assert await env.service.vote(msg.id, ADMIN, "accept") == texts.RIGHT_DENIED
+    assert await env.service.vote(msg.id, ADMIN, "block") == texts.RIGHT_DENIED
+    assert await env.service.new_background(msg.id, ADMIN) == texts.RIGHT_DENIED
     assert env.repo.versions("ev1")[0].votes == {}
     assert len(env.repo.versions("ev1")) == 1
     assert await env.service.vote(msg.id, ADMIN2, "accept") == texts.POSTER_VOTE_ACCEPTED

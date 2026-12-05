@@ -145,6 +145,17 @@ async def test_add_existing_row_still_caches_but_returns_false() -> None:
     assert r.is_admin(55)
 
 
+@pytest.mark.asyncio
+async def test_add_existing_row_keeps_the_cached_custom_set() -> None:
+    r = _registry()
+    r._custom = {55: {"setup": False}}
+    with patch("bot.services.admin_registry.add_web_admin", AsyncMock(return_value=False)):
+        assert await r.add(55) is False
+    assert r._custom == {55: {"setup": False}}
+    with patch("bot.services.admin_registry.add_web_admin", AsyncMock(return_value=True)):
+        assert await r.add(56) is True
+
+
 class _SlowDb:
     """list_web_admins replacement: returns the snapshot taken at call time, after a delay."""
 

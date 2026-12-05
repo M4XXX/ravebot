@@ -87,6 +87,7 @@ background:linear-gradient(135deg,#7c5cff,#2ad4ff)}
 color:#cfc6ff;white-space:nowrap}
 .btn{display:inline-block;padding:6px 14px;border:0;border-radius:6px;background:#7c5cff;
 color:#fff;font:inherit;font-size:12.5px;text-decoration:none;cursor:pointer}
+.btn:disabled{opacity:.45;cursor:not-allowed}
 .btn.red{background:#c2415a}
 .btn.back{margin:4px 0 8px}
 .backbar{margin-top:16px}

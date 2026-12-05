@@ -312,7 +312,8 @@ def test_admin_views_check_the_admin_list() -> None:
         assert f'"{key}"' in source, f"{path} never names its right {key!r}"
 
 
-# Where is_admin may still be read: the admin list itself, the command check, the one
+# Where is_admin, admin_user_ids and admin_ids() may still be read: the admin list itself,
+# the command check, the one
 # right helper, and the counting of stored poster votes (a switched-off right must never
 # drop a block or an approval). Every other gate uses require_right.
 IS_ADMIN_ALLOWED = {
@@ -322,21 +323,30 @@ IS_ADMIN_ALLOWED = {
     "cogs/admin.py": {"admin_command_check"},
     "ui/gates.py": {"has_right", "require_right"},
     "poster/rules.py": {"is_approved"},
-    "services/posters.py": {"PosterService._review_text", "PosterService.state_for"},
+    "services/posters.py": {
+        "PosterService._review_text", "PosterService.state_for",
+        "PosterService._denied",  # picks the refusal text only; the right check is can()
+    },
+    "main.py": {"main", "main.on_ready"},  # builds the registry from the owners; setup pings
+    "web/service.py": {"AdminPageService.list_admins"},  # lists the admins to show them
 }
 
 
+# The membership gates: is_admin, and the raw lists behind it (admin_user_ids, admin_ids()).
+_GATE_NAMES = {"is_admin", "admin_user_ids", "admin_ids"}
+
+
 def _is_admin_uses(tree: ast.AST):
-    """(qualified function name, line) of every call of or reference to is_admin."""
+    """(qualified function name, line) of every use of an admin membership gate."""
     found: list[tuple[str, int]] = []
 
     def visit(node: ast.AST, scope: list[str]) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             scope = [*scope, node.name]
-        hit = (isinstance(node, ast.Attribute) and node.attr == "is_admin") or (
+        hit = (isinstance(node, ast.Attribute) and node.attr in _GATE_NAMES) or (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "is_admin"
+            and node.func.id in _GATE_NAMES
         )
         if hit:
             found.append((".".join(scope), node.lineno))
