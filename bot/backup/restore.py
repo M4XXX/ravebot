@@ -227,6 +227,33 @@ async def _write(
         )
 
 
+# The first revision with the admin rights tables: going below it drops them, and coming
+# back up sets every right to allowed again.
+RIGHTS_REVISION = "0029"
+
+
+def _resets_rights(file_revision: str) -> bool:
+    """True when importing a file of this revision recreates the rights as all on."""
+    order = db_pool.revision_order()
+    return file_revision in order and RIGHTS_REVISION in order and (
+        order.index(file_revision) < order.index(RIGHTS_REVISION)
+    )
+
+
+async def _post_rights_reset(ctx: Any) -> None:
+    """One admin-log attention entry: review the rights the restore reset. Never raises."""
+    service = getattr(ctx, "log_service", None)
+    if service is None:
+        logger.warning("The restore reset the admin rights to all on; review them")
+        return
+    try:
+        await service.log_attention(
+            texts.LOG_RIGHTS_RESET_TITLE, texts.LOG_RIGHTS_RESET_TEXT, texts.LOG_RIGHTS_RESET_TODO
+        )
+    except Exception:
+        logger.warning("Could not post the admin rights reset notice", exc_info=True)
+
+
 def _is_older(file_revision: str, running: str) -> bool:
     """True when the file's revision is one of ours and comes before the running one."""
     order = db_pool.revision_order()
@@ -360,13 +387,17 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
             if ctx.admins is not None:
                 await ctx.admins.load()
             done_text = texts.IMPORT_DONE_MIGRATED if migrating else texts.IMPORT_DONE
-            result = ActionResult(True, done_text)
+            rights_reset = migrating and _resets_rights(file_revision)
+            warnings = (texts.IMPORT_RIGHTS_RESET,) if rights_reset else ()
+            result = ActionResult(True, done_text, warnings)
+            if rights_reset:
+                await _post_rights_reset(ctx)
             if ctx.sync_cycle is not None:
                 try:
                     await ctx.sync_cycle.resync_all()
                 except Exception:
                     logger.exception("Writing the restored data to Notion failed")
-                    result = ActionResult(True, texts.IMPORT_DONE_RESYNC_FAILED)
+                    result = ActionResult(True, texts.IMPORT_DONE_RESYNC_FAILED, warnings)
     finally:
         if written:
             ctx.maintenance = None

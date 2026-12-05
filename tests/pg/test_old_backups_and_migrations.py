@@ -292,3 +292,41 @@ async def test_a_backup_from_a_newer_or_unknown_revision_is_refused(  # noqa: AN
         assert (await _state(pool))["djs"] == ["Other"]
     finally:
         await pool.close()
+
+
+# --- admin rights after an older backup ------------------------------------------------------
+
+RIGHTS_FROM = "0029"  # first revision with the admin rights tables
+
+
+async def test_an_older_backup_resets_the_rights_and_posts_a_notice(  # noqa: ANN001
+    schema, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("BACKUP_DIR", str(tmp_path))
+    before_rights = REVISIONS[REVISIONS.index(RIGHTS_FROM) - 1]
+    backup = await _backup_of(before_rights)
+    await _head_with_other_data()
+    pool = await _pool()
+    try:
+        await pool.execute("UPDATE admin_right_defaults SET allowed = FALSE")
+        log = SimpleNamespace(log_attention=AsyncMock())
+        ctx = _ctx(pool, log_service=log)
+        result = await restore.import_database(ctx, backup)
+        assert result.ok and result.message == texts.IMPORT_DONE_MIGRATED
+        assert texts.IMPORT_RIGHTS_RESET in result.warnings
+        log.log_attention.assert_awaited_once()
+        title, what = log.log_attention.await_args.args[:2]
+        assert title == texts.LOG_RIGHTS_RESET_TITLE
+        assert "all on" in what
+        allowed = await pool.fetch("SELECT DISTINCT allowed FROM admin_right_defaults")
+        assert [r["allowed"] for r in allowed] == [True]
+        # A backup of the current revision keeps its rights: no notice.
+        again = SimpleNamespace(log_attention=AsyncMock())
+        await pool.execute("UPDATE admin_right_defaults SET allowed = FALSE")
+        result = await restore.import_database(
+            _ctx(pool, log_service=again), await export_database(pool)
+        )
+        assert result.ok and result.message == texts.IMPORT_DONE and not result.warnings
+        again.log_attention.assert_not_awaited()
+    finally:
+        await pool.close()

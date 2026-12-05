@@ -59,6 +59,7 @@ from bot.notion.schema import (
 )
 from bot.notion.views import ensure_views
 from bot.services import activation
+from bot.services.admin_rights import RIGHTS
 from bot.services.dj_sync import queue_unsynced_logos
 from bot.sync.cycle import SyncCycle
 from bot.sync.notion_import import (
@@ -207,6 +208,28 @@ async def notify_admins_if_idle(bot: commands.Bot, db: object, admin_ids: object
             await user.send(STARTUP_ADMIN_DM)
         except Exception:
             logger.warning("Could not send the setup DM to admin %s", admin_id, exc_info=True)
+
+
+async def post_new_rights_notice(ctx: BotContext) -> None:
+    """Name the rights without a stored default (new in this version, off for admins).
+
+    One admin-log attention entry; quiet when every right has a default or the rights
+    could not be read. Never raises.
+    """
+    try:
+        registry = ctx.admins
+        if registry is None or ctx.log_service is None or not registry.rights_loaded:
+            return
+        stored = registry.defaults()
+        new = [f"{r.label} ({r.key})" for r in RIGHTS if r.key not in stored]
+        if new:
+            await ctx.log_service.log_attention(
+                texts.LOG_NEW_RIGHTS_TITLE,
+                texts.log_new_rights_text(new),
+                texts.LOG_NEW_RIGHTS_TODO,
+            )
+    except Exception:
+        logger.warning("Could not post the new admin rights notice", exc_info=True)
 
 
 async def _start_mirror(ctx: BotContext, bot: commands.Bot) -> None:
@@ -501,6 +524,7 @@ async def main() -> None:
             # Only who may run /setup is asked to run it: owners and admins with the right
             setup_admins = [i for i in ctx.admin_ids() if ctx.can(i, "setup")]
             await notify_admins_if_idle(bot, ctx.db, setup_admins)
+            await post_new_rights_notice(ctx)
             if ctx.notion_problem and ctx.log_service is not None:
                 try:
                     await ctx.log_service.log_attention(
