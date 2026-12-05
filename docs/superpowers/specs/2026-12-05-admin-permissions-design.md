@@ -43,7 +43,7 @@ Table layout and migration, the right keys and their grouping and labels, how th
 
 ## Calls made by the author (change on request)
 
-1. Rights are stored per admin as a sparse set (only switches that differ matter); no stored set means "follow the defaults".
+1. Saving an admin's rights page stores the full explicit set for that admin (every right on or off); no stored set means "follow the defaults". A right missing from a stored set counts as off.
 2. A missing value is off for admins (anti-goal above), so the defaults store explicit on/off per right.
 3. `/admins add` and `/admins remove` are rights in the Admins group like any other (default on at rollout); a new admin follows the defaults.
 4. The poster review vote counts only when the voter's poster right is on (provisional, the builder confirms against `bot/poster/rules.py`).
