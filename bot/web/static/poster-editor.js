@@ -1660,14 +1660,25 @@
     save.type = "button";
     save.className = "btn";
     save.textContent = "Save changes to template";
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn g";
+    cancel.textContent = "Cancel";
+    var right = document.createElement("span");
+    right.className = "leave-right";
+    right.appendChild(cancel);
+    right.appendChild(save);
     row.appendChild(discard);
-    row.appendChild(save);
+    row.appendChild(right);
     dialog.appendChild(title);
     dialog.appendChild(text);
     dialog.appendChild(row);
     discard.addEventListener("click", function () {
       leaving = true;
       window.location.href = dialog.dataset.href;
+    });
+    cancel.addEventListener("click", function () {
+      dialog.close();
     });
     save.addEventListener("click", function () {
       dialog.close();

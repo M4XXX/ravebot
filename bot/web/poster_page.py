@@ -248,6 +248,7 @@ padding:20px 22px;max-width:440px;width:calc(100% - 32px)}
 .leave-dlg::backdrop{background:#000000a6}
 .leave-dlg h3{margin:0 0 8px}.leave-dlg p{margin:0 0 16px}
 .leave-dlg .actions{margin-top:0;justify-content:space-between}
+.leave-right{display:flex;gap:8px;flex-wrap:wrap}
 .ed-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;
 flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid #ffffff22}
 .ed-fsbar{display:none;justify-content:space-between;align-items:center;gap:8px;
