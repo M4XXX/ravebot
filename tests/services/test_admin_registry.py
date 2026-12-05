@@ -294,24 +294,60 @@ async def test_remove_and_readd_has_no_old_custom_set() -> None:
 
 
 @pytest.mark.asyncio
-async def test_failed_load_keeps_previous_cache_and_next_ensure_retries() -> None:
+async def test_rights_failure_keeps_admins_and_next_ensure_retries_only_rights() -> None:
     r = _registry()
-    with _patch_rights({"setup": True}, {7: {"setup": False}}, [7]):
-        await r.load()
-    with patch(f"{P}.list_web_admins", AsyncMock(return_value=[7])), \
+    admins = AsyncMock(return_value=[7])
+    with patch(f"{P}.list_web_admins", admins), \
          patch(f"{P}.load_defaults", AsyncMock(side_effect=RuntimeError("db"))), \
          patch(f"{P}.load_custom", AsyncMock(return_value={})):
         await r.load()
-    assert r.loaded is False and r.rights_loaded is False
-    assert r.added == frozenset({7})
+    assert r.is_admin(7) and r.loaded is True
+    assert r.can(7, "setup") is False and r.rights_loaded is False
+    admins.reset_mock()
+    with patch(f"{P}.list_web_admins", admins), \
+         patch(f"{P}.load_defaults", AsyncMock(return_value={"setup": True})), \
+         patch(f"{P}.load_custom", AsyncMock(return_value={})):
+        await r.ensure_loaded()
+    assert r.rights_loaded is True and r.can(7, "setup") is True
+
+
+@pytest.mark.asyncio
+async def test_rights_failure_on_reload_keeps_previous_rights_cache() -> None:
+    r = _registry()
+    with _patch_rights({"setup": True}, {7: {"setup": False}}, [7]):
+        await r.load()
+    with patch(f"{P}.list_web_admins", AsyncMock(return_value=[7, 8])), \
+         patch(f"{P}.load_defaults", AsyncMock(side_effect=RuntimeError("db"))), \
+         patch(f"{P}.load_custom", AsyncMock(return_value={})):
+        await r.load()
+    assert r.added == frozenset({7, 8})
     assert r.defaults() == {"setup": True}
     assert r.custom(7) == {"setup": False}
-    with _patch_rights({"setup": False}, {}, [7, 8]):
+    assert r.can(8, "setup") is True
+
+
+@pytest.mark.asyncio
+async def test_admin_list_failure_keeps_previous_added_while_rights_load() -> None:
+    r = _registry()
+    with _patch_rights({"setup": True}, {}, [7]):
+        await r.load()
+    with patch(f"{P}.list_web_admins", AsyncMock(side_effect=RuntimeError("db"))), \
+         patch(f"{P}.load_defaults", AsyncMock(return_value={"setup": False})), \
+         patch(f"{P}.load_custom", AsyncMock(return_value={})):
+        await r.load()
+    assert r.added == frozenset({7})
+    assert r.defaults() == {"setup": False} and r.rights_loaded is True
+
+
+@pytest.mark.asyncio
+async def test_first_admin_list_failure_then_ensure_retries() -> None:
+    r = _registry()
+    with patch(f"{P}.list_web_admins", AsyncMock(side_effect=RuntimeError("db"))):
+        await r.load()
+    assert r.loaded is False and r.rights_loaded is True
+    with _patch_rights({}, {}, [7]):
         await r.ensure_loaded()
-    assert r.loaded and r.rights_loaded
-    assert r.added == frozenset({7, 8})
-    assert r.defaults() == {"setup": False}
-    assert r.custom(7) is None
+    assert r.loaded and r.is_admin(7)
 
 
 @pytest.mark.asyncio
@@ -322,7 +358,7 @@ async def test_failed_admin_list_keeps_previous_added() -> None:
     with patch(f"{P}.list_web_admins", AsyncMock(side_effect=RuntimeError("db"))):
         await r.load()
     assert r.added == frozenset({7})
-    assert r.loaded is False
+    assert r.loaded is True
 
 
 def test_allow_all_helper_marks_rights_loaded_and_allows_admins() -> None:

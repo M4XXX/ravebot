@@ -76,24 +76,30 @@ class AdminRegistry:
             await self._load_locked()
 
     async def _load_locked(self) -> None:
-        """Load admins, defaults and custom sets; on failure keep the cache and retry later."""
+        """Load the admin list and the rights separately.
+
+        Each part is committed on its own success. A failed part keeps its previous cache and
+        leaves its loaded flag as it was (False on a first load), so ensure_loaded() retries.
+        """
         try:
             ids = await list_web_admins(self._db)
+        except Exception:
+            logger.warning("Could not load the added admins; keeping the cache", exc_info=True)
+        else:
+            self._added = [i for i in dict.fromkeys(ids) if i not in self._owners]
+            self._loaded = True
+        try:
             defaults = await load_defaults(self._db)
             custom = await load_custom(self._db)
         except Exception:
-            logger.warning("Could not load admins and rights; keeping the cache", exc_info=True)
-            self._loaded = False
-            self._rights_loaded = False
-            return
-        self._added = [i for i in dict.fromkeys(ids) if i not in self._owners]
-        self._defaults = dict(defaults)
-        self._custom = {u: dict(v) for u, v in custom.items() if u in self._added}
-        self._loaded = True
-        self._rights_loaded = True
+            logger.warning("Could not load the admin rights; keeping the cache", exc_info=True)
+        else:
+            self._defaults = dict(defaults)
+            self._custom = {u: dict(v) for u, v in custom.items()}
+            self._rights_loaded = True
 
     async def ensure_loaded(self) -> None:
-        """Retry load() while it has never succeeded. Never raises."""
+        """Retry load() while the admins or the rights have never loaded. Never raises."""
         async with self._lock:
             if not (self._loaded and self._rights_loaded):
                 await self._load_locked()
