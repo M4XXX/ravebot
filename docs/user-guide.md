@@ -422,7 +422,8 @@ Run `/setup` in the channel where you want to set up (admins only). The bot post
 9. **Event posters (optional).** Pick the poster image channel (text or announcement channel) and switch posters on with the **Posters** button. The step lists what is still missing (DJ Management channel, image channel, Message Content Intent, channel permissions); **Next** always works, and posters start once everything is met. When you set the channel or switch posters on, the bot starts reading the image channel at once. See [7.12](#712-event-posters).
 10. **Booking rules.** Two switches and two numbers: the slot limit per DJ and event, and the cancellation cutoff. Press a toggle button to switch a rule on or off and **Change** to set the numbers. See [7.10](#710-booking-rules).
 11. **Discord events (optional).** Switch Discord events on or off. The step shows whether the bot has the Create Events or Manage Events permission. See [7.13](#713-discord-events).
-12. **Summary.** Lists everything (including the DJ Management channel, the announcement and poster settings, the booking rules and the Discord events switch). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
+12. **DJ applications (optional).** Switch DJ applications on, pick the application channel and choose whether an admin reviews each application. The step lists what is still missing; applications stay off until it is set. See [7.14](#714-dj-applications).
+13. **Summary.** Lists everything (including the DJ Management channel, the announcement and poster settings, the booking rules and the Discord events switch). **Activate** writes the settings, switches the bot on, creates the missing future events and posts the first Lineup Update (it reports how many events it created and whether it posted). The channels and roles must be chosen first.
 
 Nothing is stored until Activate. Defaults: 6 slots, 20:00, 60 minutes, scheduling on, every 7 days, first event as soon as the interval allows, 6 events ahead, invites on, 14 days before, 12 hours wait, booking rules on (2 slots per DJ and event, cancellation closes 60 minutes before the start).
 
@@ -511,7 +512,7 @@ A small web page to manage admins, DJs, the schedule, booking rules, announcemen
 **The landing page.** It shows, from top to bottom:
 - **Warning bars** (only when something needs you): the Notion databases were not found (**Create new databases**, see 2.7), the one-time Notion import has not run, open conflicts or warnings, or the last sync failed (these three link to **Notion sync**).
 - **The server panel** with the server icon, name and ID, and a checklist of what the bot may do. Each line is green when the bot has the permission in every channel that needs it and red when not; hover over a red line to see the channel that lacks it. The lines are: View channels, Send messages, Embed links, Attach files (only while posters are on), Read history, Manage messages (deletes duplicated messages), Members access (needed to find DJs; enable the Server Members Intent, see [section 1](#1-prerequisites)) and Create Events (server-wide, needed for Discord events, see 7.13; always listed, whether Discord events are on or off). A line whose channels are not set yet is left out.
-- **Tiles**, each a link to its page with a status line: **Admins**, **DJs**, **Schedule**, **Event overview**, **Booking rules**, **Announcements**, **Discord events**, **Poster**, **Notion sync** (only with Notion set up) and **Data & backup**. On a phone, tiles and the checklist become one column.
+- **Tiles**, each a link to its page with a status line: **Admins**, **DJs**, **Schedule**, **Event overview**, **Booking rules**, **Announcements**, **Discord events**, **DJ applications**, **Poster**, **Notion sync** (only with Notion set up) and **Data & backup**. On a phone, tiles and the checklist become one column.
 
 **Admins** (`/admins`): add an admin by Discord user ID (17 to 20 digits) at the top, then the list. The ID does not have to be a server member. Bot accounts are refused ("Bots cannot be admins."). Each added admin has an **Edit** button that opens their rights page, `/admins/rights?id=<user ID>` (see below); until you change anything, an added admin can use every admin command, including `/setup`. The owners from `ADMIN_USER_IDS` cannot be removed here, and they are the only ones who can manage admins with the `/admins` commands (see 7.3). While the bot is active, adding or removing an admin writes an entry to the admin log channel; for changes made on the page it says "the admin page".
 
@@ -740,6 +741,24 @@ The bot can add every fully booked event to the server's **Events** tab as a Dis
 **Template.** The Discord events page holds the description template, edited like the announcement templates (see 7.11): the same placeholders except `{now_playing}`, `{next_up}` and `{status}`, the general announcement text as default, **Check and preview** (shows the filled text and its length as `x / 1000`), **Save** (always checks first and refuses an invalid template) and **Reset to default** (an empty text means the default). Discord allows 1000 characters in an event description: a longer filled text is shortened by cutting whole lineup lines from the end and adding a `…` line, and the check warns when this happens for the preview.
 
 **Preview.** The **Preview** tile at the bottom of the page shows a mock of the Discord event with a cover placeholder, date and time, location, name and the description. The description is your template, rendered with the real renderer and its shortening rules for the next upcoming event (sample data, event "Rave Night" with six booked slots, when there is none), and it updates while you type, before saving. Nothing is sent to Discord.
+
+### 7.14 DJ applications
+
+Members can apply for the DJ role with a button. It is off by default.
+
+**Needs.** The DJ role (setup step 4, Roles), an application channel and, while review is on, the DJ management channel (setup step 7). Without them the switch stays off and the setup step and the admin page say what is missing. The bot also needs to send messages in the application channel.
+
+**Switch.** Turn it on in the optional **DJ applications** step of `/setup` or on the **DJ applications** page of the [admin page](#77-the-admin-page) (`/dj-applications`, tile **DJ applications**): the switch, the application channel, **Require admin review**, the number of open applications and the list of declined applicants, each with a **Clear** button.
+
+**Apply message.** The bot posts one message with an **Apply as DJ** button in the application channel. It removes the message when the feature is switched off, the channel changes or the bot is idle, and posts it again when the feature is available and the bot is active. A member who already has the DJ role is told so.
+
+**With review (default).** Pressing the button posts a review message with **Accept** and **Decline** in the DJ management channel. The first decision wins. Nobody can decide their own application. Accept gives the DJ role, and the existing onboarding then sends the member the DJ profile questions in DMs. If the role cannot be given, the review stays open and shows why, and the admin log gets an entry. **Decline** is silent: the member gets no message and cannot apply again, and the Apply button answers that the application cannot be submitted right now. The decline stays until it is cleared with **Clear decline** on the review message or **Clear** on the admin page. After that the member can apply again.
+
+**Without review.** The role is given at once, the admin log gets an entry, and onboarding starts as for any new DJ.
+
+**Members who leave.** An open application of a member who leaves the server is closed and its review message says so.
+
+**Rights.** Accept and Decline need the right `button:dj-application-review`, **Clear decline** needs `button:dj-application-clear` (group DJs). Both start off for added admins until an owner switches them on in the **Default rights** tile or on the admin's rights page. Owners always may. The admin page needs no right: its password already gives full control.
 
 ---
 

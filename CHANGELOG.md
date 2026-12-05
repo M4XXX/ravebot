@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- DJ applications: members apply with an **Apply as DJ** button; an admin accepts or declines in the DJ management channel, or the role is given at once with review off. A decline is silent until cleared. New setup step and **DJ applications** admin page tile, two new button rights (off for admins until switched on). Migration `0030`
+
 ## [1.4.0] - 2026-12-05
 
 TL;DR: owners can now switch every admin command on or off per admin, and the admin page, posters and Discord events got a round of polish.
