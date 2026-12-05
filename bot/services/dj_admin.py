@@ -376,7 +376,7 @@ class DjAdminService:
                 return DjResult(
                     True, f"Saved {name} and linked the guest to @{username}.", warnings
                 )
-        final_id = int(link_to.id) if linked else dj_id
+        final_id = int(link_to.id) if linked and link_to is not None else dj_id
         fresh = await get_dj_row(db, final_id)
         name = fresh["dj_name"] if fresh is not None else row["dj_name"]
         await self._log(admin_name, "edited", name)

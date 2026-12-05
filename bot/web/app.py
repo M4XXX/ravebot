@@ -644,7 +644,7 @@ def create_app(
             return await djs_page(request, ActionResult(False, NO_DJ_MESSAGE), 404)
         values = _dj_values(form)
 
-        def refused(text: str) -> web.Response:
+        def form_refused(text: str) -> web.Response:
             page = render_dj_form(
                 request["session"].csrf, row=row,
                 message=ActionResult(False, text), values=values,
@@ -654,7 +654,7 @@ def create_app(
         # The ID cannot be changed (the field is shown read-only); a name next to it is
         # refused like on the add page.
         if values["discord_id"].strip() and values["discord_name"].strip():
-            return refused(BOTH_TEXT)
+            return form_refused(BOTH_TEXT)
         fields = {k: values[k] for k in ("name", "link", "alt_link", "vrchat")}
         if "discord_name" in form:  # only the guest form has it; the service checks
             fields["discord_name"] = values["discord_name"]
@@ -665,7 +665,7 @@ def create_app(
             logo=_logo_bytes(form),
         )
         if not result.ok:
-            return refused(result.message)
+            return form_refused(result.message)
         return await djs_page(request, ActionResult(True, result.message, result.warnings))
 
     async def get_dj_delete(request: web.Request) -> web.Response:

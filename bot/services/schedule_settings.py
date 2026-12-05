@@ -307,6 +307,7 @@ async def _remaining(
     """(grid changed, [(number, stored rule, rule to store)] for the rules not dropped,
     refusal). Numbers are positions in the stored list, as the schedule page shows."""
     db = ctx.db
+    assert db is not None
     changed = grid_differs(await load_grid(db, guild_id), new)
     stored = await db_rules.list_rules(db, guild_id)
     kept = [(n, r) for n, r in enumerate(stored, 1) if r.id not in drop_rule_ids]
