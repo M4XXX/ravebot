@@ -566,7 +566,7 @@ Where to set them: `/create event` (options), `/edit event`, the **Schedule** pa
 - **Confirmation.** Changing the interval or the first date opens a confirmation step first. It lists the rules that move (old and new first date), the upcoming events that are not on the new grid (they stay as they are) and how many events will be created, and nothing is stored before you press **Apply changes**; **Cancel** changes nothing. If something changed meanwhile, the step is shown again for review.
 - **Conflicts.** If the change would make two rules hit the same event (the case where `/setup` refuses to save), each conflict shows two choices: keep one rule, which removes the other. **Resolve all: keep the earlier rule** keeps the rule with the lower number shown on the page for every conflict; you can still change each choice. **Apply changes** needs a choice for every conflict.
 - **After applying.** The settings are stored as `/setup` does (rules moved to the new dates, defaults kept, missing future events created). You then land on the upcoming-events review page, where you choose **Apply to all**, **Apply selected** or **Keep all as they are** for events whose genre or location would change.
-- **Defaults tile.** **Save defaults** sits beside the default location input.
+- **Defaults tile.** **Save** sits at the right of the genre and location inputs.
 
 ### 7.9 DJ Management lineup message
 

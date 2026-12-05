@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Admin page: on/off options are switches (as on the Poster page) on **Booking rules** (slot limit, cancellation cutoff), **Announcements** (general, start, publish) and **Discord events**. The Booking rules and Announcements switches are saved with their Save button; the Discord events switch applies at once and needs JavaScript. If the change is refused, the switch goes back and the page shows the reason.
-- Admin page, Schedule: **Save defaults** sits beside the default location input.
+- Admin page, Schedule: the defaults tile shows genre and location side by side with **Save** at the right; the Schedule tile's **Save** sits at the right of the future events input.
 - Admin page, Announcements: the current channel is shown beside the Channel ID input.
 
 ## [1.3.1] - 2026-12-02

@@ -165,6 +165,7 @@ input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appeara
 .idrow{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
 .idrow .fld{margin:0}
 .idrow .in,.idrow .btn{height:34px}
+.idrow.end .btn{margin-left:auto}
 .idhelp{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
 .idhelp small{width:230px;max-width:100%;opacity:.6;font-size:11.5px;line-height:1.35}
 .idhelp small.err{opacity:1;color:#ff8da1}.idhelp small.warn{opacity:1;color:#ffd9a8}
@@ -722,13 +723,15 @@ def labeled_input_parts(
     return field, f'<small data-helper id="{_e(fid)}-h">{_e(helper)}</small>'
 
 
-def id_row(fields: list[tuple[str, str]], button: str) -> str:
+def id_row(fields: list[tuple[str, str]], button: str, *, end: bool = False) -> str:
     """Inputs (from labeled_input_parts) and a button level in one row; the helper
     lines follow in a row of their own below, each under its input, so a long helper
-    never pushes an input or the button out of line."""
+    never pushes an input or the button out of line. ``end`` puts the button at the
+    right edge of the row."""
     inputs = "".join(field for field, _ in fields)
     helpers = "".join(helper for _, helper in fields)
-    return f'<div class="idrow">{inputs}{button}</div><div class="idhelp">{helpers}</div>'
+    cls = "idrow end" if end else "idrow"
+    return f'<div class="{cls}">{inputs}{button}</div><div class="idhelp">{helpers}</div>'
 
 
 def _input_control(
@@ -1010,7 +1013,7 @@ def _text_field(name: str, label: str, value: str, maxlen: int, hint: str) -> st
 
 
 def _defaults_row(genre: str, location: str) -> str:
-    """Default genre and location side by side, Save defaults level beside them."""
+    """Default genre and location side by side, Save level beside them, at the right."""
     parts = [
         labeled_input_parts(
             "genre", "Default genre", genre, helper="Optional \u00b7 max. 40 characters",
@@ -1022,7 +1025,7 @@ def _defaults_row(genre: str, location: str) -> str:
             maxlength=80, check="maxlen", clear=True,
         ),
     ]
-    return id_row(parts, '<button class="btn" type="submit">Save defaults</button>')
+    return id_row(parts, '<button class="btn" type="submit">Save</button>', end=True)
 
 
 def _rule_inputs(
@@ -1190,6 +1193,7 @@ def _schedule_tile(
                 extra=f' min="1" max="{MAX_LOOKAHEAD}" step="1" inputmode="numeric"',
             )],
             '<button class="btn" type="submit">Save</button>',
+            end=True,
         )
         + "</form>"
         '<p class="muted">Turning the schedule on or off or changing the number of future '

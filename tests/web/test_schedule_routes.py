@@ -417,7 +417,7 @@ async def test_schedule_tile_is_an_edit_form() -> None:
     assert '<input class="in" type="date" id="f-first_date" name="first_date" ' \
         'value="2026-12-05"' in tile
     assert 'max="365"' in tile and 'max="52"' in tile
-    row = tile[tile.index('<div class="idrow">'):]
+    row = tile[tile.index('<div class="idrow end">'):]
     assert 'name="lookahead"' in row.split("</div><div", 1)[0]
     assert '<button class="btn" type="submit">Save</button>' in row.split("</div><div", 1)[0]
     assert "Change these with /setup" not in text
@@ -720,7 +720,8 @@ async def test_save_defaults_button_sits_in_the_location_row() -> None:
     async with make_client(_service(), sessions) as client:
         text = await (await client.get("/schedule", headers=headers)).text()
     start = text.index('action="/schedule/defaults"')
-    row = text[start:].split('<div class="idrow">', 1)[1].split('<div class="idhelp">', 1)[0]
-    assert 'name="genre"' in row and 'name="location"' in row and "Save defaults" in row
-    assert row.index('name="genre"') < row.index('name="location"') < row.index("Save defaults")
+    assert '<div class="idrow end">' in text[start:]
+    row = text[start:].split('<div class="idrow end">', 1)[1].split('<div class="idhelp">', 1)[0]
+    assert 'name="genre"' in row and 'name="location"' in row and ">Save</button>" in row
+    assert row.index('name="genre"') < row.index('name="location"') < row.index(">Save</button>")
     assert "Optional" not in row and "max. 80 characters" not in row
