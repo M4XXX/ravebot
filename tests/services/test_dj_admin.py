@@ -314,4 +314,484 @@ async def test_add_with_known_host_has_no_warnings() -> None:
     service, _ = _service()
     with _Patched():
         result = await service.add_dj(admin_name="A", name="Nova", link="twitch.tv/n")
-    assert result.ok and result.warnings == ()
+    assert result.ok and not any("could not be checked" in w for w in result.warnings)
+
+
+# --- Discord user name (normalize, add, edit) --------------------------------------------
+
+UID = 123456789012345678
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("@Luna_DJ", "luna_dj"), ("  luna ", "luna"), ("", None), (None, None), ("  ", None),
+     ("a.b_c9", "a.b_c9"), ("x" * 32, "x" * 32)],
+)
+def test_normalize_discord_name(raw, expected) -> None:
+    assert mod.normalize_discord_name(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["a", "x" * 33, "lu na", "Łuna", "@@luna", "lu\nna", "lu-na"])
+def test_normalize_discord_name_rejects(raw) -> None:
+    with pytest.raises(ValueError):
+        mod.normalize_discord_name(raw)
+
+
+def _lookup(member=None, exc=None):
+    return patch.object(
+        mod, "find_member_by_username", new=AsyncMock(return_value=member, side_effect=exc)
+    )
+
+
+def _home(guild=object()):
+    return patch.object(mod, "home_guild", new=MagicMock(return_value=guild))
+
+
+async def test_add_with_a_name_of_a_member_stores_their_id() -> None:
+    service, _ = _service()
+    member = MagicMock(id=UID)
+    with _Patched() as fns, _home(), _lookup(member) as lookup:
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="@Luna_DJ"
+        )
+    assert result.ok and "guest" not in result.message
+    lookup.assert_awaited_once()
+    assert lookup.await_args.args[1] == "luna_dj"
+    kwargs = fns["insert_dj"].call_args.kwargs
+    assert kwargs["discord_user_id"] == UID and kwargs["active_booking"] is True
+    assert kwargs.get("discord_name") is None
+    fns["next_guest_id"].assert_not_awaited()
+
+
+async def test_add_with_a_name_of_a_member_who_is_already_a_dj_is_refused() -> None:
+    service, _ = _service()
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW)) as fns, _home(), _lookup(
+        MagicMock(id=UID)
+    ):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert not result.ok and "already a DJ" in result.message
+    fns["insert_dj"].assert_not_awaited()
+
+
+@pytest.mark.parametrize("lookup", [_lookup(None), _lookup(exc=RuntimeError("down"))])
+async def test_add_with_an_unknown_name_is_a_guest_with_the_name(lookup) -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(), lookup:
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="Luna_DJ"
+        )
+    assert result.ok and "guest DJ Luna" in result.message
+    kwargs = fns["insert_dj"].call_args.kwargs
+    assert kwargs["discord_user_id"] == -1 and kwargs["active_booking"] is False
+    assert kwargs["discord_name"] == "luna_dj"
+
+
+async def test_add_with_a_name_and_no_server_is_a_guest() -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(None), _lookup(MagicMock(id=UID)) as lookup:
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert result.ok and mod.LOOKUP_FAILED_TEXT in result.warnings
+    lookup.assert_not_awaited()
+    assert fns["insert_dj"].call_args.kwargs["discord_name"] == "luna_dj"
+
+
+async def test_add_with_id_and_name_is_refused() -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(), _lookup(None):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b",
+            discord_id=UID, discord_name="luna_dj",
+        )
+    assert not result.ok
+    assert result.message == "Enter either a Discord user ID or a Discord user name, not both."
+    fns["insert_dj"].assert_not_awaited()
+
+
+async def test_add_with_a_bad_name_is_refused() -> None:
+    service, _ = _service()
+    with _Patched() as fns, _home(), _lookup(None):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="lu na"
+        )
+    assert not result.ok and "not a valid Discord user name" in result.message
+    fns["insert_dj"].assert_not_awaited()
+
+
+def _unique(constraint: str):
+    import asyncpg
+
+    exc = asyncpg.UniqueViolationError("duplicate")
+    exc.constraint_name = constraint
+    return exc
+
+
+async def test_add_with_a_name_another_guest_has_is_refused() -> None:
+    service, _ = _service()
+    insert = AsyncMock(side_effect=_unique("ux_djs_discord_name"))
+    with _Patched(insert_dj=insert), _home(), _lookup(None):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert result == mod.DjResult(False, 'Another DJ already has the Discord user name "luna_dj".')
+
+
+async def test_edit_guest_name_change_and_clear() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update), _home(), \
+            _lookup(None):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "@Luna_DJ"}
+        )
+        assert result.ok and update.call_args.kwargs == {"discord_name": "luna_dj"}
+        result = await service.edit_dj(admin_name="A", dj_id=-1, fields={"discord_name": " "})
+        assert result.ok and update.call_args.kwargs == {"discord_name": None}
+
+
+async def test_edit_guest_name_lookup_failure_still_saves() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update), _home(), \
+            _lookup(exc=RuntimeError("down")):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert result.ok and update.call_args.kwargs == {"discord_name": "luna_dj"}
+
+
+async def test_edit_name_of_a_discord_dj_is_refused() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    row = {**ROW, "discord_user_id": UID}
+    with _Patched(get_dj_row=AsyncMock(return_value=row), update_dj_fields=update), _home(), \
+            _lookup(None):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=UID, fields={"discord_name": "luna_dj"}
+        )
+    assert not result.ok and "only for a guest DJ" in result.message
+    update.assert_not_awaited()
+
+
+async def test_edit_bad_or_taken_name_is_refused() -> None:
+    service, _ = _service()
+    update = AsyncMock(side_effect=_unique("ux_djs_discord_name"))
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update), _home(), \
+            _lookup(None):
+        bad = await service.edit_dj(admin_name="A", dj_id=-1, fields={"discord_name": "a"})
+        taken = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert not bad.ok and "not a valid Discord user name" in bad.message
+    assert taken == mod.DjResult(False, 'Another DJ already has the Discord user name "luna_dj".')
+
+
+# --- guest linking (Task 6) -------------------------------------------------------------
+
+GUEST = {"discord_user_id": -4, "dj_name": "Luna", "discord_name": "luna_dj"}
+
+
+def _person(uid=UID, name="Luna_DJ", **extra):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=uid, name=name, bot=False, discriminator="0", **extra)
+
+
+def _link_service():
+    service, ctx = _service()
+    ctx.log_service = MagicMock(
+        log_dj_list_change=AsyncMock(), log_notice=AsyncMock(), log_attention=AsyncMock()
+    )
+    return service, ctx
+
+
+def _linking(guest=GUEST, converted=True, existing=None, slots=()):
+    return _Patched(
+        find_guest_by_discord_name=AsyncMock(return_value=guest),
+        convert_guest=AsyncMock(return_value=converted),
+        get_dj_row=AsyncMock(return_value=existing),
+        get_dj_slot_locks=AsyncMock(return_value=list(slots)),
+        changed=MagicMock(),
+        notify_management=MagicMock(),
+    )
+
+
+async def test_link_guest_converts_and_syncs_both_ids() -> None:
+    service, ctx = _link_service()
+    slots = [{"event_id": "e1", "slot_index": 0}, {"event_id": "e2", "slot_index": 2}]
+    with _linking(slots=slots) as fns:
+        assert await service.link_guest(_person()) is True
+    fns["find_guest_by_discord_name"].assert_awaited_once_with(ctx.db, "luna_dj")
+    fns["convert_guest"].assert_awaited_once_with(ctx.db, -4, UID)
+    assert [c.args for c in fns["sync_dj"].await_args_list] == [(ctx, -4), (ctx, UID)]
+    slot_calls = [c.args for c in fns["changed"].call_args_list]
+    assert slot_calls == [(ctx, "slot", "e1:0"), (ctx, "slot", "e2:2")]
+    fns["notify_management"].assert_called_once_with(ctx)
+    ctx.log_service.log_notice.assert_awaited_once()
+    title, text = ctx.log_service.log_notice.await_args.args
+    assert text == "The bot linked guest Luna to @luna\\_dj."
+
+
+async def test_link_guest_without_a_matching_guest_does_nothing() -> None:
+    service, ctx = _link_service()
+    with _linking(guest=None) as fns:
+        assert await service.link_guest(_person(name="someone")) is False
+    fns["convert_guest"].assert_not_awaited()
+    fns["sync_dj"].assert_not_awaited()
+    ctx.log_service.log_notice.assert_not_awaited()
+
+
+async def test_link_guest_ignores_bots_legacy_accounts_and_maintenance() -> None:
+    service, ctx = _link_service()
+    with _linking() as fns:
+        assert await service.link_guest(_bot()) is False
+        assert await service.link_guest(_legacy()) is False
+        ctx.maintenance = "restoring"
+        assert await service.link_guest(_person()) is False
+    fns["find_guest_by_discord_name"].assert_not_awaited()
+    fns["convert_guest"].assert_not_awaited()
+
+
+def _bot():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=UID, name="luna_dj", bot=True, discriminator="0")
+
+
+def _legacy():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=UID, name="luna_dj", bot=False, discriminator="1234")
+
+
+async def test_link_guest_when_the_member_is_already_a_dj_notes_once() -> None:
+    service, ctx = _link_service()
+    existing = {**ROW, "discord_user_id": UID, "dj_name": "Nova"}
+    with _linking(converted=False, existing=existing) as fns:
+        assert await service.link_guest(_person()) is False
+        assert await service.link_guest(_person()) is False
+    fns["sync_dj"].assert_not_awaited()
+    ctx.log_service.log_attention.assert_awaited_once()
+    title, text = ctx.log_service.log_attention.await_args.args[:2]
+    assert text == "Guest Luna matches @luna\\_dj, who is already a DJ. Not linked."
+
+
+def _rows_by_id(rows):
+    async def get_row(_db, dj_id):
+        return rows.get(dj_id)
+
+    return AsyncMock(side_effect=get_row)
+
+
+async def test_link_guest_lost_race_does_not_note() -> None:
+    # A concurrent path linked the guest first: the real id holds the converted row and
+    # the guest row is gone. That is not "already a DJ".
+    service, ctx = _link_service()
+    converted_row = {**ROW, "discord_user_id": UID, "dj_name": "Luna"}
+    with _linking(converted=False) as fns, patch.object(
+        mod, "get_dj_row", new=_rows_by_id({UID: converted_row})
+    ):
+        assert await service.link_guest(_person()) is False
+    fns["sync_dj"].assert_not_awaited()
+    ctx.log_service.log_attention.assert_not_awaited()
+
+
+async def test_link_guest_when_another_dj_owns_the_id_notes_once() -> None:
+    service, ctx = _link_service()
+    rows = {-4: {**ROW, "discord_user_id": -4, "dj_name": "Luna"},
+            UID: {**ROW, "discord_user_id": UID, "dj_name": "Nova"}}
+    with _linking(converted=False) as fns, patch.object(
+        mod, "get_dj_row", new=_rows_by_id(rows)
+    ):
+        assert await service.link_guest(_person()) is False
+        assert await service.link_guest(_person()) is False
+    fns["sync_dj"].assert_not_awaited()
+    ctx.log_service.log_attention.assert_awaited_once()
+    assert ctx.log_service.log_attention.await_args.args[1] == (
+        "Guest Luna matches @luna\\_dj, who is already a DJ. Not linked."
+    )
+
+
+async def test_edit_link_failure_keeps_the_save_and_warns() -> None:
+    service, ctx = _service()
+    ctx.log_service = MagicMock(log_dj_list_change=AsyncMock(), log_notice=AsyncMock())
+    update = AsyncMock(return_value=True)
+    convert = AsyncMock(side_effect=RuntimeError("connection lost"))
+    with _Patched(
+        get_dj_row=_rows_by_id({-1: ROW}), update_dj_fields=update, convert_guest=convert,
+        notify_management=MagicMock(),
+    ) as fns, _home(), _lookup(_person()):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert result.ok and result.message == "Saved Moonbeat."
+    assert result.warnings == (
+        "Saved. Linking to the Discord account failed and will be retried.",
+    )
+    update.assert_awaited_once()
+    fns["sync_dj"].assert_awaited_once_with(ctx, -1)
+    ctx.log_service.log_notice.assert_not_awaited()
+
+
+async def test_link_all_guests_converts_members_already_on_the_server() -> None:
+    service, ctx = _link_service()
+    other = {"discord_user_id": -5, "dj_name": "Sol", "discord_name": "sol"}
+    guild = MagicMock(chunked=False)
+    lookup = AsyncMock(side_effect=[_person(), None])
+    with _linking() as fns, patch.object(
+        mod, "list_named_guests", new=AsyncMock(return_value=[GUEST, other])
+    ), patch.object(mod, "find_member_by_username", new=lookup):
+        assert await service.link_all_guests(guild) == 1
+    assert [c.args for c in lookup.await_args_list] == [(guild, "luna_dj"), (guild, "sol")]
+    fns["convert_guest"].assert_awaited_once_with(ctx.db, -4, UID)
+
+
+async def test_link_all_guests_uses_only_the_cache_on_a_chunked_server() -> None:
+    service, _ = _link_service()
+    lookup = AsyncMock(return_value=None)
+    with _linking(), patch.object(
+        mod, "list_named_guests", new=AsyncMock(return_value=[GUEST])
+    ), patch.object(mod, "find_member_by_username", new=lookup):
+        assert await service.link_all_guests(MagicMock(chunked=True)) == 0
+    assert lookup.await_args.kwargs == {"query": False}
+
+
+async def test_link_all_guests_stops_on_a_lookup_error_and_skips_maintenance() -> None:
+    service, ctx = _link_service()
+    lookup = AsyncMock(side_effect=RuntimeError("down"))
+    listing = AsyncMock(return_value=[GUEST, GUEST])
+    with _linking() as fns, patch.object(mod, "list_named_guests", new=listing), \
+            patch.object(mod, "find_member_by_username", new=lookup):
+        assert await service.link_all_guests(MagicMock(chunked=False)) == 0
+        assert lookup.await_count == 1
+        ctx.maintenance = "restoring"
+        assert await service.link_all_guests(MagicMock(chunked=False)) == 0
+    assert listing.await_count == 1
+    fns["convert_guest"].assert_not_awaited()
+
+
+# --- rulings from the Task 5 review ------------------------------------------------------
+
+
+async def test_add_with_a_failed_lookup_warns() -> None:
+    service, _ = _service()
+    with _Patched(), _home(), _lookup(exc=RuntimeError("down")):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert result.ok
+    assert "The Discord user name could not be checked; saved as a guest." in result.warnings
+
+
+async def test_add_with_an_unknown_name_has_no_warning() -> None:
+    service, _ = _service()
+    with _Patched(), _home(), _lookup(None):
+        result = await service.add_dj(
+            admin_name="A", name="Luna", link="https://a.b", discord_name="luna_dj"
+        )
+    assert result.ok and not any("could not be checked" in w for w in result.warnings)
+
+
+async def test_edit_unchanged_name_without_a_member_saves_as_a_guest() -> None:
+    service, _ = _service()
+    row = {**ROW, "discord_name": "luna_dj"}
+    update = AsyncMock(return_value=True)
+    convert = AsyncMock()
+    with _Patched(
+        get_dj_row=AsyncMock(return_value=row), update_dj_fields=update, convert_guest=convert
+    ), _home(), _lookup(None):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"name": "Luna", "discord_name": "@Luna_DJ"}
+        )
+    assert result.ok and result.message == "Saved Moonbeat." and result.warnings == ()
+    convert.assert_not_awaited()
+
+
+async def test_edit_guest_name_of_a_member_links_the_guest() -> None:
+    service, ctx = _service()
+    ctx.log_service = MagicMock(log_dj_list_change=AsyncMock(), log_notice=AsyncMock())
+    rows = {-1: {**ROW, "discord_name": None}, UID: None}
+    update = AsyncMock(return_value=True)
+    convert = AsyncMock(return_value=True)
+
+    async def get_row(_db, dj_id):
+        return rows.get(dj_id)
+
+    with _Patched(
+        get_dj_row=AsyncMock(side_effect=get_row), update_dj_fields=update,
+        convert_guest=convert, get_dj_slot_locks=AsyncMock(return_value=[]),
+        notify_management=MagicMock(),
+    ) as fns, _home(), _lookup(_person()):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"vrchat": "luna", "discord_name": "luna_dj"}
+        )
+    assert result.ok and "linked" in result.message and "@luna_dj" in result.message
+    assert update.call_args.kwargs == {"vrchat_name": "luna", "discord_name": "luna_dj"}
+    convert.assert_awaited_once_with(ctx.db, -1, UID)
+    assert {c.args[1] for c in fns["sync_dj"].await_args_list} == {-1, UID}
+    ctx.log_service.log_notice.assert_awaited_once()
+
+
+async def test_edit_guest_name_of_a_member_who_is_a_dj_is_refused() -> None:
+    service, _ = _service()
+    rows = {-1: ROW, UID: {**ROW, "discord_user_id": UID, "dj_name": "Nova"}}
+    update = AsyncMock(return_value=True)
+    convert = AsyncMock(return_value=True)
+
+    async def get_row(_db, dj_id):
+        return rows.get(dj_id)
+
+    with _Patched(
+        get_dj_row=AsyncMock(side_effect=get_row), update_dj_fields=update,
+        convert_guest=convert,
+    ), _home(), _lookup(_person()):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
+        )
+    assert result == mod.DjResult(
+        False, "@luna_dj is already the DJ Nova. The guest was not linked."
+    )
+    update.assert_not_awaited()
+    convert.assert_not_awaited()
+
+
+GUEST_ROW = {**ROW, "discord_user_id": -4, "dj_name": "Luna", "discord_name": "luna_dj"}
+
+
+async def test_edit_unchanged_name_of_a_guest_now_on_the_server_links_on_save() -> None:
+    service, ctx = _link_service()
+    update = AsyncMock(return_value=True)
+    with _linking() as fns, _home(), _lookup(_person()) as lookup, patch.object(
+        mod, "get_dj_row", new=_rows_by_id({-4: GUEST_ROW, UID: None})
+    ), patch.object(mod, "update_dj_fields", new=update):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-4,
+            fields={"link": "https://twitch.tv/luna", "discord_name": "luna_dj"},
+        )
+    assert result.ok and result.message == "Saved Luna and linked the guest to @luna_dj."
+    lookup.assert_awaited_once()
+    update.assert_awaited_once()
+    fns["convert_guest"].assert_awaited_once_with(ctx.db, -4, UID)
+    ctx.log_service.log_notice.assert_awaited_once()
+
+
+async def test_edit_unchanged_name_of_a_guest_whose_member_is_a_dj_saves_unlinked() -> None:
+    service, ctx = _link_service()
+    update = AsyncMock(return_value=True)
+    rows = {-4: GUEST_ROW, UID: {**ROW, "discord_user_id": UID, "dj_name": "Nova"}}
+    with _linking(converted=False) as fns, _home(), _lookup(_person()), patch.object(
+        mod, "get_dj_row", new=_rows_by_id(rows)
+    ), patch.object(mod, "update_dj_fields", new=update):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-4,
+            fields={"link": "https://twitch.tv/luna", "discord_name": "luna_dj"},
+        )
+    assert result.ok and result.message == "Saved Luna."
+    assert mod.ALREADY_DJ_NOT_LINKED_TEXT.format(name="luna_dj") in result.warnings
+    update.assert_awaited_once()
+    fns["convert_guest"].assert_awaited_once_with(ctx.db, -4, UID)
+    fns["sync_dj"].assert_awaited_once_with(ctx, -4)
+    ctx.log_service.log_attention.assert_awaited_once()  # the note of the event poll

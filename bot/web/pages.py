@@ -10,6 +10,7 @@ import datetime
 import json
 import re
 from html import escape
+from typing import Any
 from urllib.parse import quote
 
 from bot.db.announcements import AnnouncementRule
@@ -24,6 +25,13 @@ from bot.services.announcement_template import (
     PLACEHOLDERS,
     START,
     TemplateCheck,
+)
+from bot.services.schedule_rules import Rule
+from bot.services.schedule_settings import (
+    MAX_INTERVAL_DAYS,
+    MAX_LOOKAHEAD,
+    GridSettings,
+    SchedulePlan,
 )
 from bot.ui import texts
 from bot.web.schedule_page import PendingView, RuleView, ScheduleOverview, pick_key
@@ -120,6 +128,14 @@ margin-right:auto}
 .actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px}
 .actions .cancel{order:-1;margin-right:auto}
 .kv{margin:4px 0;padding-left:18px;overflow-wrap:anywhere}
+.chanrow{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 16px}
+.chanrow .kv{padding-left:0;margin:0 0 12px}
+.cardhead{display:flex;align-items:center;justify-content:space-between;gap:8px 16px}
+.cardhead h3{margin:0}
+.hsw{display:inline-flex;align-items:center;gap:10px}
+.conflict{border:1px solid #ffb86b;border-radius:8px;padding:10px 12px;margin:12px 0}
+.conflict b{color:#ffb86b}
+.conflict label{display:flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer}
 .fld{display:inline-flex;flex-direction:column;width:230px;max-width:100%;margin:0 8px 12px 0;
 vertical-align:top}
 .fld>label{font-size:12px;font-weight:600;color:#b9c0ff;margin-bottom:4px}
@@ -146,8 +162,13 @@ input[type=number].in:invalid{border-color:#c2415aaa}
 .fld small.count{align-self:flex-end;margin-top:2px}
 input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
 .thumb{display:block;width:64px;height:64px;object-fit:cover;border-radius:8px;margin-top:6px}
-.idrow{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
-.idrow .btn{margin-top:21px;min-height:32px}
+.idrow{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.idrow .fld{margin:0}
+.idrow .in,.idrow .btn{height:34px}
+.idhelp{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
+.idhelp small{width:230px;max-width:100%;opacity:.6;font-size:11.5px;line-height:1.35}
+.idhelp small.err{opacity:1;color:#ff8da1}.idhelp small.warn{opacity:1;color:#ffd9a8}
+.idhelp small.okt{opacity:1;color:#7fe6bb}
 .chk:empty{display:none}
 .previews{display:flex;gap:12px;flex-wrap:wrap}
 .previews .card{flex:1 1 280px}
@@ -299,6 +320,39 @@ def _back_button(body: str) -> str:
     return f'<div class="backbar"><a class="btn g" href="{found.group(1)}">\u2190 Back</a></div>'
 
 
+TOGGLE_CSS = (
+    ".tgl{position:relative;display:inline-flex;align-items:center;gap:10px;cursor:pointer}"
+    ".tgl input{position:absolute;opacity:0;width:44px;height:24px;margin:0;cursor:pointer}"
+    ".tgl-track{position:relative;flex:none;width:44px;height:24px;border-radius:999px;"
+    "background:#ffffff26;border:1px solid #ffffff55;transition:background .15s}"
+    ".tgl-track:after{content:\"\";position:absolute;top:2px;left:2px;width:18px;height:18px;"
+    "border-radius:50%;background:#e8eaff;transition:transform .15s}"
+    ".tgl input:checked+.tgl-track{background:#2f9e74;border-color:#4cd9a0}"
+    ".tgl input:checked+.tgl-track:after{transform:translateX(20px);background:#fff}"
+    ".tgl input:focus-visible+.tgl-track{outline:2px solid #2ad4ff;outline-offset:2px}"
+    ".tgl-on,.tgl-off{min-width:2.2em;font-weight:600}.tgl-on{display:none;color:#7fe6bb}"
+    ".tgl input:checked~.tgl-on{display:inline}.tgl input:checked~.tgl-off{display:none}"
+    "@media (prefers-reduced-motion:reduce){.tgl-track,.tgl-track:after{transition:none}}"
+    "@media (forced-colors:active){.tgl-track{border:1px solid CanvasText;background:Canvas}"
+    ".tgl-track:after{background:CanvasText}"
+    ".tgl input:checked+.tgl-track{background:Highlight;border-color:CanvasText}"
+    ".tgl input:checked+.tgl-track:after{background:HighlightText}"
+    ".tgl input:focus-visible+.tgl-track{outline-color:Highlight}}"
+)
+
+
+def toggle(name: str, label: str, checked: bool, *, attrs: str = "") -> str:
+    """An on/off switch: a native checkbox (keyboard, form value) drawn as a track."""
+    extra = f" {attrs}" if attrs else ""
+    return (
+        f'<label class="tgl"><input type="checkbox" role="switch" name="{name}" value="on" '
+        f'aria-label="{_e(label)}"{" checked" if checked else ""}{extra}>'
+        '<span class="tgl-track" aria-hidden="true"></span>'
+        '<span class="tgl-on" aria-hidden="true">On</span>'
+        '<span class="tgl-off" aria-hidden="true">Off</span></label>'
+    )
+
+
 def _page(body: str, script: str = FORMS_SCRIPT) -> str:
     """The page shell. ``script`` is the shared field script; the login page gets the
     public password toggle instead (the shared one sits behind the login)."""
@@ -308,7 +362,7 @@ def _page(body: str, script: str = FORMS_SCRIPT) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="referrer" content="no-referrer">'
         f'<link rel="icon" href="{ICON_PATH}">'
-        f"<title>RaveBot Admin Page</title><style>{CSS}</style>"
+        f"<title>RaveBot Admin Page</title><style>{CSS}{TOGGLE_CSS}</style>"
         f'<script src="{script}" defer></script></head>'
         f'<body><main class="space">{body}</main></body></html>'
     )
@@ -652,6 +706,44 @@ def labeled_input(
     ``extra`` holds further fixed attributes (never user input). The helper sits outside
     the label (linked with aria-describedby), so it is not part of the field's name.
     """
+    fid, control = _input_control(
+        name, value, required=required, maxlength=maxlength, kind=kind, check=check,
+        clear=clear, field_id=field_id, extra=extra,
+    )
+    return _labeled(label, fid, control, helper, wide)
+
+
+def labeled_input_parts(
+    name: str, label: str, value: str, *, helper: str = "", **options: Any
+) -> tuple[str, str]:
+    """labeled_input split in two for ``id_row``: (label + input, helper line)."""
+    fid, control = _input_control(name, value, **options)
+    field = f'<div class="fld"><label for="{_e(fid)}">{_e(label)}</label>{control}</div>'
+    return field, f'<small data-helper id="{_e(fid)}-h">{_e(helper)}</small>'
+
+
+def id_row(fields: list[tuple[str, str]], button: str) -> str:
+    """Inputs (from labeled_input_parts) and a button level in one row; the helper
+    lines follow in a row of their own below, each under its input, so a long helper
+    never pushes an input or the button out of line."""
+    inputs = "".join(field for field, _ in fields)
+    helpers = "".join(helper for _, helper in fields)
+    return f'<div class="idrow">{inputs}{button}</div><div class="idhelp">{helpers}</div>'
+
+
+def _input_control(
+    name: str,
+    value: str,
+    *,
+    required: bool = False,
+    maxlength: int | None = None,
+    kind: str = "text",
+    check: str | None = None,
+    clear: bool = False,
+    field_id: str | None = None,
+    extra: str = "",
+) -> tuple[str, str]:
+    """The input of labeled_input in its box: (field id, HTML)."""
     fid = field_id or f"f-{name}"
     attrs = (
         f'class="in" type="{_e(kind)}" id="{_e(fid)}" name="{_e(name)}" value="{_e(value)}" '
@@ -665,7 +757,7 @@ def labeled_input(
         attrs += f' data-check="{_e(check)}"'
     if clear:
         attrs += " data-clear"
-    return _labeled(label, fid, f'<span class="box"><input {attrs}{extra}></span>', helper, wide)
+    return fid, f'<span class="box"><input {attrs}{extra}></span>'
 
 
 def labeled_textarea(
@@ -816,19 +908,30 @@ def render_dj_form(
             "link": row["stream_url_primary"] or "",
             "alt_link": row["stream_url_backup"] or "",
             "vrchat": row["vrchat_name"] or "",
+            "discord_name": row.get("discord_name") or "",
         }
     else:
         shown = {}
     notes = "".join(
         f'<p class="msg warn" role="status">{_e(text)}</p>' for text in (checks or {}).values()
     )
+    check_button = '<button class="btn g" type="button" data-dj-check>Check</button>'
+    name_field = labeled_input_parts(
+        "discord_name", "Discord user name", shown.get("discord_name", ""),
+        helper="Optional \u00b7 the unique @name, not the server nickname",
+        maxlength=33, clear=True, extra=' spellcheck="false" autocapitalize="off"',
+    )
     if row is not None:
         dj_id = int(row["discord_user_id"])
-        discord = labeled_input(
+        id_field = labeled_input_parts(
             "discord_id", "Discord user ID", str(dj_id) if dj_id > 0 else "",
             helper="Cannot be changed." + ("" if dj_id > 0 else " Guest: no Discord user ID."),
             maxlength=25,
             extra=' readonly data-dj-id inputmode="numeric"',
+        )
+        # Only a guest has a Discord user name (until the member joins the server).
+        discord = (
+            id_row([id_field, name_field], check_button) if dj_id < 0 else id_row([id_field], "")
         )
         hidden = f'<input type="hidden" name="id" value="{_e(dj_id)}">'
         intro = ""
@@ -836,22 +939,23 @@ def render_dj_form(
             '<p class="muted">A logo is saved. Choose a file to replace it.</p>'
             if row["has_logo"] else ""
         )
-        check_button = ""
         title, action, submit = "Edit a DJ", "/djs/edit", "Save"
     else:
-        discord = labeled_input(
+        id_field = labeled_input_parts(
             "discord_id", "Discord user ID", shown.get("discord_id", ""),
             helper="Empty = guest. In Discord: right-click the user \u2192 Copy User ID "
             "(developer mode).",
             maxlength=25, kind="text", check="digits:17-20", clear=True,
             extra=' inputmode="numeric"',
         )
+        discord = id_row([id_field, name_field], check_button)
         hidden = logo_note = ""
         intro = (
             '<p class="muted">DJs with a Discord user ID get booking messages from the bot. '
-            "A DJ without one is a guest: the bot books them but never sends them messages.</p>"
+            "Enter the ID or the Discord user name, not both. A DJ without either is a "
+            "guest: the bot books them but never sends them messages. A guest with a name "
+            "is linked automatically when that member joins the server.</p>"
         )
-        check_button = '<button class="btn g" type="button" data-dj-check>Check</button>'
         title, action, submit = "Add a DJ", "/djs/add", "Add DJ"
     return _page(
         f'{_sub_head(csrf, "/djs", "Back to the DJ list")}'
@@ -859,7 +963,7 @@ def render_dj_form(
         f'<section class="card"><h3>{title}</h3>{intro}'
         f'<form method="post" action="{action}" enctype="multipart/form-data">'
         f"{_csrf_field(csrf)}{hidden}{_dj_fields(shown)}"
-        f'<div class="idrow">{discord}{check_button}</div>'
+        f"{discord}"
         '<div class="chk" data-dj-result role="status" aria-live="polite"></div>'
         f"{_logo_field()}{logo_note}"
         f'<div class="actions"><button class="btn" type="submit">{submit}</button>'
@@ -903,6 +1007,16 @@ def _text_field(name: str, label: str, value: str, maxlen: int, hint: str) -> st
     return labeled_input(
         name, label, value, helper=helper, maxlength=maxlen, check="maxlen", clear=True
     )
+
+
+def _location_row(value: str) -> str:
+    """The default location input with Save defaults level beside it, its helper below."""
+    field, helper = labeled_input_parts(
+        "location", "Default location", value, helper="Optional \u00b7 max. 80 characters",
+        maxlength=80, check="maxlen", clear=True,
+    )
+    button = '<button class="btn" type="submit">Save defaults</button>'
+    return id_row([(field, helper)], button)
 
 
 def _rule_inputs(
@@ -1028,12 +1142,56 @@ def _event_row(item) -> str:
     )
 
 
+def _schedule_tile(
+    overview: ScheduleOverview, csrf: str, settings: dict[str, str] | None
+) -> str:
+    """The Schedule tile: the switch in the header row, the three grid values and Save.
+    ``settings`` are the typed values after a refused save (the switch is on when its
+    key is present)."""
+    if settings is None:
+        on = overview.enabled
+        interval, lookahead = str(overview.interval_days), str(overview.lookahead)
+        first = overview.first_date or ""
+    else:
+        on = "enabled" in settings
+        interval, lookahead = settings.get("interval", ""), settings.get("lookahead", "")
+        first = settings.get("first_date", "")
+
+    def number(name: str, label: str, value: str, high: int) -> str:
+        return labeled_input(
+            name, label, value, helper=f"A whole number from 1 to {high}.",
+            kind="number", check=f"int:1-{high}",
+            extra=f' min="1" max="{high}" step="1" inputmode="numeric"',
+        )
+
+    return (
+        '<section class="card">'
+        f'<form method="post" action="/schedule/settings">{_csrf_field(csrf)}'
+        '<div class="cardhead"><h3>Schedule</h3><span class="hsw">'
+        '<span class="muted" aria-hidden="true">Scheduled events</span>'
+        + toggle("enabled", "Scheduled events", on)
+        + "</span></div>"
+        + number("interval", "One event every (days)", interval, MAX_INTERVAL_DAYS)
+        + labeled_input(
+            "first_date", "First date", first, kind="date", clear=True,
+            helper="Empty: as soon as the interval allows.",
+        )
+        + number("lookahead", "Future events kept ready", lookahead, MAX_LOOKAHEAD)
+        + '<div class="actions"><button class="btn" type="submit">Save</button></div>'
+        "</form>"
+        '<p class="muted">Turning the schedule on or off or changing the number of future '
+        "events saves right away. A new interval or first date moves the rules; you see "
+        "the effects and confirm them first.</p></section>"
+    )
+
+
 def render_schedule(
     overview: ScheduleOverview,
     anchor_options: list[tuple[str, str]],
     csrf: str,
     message: ActionResult | None = None,
     values: dict[str, str] | None = None,
+    settings: dict[str, str] | None = None,
 ) -> str:
     values = values or {}
     shown_defaults = {
@@ -1046,21 +1204,13 @@ def render_schedule(
             f'event{"s" if overview.pending != 1 else ""} differ from the rules. '
             '<a href="/schedule/apply">Review the changes</a></p>'
         )
-    summary = (
-        '<section class="card"><h3>Schedule</h3>'
-        f'<p class="kv">Scheduled events: {"on" if overview.enabled else "off"}</p>'
-        f'<p class="kv">One event every {_e(overview.interval_days)} days</p>'
-        f'<p class="kv">First date: {_e(overview.first_date or "not set")}</p>'
-        f'<p class="kv">Future events kept ready: {_e(overview.lookahead)}</p>'
-        '<p class="muted">Change these with /setup in Discord.</p></section>'
-    )
+    summary = _schedule_tile(overview, csrf, settings)
     defaults = (
         '<section class="card"><h3>Defaults</h3>'
         f'<form method="post" action="/schedule/defaults">{_csrf_field(csrf)}'
         + _text_field("genre", "Default genre", shown_defaults["genre"], 40, "")
-        + _text_field("location", "Default location", shown_defaults["location"], 80, "")
-        + '<div class="actions"><button class="btn" type="submit">Save defaults</button></div>'
-        "</form>"
+        + _location_row(shown_defaults["location"])
+        + "</form>"
         '<p class="muted">Used by scheduled events when no rule sets the value. '
         "Empty means none.</p></section>"
     )
@@ -1091,6 +1241,15 @@ def render_schedule(
         f"{_sub_head(csrf)}"
         f"{_message(message)}{banner}{summary}{defaults}{rules}"
         f'<section class="card"><h3>Next events</h3>{events}</section>'
+    )
+
+
+def _switch_row(name: str, label: str, checked: bool) -> str:
+    fid = f"sw-{_e(name)}"
+    switch = toggle(name, label, checked, attrs=f'id="{fid}"')
+    return (
+        f'<div class="row">{switch}'
+        f'<label class="who" for="{fid}">{_e(label)}</label></div>'
     )
 
 
@@ -1126,7 +1285,7 @@ def render_booking_rules(
         limit, cutoff = values.get("slot_limit_max", ""), values.get("cancel_cutoff_minutes", "")
     slot_card = (
         '<section class="card"><h3>Slot limit</h3>'
-        + _checkbox(
+        + _switch_row(
             "slot_limit_enabled", "Limit how many slots one DJ can book in the same event", on_limit
         )
         + _number_input(
@@ -1139,7 +1298,7 @@ def render_booking_rules(
     )
     cutoff_card = (
         '<section class="card"><h3>Cancellation cutoff</h3>'
-        + _checkbox(
+        + _switch_row(
             "cancel_cutoff_enabled",
             "DJs cannot cancel in the bot shortly before the event",
             on_cutoff,
@@ -1238,6 +1397,122 @@ def render_edit_event(
         + '<p class="muted">An empty genre or location goes back to the rules (or stays empty '
         "on a manual event). A value you enter is kept even when rules change.</p>"
         '<div class="actions"><button class="btn" type="submit">Save</button>'
+        '<a class="btn g cancel" href="/schedule">Cancel</a></div></form></section>'
+    )
+
+
+def _day(day: datetime.date | None) -> str:
+    return day.strftime("%d.%m.%Y") if day else "as soon as the interval allows"
+
+
+def _grid_line(old: GridSettings, new: GridSettings) -> str:
+    parts = []
+    if old.interval_days != new.interval_days:
+        parts.append(f"One event every {old.interval_days} days \u2192 {new.interval_days} days.")
+    if old.first_date != new.first_date:
+        parts.append(f"First date: {_day(old.first_date)} \u2192 {_day(new.first_date)}.")
+    if old.enabled != new.enabled:
+        parts.append(f"Scheduled events: {'on' if new.enabled else 'off'}.")
+    if old.lookahead != new.lookahead:
+        parts.append(f"Future events kept ready: {old.lookahead} \u2192 {new.lookahead}.")
+    return " ".join(parts) or "No setting changes."
+
+
+def _numbered(rule: Rule, numbers: dict[int, int]) -> str:
+    number = numbers.get(rule.id, 0) if rule.id is not None else 0
+    return f"Rule {number}" if number else "A rule"
+
+
+def _rule_text(rule: Rule) -> str:
+    return f"{texts.field_name(rule.field)} \u2192 {rule.value} \u00b7 {_every_text(rule.every)}"
+
+
+def _conflict_box(
+    index: int, a: Rule, b: Rule, numbers: dict[int, int], choice: str | None
+) -> str:
+    name_a, name_b = _numbered(a, numbers), _numbered(b, numbers)
+
+    def radio(value: str, keep: str, drop: str) -> str:
+        checked = " checked" if choice == value else ""
+        return (
+            f'<label><input type="radio" name="keep_{index}" value="{value}"{checked}> '
+            f"Keep {_e(keep.lower())} (remove {_e(drop.lower())})</label>"
+        )
+
+    return (
+        f'<fieldset class="conflict"><legend><b>Conflict: two rules hit the same event'
+        "</b></legend>"
+        f"<p>{_e(name_a)} \u00b7 {_e(_rule_text(a))}<br>{_e(name_b)} \u00b7 {_e(_rule_text(b))}</p>"
+        + radio("a", name_a, name_b)
+        + radio("b", name_b, name_a)
+        + "</fieldset>"
+    )
+
+
+def render_schedule_confirm(
+    old: GridSettings,
+    new: GridSettings,
+    plan: SchedulePlan,
+    numbers: dict[int, int],
+    digest: str,
+    csrf: str,
+    choices: dict[int, str] | None = None,
+    message: ActionResult | None = None,
+) -> str:
+    """The confirmation step of a schedule change: its effects and, per conflict, which
+    rule to keep. Everything the next step needs travels in hidden fields."""
+    choices = choices or {}
+    hidden = "".join(
+        f'<input type="hidden" name="{name}" value="{_e(value)}">'
+        for name, value in (
+            ("interval", str(new.interval_days)),
+            ("first_date", new.first_date.isoformat() if new.first_date else ""),
+            ("lookahead", str(new.lookahead)),
+            ("digest", digest),
+        )
+    )
+    if new.enabled:
+        hidden = '<input type="hidden" name="enabled" value="on">' + hidden
+    effects = [
+        f"{_numbered(old_rule, numbers)} ({_rule_text(old_rule)}) moves: "
+        f"{_day(old_rule.anchor)} \u2192 {_day(moved.anchor)}"
+        for old_rule, moved in plan.moves
+    ] or ["No rule moves."]
+    count = plan.new_events
+    effects.append(
+        f"{count} new event{'s' if count != 1 else ''} will be created."
+        if count
+        else "No new events will be created."
+    )
+    if plan.off_grid_events:
+        effects.append(
+            "These upcoming events are not on the new grid; they stay as they are: "
+            + ", ".join(d.label for d in plan.off_grid_events)
+            + "."
+        )
+    listing = "".join(f"<li>{_e(line)}</li>" for line in effects)
+    conflicts = "".join(
+        _conflict_box(i, a, b, numbers, choices.get(i)) for i, (a, b) in enumerate(plan.conflicts)
+    )
+    resolve = ""
+    if plan.conflicts:
+        conflicts = (
+            '<p class="muted">Two rules would set a value for the same event. Choose which '
+            "rule to keep for every conflict; the other one is removed.</p>" + conflicts
+        )
+        resolve = (
+            '<p><button class="btn g" type="submit" name="resolve_all" value="1">'
+            "Resolve all: keep the earlier rule</button></p>"
+        )
+    return _page(
+        f"{_TOP}{_message(message)}"
+        '<section class="card"><h3>Confirm schedule change</h3>'
+        f"<p>{_e(_grid_line(old, new))}</p><ul>{listing}</ul>"
+        '<p class="muted">Upcoming events whose values change are listed after you apply.</p>'
+        f'<form method="post" action="/schedule/settings/confirm">{_csrf_field(csrf)}{hidden}'
+        f"{conflicts}{resolve}"
+        '<div class="actions">'
+        '<button class="btn" type="submit">Apply changes</button>'
         '<a class="btn g cancel" href="/schedule">Cancel</a></div></form></section>'
     )
 
@@ -1367,16 +1642,18 @@ def _ann_settings_card(
         warn = '<p class="msg err">No channel is set, so nothing is posted.</p>'
     return (
         '<section class="card"><h3>Announcement settings</h3>'
-        f'<p class="kv">{_e(current)}</p>{warn}'
+        f"{warn}"
         f'<form method="post" action="/announcements/settings">{_csrf_field(csrf)}'
+        + '<div class="chanrow">'
         + labeled_input(
             "channel", "Channel ID", channel,
             helper="Only digits. A text channel the bot can post in. Empty clears the channel.",
             maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
         )
-        + _checkbox(GENERAL, "General announcement (before the event, by the rules)", general_on)
-        + _checkbox(START, "Start announcement (when the event starts)", start_on)
-        + _checkbox(
+        + f'<p class="kv">{_e(current)}</p></div>'
+        + _switch_row(GENERAL, "General announcement (before the event, by the rules)", general_on)
+        + _switch_row(START, "Start announcement (when the event starts)", start_on)
+        + _switch_row(
             "publish",
             "Publish new announcements to following servers (announcement channels only)",
             publish_on,

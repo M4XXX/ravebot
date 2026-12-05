@@ -17,6 +17,7 @@ from bot.web.pages import (
     render_confirm_remove,
     render_login,
     render_notice,
+    toggle,
 )
 from bot.web.service import AdminRow, ServerInfo, SyncStatus, UserInfo
 
@@ -645,3 +646,17 @@ def test_top_back_link_is_a_button_like_the_bottom_one() -> None:
     assert 'class="btn g back" href="/">← Back to the overview</a>' in page
     assert 'class="back"' not in page
     assert '<a class="btn g" href="/">← Back</a>' in page  # bottom button unchanged
+
+
+def test_toggle_renders_a_switch_checkbox() -> None:
+    on = toggle("x", "A <b> label", True)
+    off = toggle("x", "A <b> label", False)
+    assert 'role="switch"' in on and 'name="x"' in on and 'value="on"' in on
+    assert " checked" in on
+    assert " checked" not in off
+    assert "A &lt;b&gt; label" in on and "<b>" not in on
+    assert 'data-x="1"' in toggle("x", "l", False, attrs='data-x="1"')
+
+
+def test_every_page_carries_the_toggle_css() -> None:
+    assert ".tgl-track" in render_login()

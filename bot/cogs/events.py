@@ -18,6 +18,7 @@ from disnake.ext import commands, tasks
 from bot.cogs.loop_support import first_guild_id, guard_db, prepare_loop, run_cycle
 from bot.context import BotContext, require_db
 from bot.db import events as db_events
+from bot.guild import home_guild
 from bot.notion.models import EventInfo
 from bot.services import activation
 from bot.services.event_replenish import replenish_events
@@ -74,8 +75,10 @@ class EventsCog(commands.Cog):
         """Event poll: syncs Notion, reads the events from Postgres, replenishes, refreshes lineup.
 
         Order per cycle: (0) the Notion sync cycle when Notion is set up
-        (ctx.sync_cycle), (1) list_events(), (2) auto-create events, (3) fully-booked
-        check, (4) lineup refresh.
+        (ctx.sync_cycle), then linking guest DJs whose member is on the server
+        (DjAdminService.link_all_guests; the first cycle at startup catches joins missed
+        while the bot was offline), (1) list_events(), (2) auto-create events,
+        (3) fully-booked check, (4) lineup refresh.
 
         On DB unavailability: skips cycle (guard handles logging).
         On a failed event read: logs a warning, posts to the log channel, skips cycle.
@@ -98,6 +101,7 @@ class EventsCog(commands.Cog):
             return
 
         await self._sync_notion()
+        await self._link_guests()
 
         # Fetch events from Postgres (AC1, AC4)
         listed_at = datetime.datetime.now(datetime.UTC)
@@ -156,6 +160,21 @@ class EventsCog(commands.Cog):
             logger.exception("_poll_notion: the Notion sync cycle failed")
             return
         logger.debug("_poll_notion: sync cycle %s", report)
+
+    async def _link_guests(self) -> None:
+        """Link guest DJs whose member is on the server (also catches joins missed while
+        the bot was offline: the first poll runs at startup). Never raises."""
+        service = self.ctx.dj_admin_service
+        guild = home_guild(self.bot)
+        if service is None or guild is None or self.ctx.maintenance:
+            return
+        try:
+            linked = await service.link_all_guests(guild)
+        except Exception:
+            logger.exception("_poll_notion: linking guest DJs failed")
+            return
+        if linked:
+            logger.info("_poll_notion: linked %d guest DJ(s)", linked)
 
     @_poll_notion.before_loop
     async def _before_poll_notion(self) -> None:

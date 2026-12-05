@@ -8,14 +8,15 @@ import re
 from typing import Any
 
 from bot.notion.models import MAX_SLOTS
+from bot.services.schedule_settings import MAX_INTERVAL_DAYS, MAX_LOOKAHEAD
 from bot.timezone import is_valid_timezone, local_today
 from bot.ui import texts
 
 LIMITS: dict[str, int] = {
     "slots_per_event": MAX_SLOTS,
     "slot_duration_minutes": 1440,
-    "event_interval_days": 365,
-    "event_lookahead_count": 52,
+    "event_interval_days": MAX_INTERVAL_DAYS,
+    "event_lookahead_count": MAX_LOOKAHEAD,
 }
 
 FIELD_LABELS: dict[str, str] = {

@@ -141,6 +141,14 @@ async def test_upcoming_dates_start_at_first_date_without_events(world) -> None:
     assert [d.date for d in dates] == [D(2026, 6, 5), D(2026, 6, 19)]
 
 
+async def test_upcoming_dates_explicit_no_first_date_ignores_the_stored_one(world) -> None:
+    world.config["first_event_date"] = "2026-06-20"
+    cleared = await _service().upcoming_dates(GUILD, 2, interval_days=7, first_date=None)
+    assert [d.date for d in cleared] == [D(2026, 6, 8), D(2026, 6, 15)]
+    stored = await _service().upcoming_dates(GUILD, 2, interval_days=7)
+    assert [d.date for d in stored] == [D(2026, 6, 20), D(2026, 6, 27)]
+
+
 async def test_add_rule_conflict_names_rules(world) -> None:
     world.events = [_event("a", D(2026, 6, 6))]
     world.rules = [

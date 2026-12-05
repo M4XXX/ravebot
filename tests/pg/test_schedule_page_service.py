@@ -5,16 +5,17 @@ ScheduleService and PostgreSQL, the way the admin page uses it.
 """
 import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from bot.context import BotContext
 from bot.db import events as db_events
-from bot.db.config import set_value
+from bot.db.config import get_value, set_value
 from bot.db.schedule_rules import get_default, insert_rule, list_rules, set_default
 from bot.services.schedule import ScheduleService
 from bot.services.schedule_rules import Rule
+from bot.services.schedule_settings import GridSettings, load_grid
 from bot.timezone import local_today
 from bot.ui import texts
 from bot.web import schedule_page
@@ -217,3 +218,50 @@ async def test_pending_and_apply(pool, ctx) -> None:
     second = pick_key(events[1].page_id, "genre")
     assert (await page.apply("all", [], [second])).message == texts.apply_done(1)
     assert await page.pending() == []
+
+
+async def test_schedule_change_is_confirmed_with_its_digest(pool, ctx) -> None:
+    events = await _weekly(pool)
+    await insert_rule(pool, GUILD, Rule(None, "genre", "Techno", 2, events[0].date))
+    page = _page(ctx)
+    new = GridSettings(True, 14, None, 6)
+    plan = await page.preview_change(new)
+    assert plan.grid_changed and plan.refusal is None
+    # the new grid continues 14 days after the last event: the middle one is off it
+    assert [d.event.page_id for d in plan.off_grid_events] == [events[1].page_id]
+    stale = await page.confirm_change(new, frozenset(), "stale")
+    assert (stale.ok, stale.message) == (False, schedule_page.SCHEDULE_CHANGED)
+    assert await get_value(pool, GUILD, "event_interval_days") == "7"
+    with patch("bot.services.event_replenish.replenish_events", AsyncMock(return_value=0)):
+        digest = schedule_page.plan_digest(plan, await load_grid(pool, GUILD), new)
+        done = await page.confirm_change(new, frozenset(), digest)
+    assert done.ok
+    assert await get_value(pool, GUILD, "event_interval_days") == "14"
+    [rule] = await list_rules(pool, GUILD)
+    assert rule.value == "Techno"
+
+
+async def test_clearing_a_stored_first_date_plans_on_the_grid_replenish_creates(
+    pool, ctx
+) -> None:
+    today = local_today()
+    first = today + datetime.timedelta(days=10)
+    await set_value(pool, GUILD, "event_schedule_enabled", "true")
+    await set_value(pool, GUILD, "event_interval_days", "7")
+    await set_value(pool, GUILD, "event_lookahead_count", "3")
+    await set_value(pool, GUILD, "first_event_date", first.isoformat())
+    await insert_rule(pool, GUILD, Rule(None, "genre", "Techno", 1, first))
+    page = _page(ctx)
+    new = GridSettings(True, 7, None, 3)  # the first date field cleared
+    plan = await page.preview_change(new)
+    asap = [today + n * WEEK for n in (1, 2, 3)]
+    assert plan.refusal is None and plan.new_events == 3
+    [(_, moved)] = plan.moves
+    assert moved.anchor == asap[1]
+    digest = schedule_page.plan_digest(plan, await load_grid(pool, GUILD), new)
+    assert (await page.confirm_change(new, frozenset(), digest)).ok
+    created = {e.date: e for e in await db_events.list_events(pool)}
+    assert sorted(created) == asap
+    [rule] = await list_rules(pool, GUILD)
+    assert rule.anchor == asap[1]
+    assert created[asap[1]].genre == "Techno"  # the moved rule hits a created event

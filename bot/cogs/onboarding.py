@@ -125,6 +125,23 @@ class OnboardingCog(commands.Cog):
                     manual_action=texts.dm_failed_todo(after.display_name),
                 )
 
+    @commands.Cog.listener()
+    async def on_member_join(self, member: disnake.Member) -> None:
+        """Link a guest DJ that stores the new member's Discord user name.
+
+        Only on the home server. Nothing is sent to the member; a failure is logged and
+        the event poll tries again later (DjAdminService.link_all_guests).
+        """
+        if not is_home(self.bot, member.guild.id):
+            return
+        service = self.ctx.dj_admin_service
+        if service is None:
+            return
+        try:
+            await service.link_guest(member)
+        except Exception:
+            logger.exception("on_member_join: linking a guest DJ to %s failed", member.id)
+
     async def _log_incoming(self, message: disnake.Message) -> None:
         """Post the typed DM (text and/or attachments) to the log channel. Never raises."""
         log_service = self.ctx.log_service

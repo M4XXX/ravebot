@@ -16,6 +16,7 @@ Notes:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime
 import logging
 import math
@@ -27,8 +28,10 @@ from typing import Any, cast
 from aiohttp import web
 from multidict import MultiDictProxy
 
+from bot.services import schedule_settings
 from bot.services.announcement_template import GENERAL, START
-from bot.services.dj_admin import parse_discord_id
+from bot.services.dj_admin import BOTH_TEXT, parse_discord_id
+from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.ui import texts
 from bot.web.auth import (
     COOKIE_NAME,
@@ -37,6 +40,7 @@ from bot.web.auth import (
     SessionManager,
     check_password,
 )
+from bot.web.discord_events_page import SCRIPT_PATH as DE_SCRIPT
 from bot.web.discord_events_page import render_discord_events
 from bot.web.overview import (
     OverviewFacts,
@@ -75,7 +79,14 @@ from bot.web.pages import (
     render_login,
     render_notice,
     render_schedule,
+    render_schedule_confirm,
     safe_url,
+)
+from bot.web.schedule_page import (
+    SCHEDULE_CHANGED,
+    drops_from_choices,
+    earlier_choices,
+    plan_digest,
 )
 from bot.web.service import (
     ANN_KINDS,
@@ -103,6 +114,8 @@ MAX_BACKUP = 512 * 1024 * 1024  # a backup file for /backup/import
 BACKUP_PATH = "/backup/import"
 APPLY_PATH = "/schedule/apply"
 MAX_APPLY = 64 * 1024  # 104 changes (52 events x 2 fields) as shown and pick fields
+SETTINGS_CONFIRM_PATH = "/schedule/settings/confirm"
+MAX_SETTINGS_CONFIRM = 16 * 1024  # one keep_<n> choice per rule conflict
 UPLOAD_PATHS = frozenset(
     {"/djs/add", "/djs/edit", "/djs/preview/poster", "/poster/assets/add", BACKUP_PATH}
 )
@@ -111,6 +124,7 @@ UPLOAD_PATHS = frozenset(
 MAX_TEMPLATE = 64 * 1024
 DE_TEMPLATE_CHECK = "/discord-events/template/check"
 DE_TEMPLATE_SAVE = "/discord-events/template/save"
+DE_PREVIEW = "/discord-events/preview"
 TEMPLATE_PATHS = frozenset(
     f"/announcements/templates/{kind}/{action}"
     for kind in ANN_KINDS
@@ -123,6 +137,7 @@ TEMPLATE_PATHS = frozenset(
     "/poster/presets/update",
     DE_TEMPLATE_CHECK,
     DE_TEMPLATE_SAVE,
+    DE_PREVIEW,
 }
 _DONE_TEXT = {
     "defaults-saved": "The defaults are saved.",
@@ -133,6 +148,8 @@ _DONE_TEXT = {
     "applied": "The changes were applied.",
     "saved": "Booking rules saved.",
     "kept": texts.APPLY_KEPT,
+    "settings": schedule_settings.SAVED,
+    "settings-later": schedule_settings.SAVED_EVENTS_LATER,
 }
 # Announcements page: ?done= keys and their fixed texts (nothing user-made is echoed)
 _ANN_DONE = {
@@ -211,6 +228,10 @@ def _script_handler(path: str) -> Handler:
     return get_script
 
 
+def _ok_json(result: ActionResult, status: int) -> web.Response:
+    return web.json_response({"ok": result.ok, "message": result.message}, status=status)
+
+
 def _redirect(location: str) -> web.Response:
     return web.Response(status=303, headers={"Location": location})
 
@@ -234,6 +255,8 @@ async def security_middleware(request: web.Request, handler: Handler) -> web.Str
             body_max = MAX_BODY
             if request.path == APPLY_PATH:
                 body_max = MAX_APPLY
+            elif request.path == SETTINGS_CONFIRM_PATH:
+                body_max = MAX_SETTINGS_CONFIRM
             elif request.path in TEMPLATE_PATHS:
                 body_max = MAX_TEMPLATE
             if request.path not in UPLOAD_PATHS and (
@@ -338,7 +361,7 @@ def _logo_bytes(form: MultiDictProxy[Any]) -> bytes | None:
     return file.read() or None
 
 
-_DJ_FIELDS = ("name", "link", "alt_link", "vrchat", "discord_id")
+_DJ_FIELDS = ("name", "link", "alt_link", "vrchat", "discord_id", "discord_name")
 
 
 def _dj_values(form: MultiDictProxy[Any]) -> dict[str, str]:
@@ -355,6 +378,30 @@ _RULE_FIELDS = (
 
 def _sched_values(form: MultiDictProxy[Any], *names: str) -> dict[str, str]:
     return {name: (_field(form, name) or "") for name in names}
+
+
+def _settings_values(form: MultiDictProxy[Any]) -> dict[str, str]:
+    """The Schedule tile's fields; ``enabled`` is only present when the switch is on."""
+    values = _sched_values(form, "interval", "first_date", "lookahead")
+    if "enabled" in form:
+        values["enabled"] = "on"
+    return values
+
+
+def _keep_choices(form: MultiDictProxy[Any]) -> dict[int, str]:
+    """keep_<conflict index> radio values of the confirmation step."""
+    choices: dict[int, str] = {}
+    for key, value in form.items():
+        index = key.removeprefix("keep_")
+        if (
+            index != key
+            and index.isascii()
+            and index.isdigit()
+            and len(index) <= 6
+            and isinstance(value, str)
+        ):
+            choices[int(index)] = value
+    return choices
 
 
 def create_app(
@@ -553,6 +600,8 @@ def create_app(
         form = await _read_form(request)
         values = _dj_values(form)
         raw_discord = values["discord_id"].strip()
+        if raw_discord and values["discord_name"].strip():
+            return await dj_add_page(request, ActionResult(False, BOTH_TEXT), 400, values)
         discord_id = parse_discord_id(raw_discord) if raw_discord else None
         if raw_discord and discord_id is None:
             return await dj_add_page(request, ActionResult(False, FORMAT_MESSAGE), 400, values)
@@ -564,6 +613,7 @@ def create_app(
             vrchat=values["vrchat"],
             discord_id=discord_id,
             logo=_logo_bytes(form),
+            discord_name=values["discord_name"] or None,
         )
         if not result.ok:
             return await dj_add_page(request, ActionResult(False, result.message), 400, values)
@@ -593,18 +643,29 @@ def create_app(
         if row is None:
             return await djs_page(request, ActionResult(False, NO_DJ_MESSAGE), 404)
         values = _dj_values(form)
+
+        def refused(text: str) -> web.Response:
+            page = render_dj_form(
+                request["session"].csrf, row=row,
+                message=ActionResult(False, text), values=values,
+            )
+            return _html(page, 400)
+
+        # The ID cannot be changed (the field is shown read-only); a name next to it is
+        # refused like on the add page.
+        if values["discord_id"].strip() and values["discord_name"].strip():
+            return refused(BOTH_TEXT)
+        fields = {k: values[k] for k in ("name", "link", "alt_link", "vrchat")}
+        if "discord_name" in form:  # only the guest form has it; the service checks
+            fields["discord_name"] = values["discord_name"]
         result = await service.djs.edit_dj(
             admin_name=ADMIN_NAME,
             dj_id=row["discord_user_id"],
-            fields={k: values[k] for k in ("name", "link", "alt_link", "vrchat")},
+            fields=fields,
             logo=_logo_bytes(form),
         )
         if not result.ok:
-            page = render_dj_form(
-                request["session"].csrf, row=row,
-                message=ActionResult(False, result.message), values=values,
-            )
-            return _html(page, 400)
+            return refused(result.message)
         return await djs_page(request, ActionResult(True, result.message, result.warnings))
 
     async def get_dj_delete(request: web.Request) -> web.Response:
@@ -670,15 +731,17 @@ def create_app(
         message: ActionResult | None = None,
         status: int = 200,
         values: dict[str, str] | None = None,
+        settings: dict[str, str] | None = None,
     ) -> web.Response:
         schedule = _schedule_service()
         overview = await schedule.overview() if schedule is not None else None
         if overview is None:
             return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
         options = [(d.label, d.date.isoformat()) for d in overview.anchors]
-        return _html(
-            render_schedule(overview, options, request["session"].csrf, message, values), status
+        page = render_schedule(
+            overview, options, request["session"].csrf, message, values, settings
         )
+        return _html(page, status)
 
     async def after_change(request: web.Request, done: str) -> web.Response:
         """Post/redirect/get: the apply list while events differ from the rules, else the
@@ -719,6 +782,104 @@ def create_app(
         if not result.ok:
             return await schedule_page(request, result, 400, values)
         return await after_change(request, "rule-added")
+
+    async def settings_confirm_page(
+        request: web.Request,
+        new: GridSettings,
+        plan: SchedulePlan,
+        settings: dict[str, str],
+        choices: dict[int, str] | None = None,
+        message: ActionResult | None = None,
+        status: int = 200,
+    ) -> web.Response:
+        """The confirmation step of a schedule change, or the tile when it cannot be
+        applied at all."""
+        schedule = _schedule_service()
+        context = await schedule.change_context()
+        if context is None:
+            return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
+        if plan.refusal:
+            refused = ActionResult(False, plan.refusal)
+            return await schedule_page(request, refused, 400, settings=settings)
+        old, numbers = context
+        if choices is None:
+            choices = {}
+        digest = plan_digest(plan, old, new)
+        page = render_schedule_confirm(
+            old, new, plan, numbers, digest, request["session"].csrf, choices, message
+        )
+        return _html(page, status)
+
+    async def _digest(plan: SchedulePlan, new: GridSettings) -> str:
+        """The digest of ``plan`` with the stored grid it was computed against."""
+        context = await _schedule_service().change_context()
+        return plan_digest(plan, context[0] if context is not None else None, new)
+
+    async def settings_saved(request: web.Request, result: ActionResult) -> web.Response:
+        later = result.message == schedule_settings.SAVED_EVENTS_LATER
+        return await after_change(request, "settings-later" if later else "settings")
+
+    async def _read_settings(
+        request: web.Request,
+    ) -> tuple[Any, dict[str, str], GridSettings | None, web.Response | None]:
+        """(form, typed values, grid, None) or the response refusing the post."""
+        if refused := _maintenance(service):
+            return None, {}, None, await schedule_page(request, refused, 503)
+        schedule = _schedule_service()
+        if schedule is None:
+            return None, {}, None, _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
+        form = await _read_form(request)
+        values = _settings_values(form)
+        new, error = schedule.parse_settings(values)
+        if new is None:
+            bad = await schedule_page(
+                request, ActionResult(False, error or ""), 400, settings=values
+            )
+            return form, values, None, bad
+        return form, values, new, None
+
+    async def post_schedule_settings(request: web.Request) -> web.Response:
+        """Save the Schedule tile: the switch and the number of future events at once;
+        a new interval or first date (or a rule conflict) goes to the confirmation."""
+        _, values, new, refused = await _read_settings(request)
+        if refused is not None or new is None:
+            return cast("web.Response", refused)
+        schedule = _schedule_service()
+        plan = await schedule.preview_change(new)
+        if plan.refusal:
+            return await schedule_page(request, ActionResult(False, plan.refusal), 400,
+                                       settings=values)
+        if plan.grid_changed or plan.conflicts:
+            return await settings_confirm_page(request, new, plan, values)
+        result = await schedule.confirm_change(new, frozenset(), await _digest(plan, new))
+        if not result.ok:
+            return await schedule_page(request, result, 400, settings=values)
+        return await settings_saved(request, result)
+
+    async def post_schedule_settings_confirm(request: web.Request) -> web.Response:
+        form, values, new, refused = await _read_settings(request)
+        if refused is not None or new is None:
+            return cast("web.Response", refused)
+        schedule = _schedule_service()
+        digest = _field(form, "digest") or ""
+        choices = _keep_choices(form)
+        plan = await schedule.preview_change(new)
+        if _field(form, "resolve_all"):
+            context = await schedule.change_context()
+            numbers = context[1] if context is not None else {}
+            changed = None
+            if plan_digest(plan, context[0] if context else None, new) != digest:
+                changed = ActionResult(False, SCHEDULE_CHANGED)
+            return await settings_confirm_page(
+                request, new, plan, values, earlier_choices(plan, numbers), changed
+            )
+        result = await schedule.confirm_change(new, drops_from_choices(plan, choices), digest)
+        if result.ok:
+            return await settings_saved(request, result)
+        fresh = await schedule.preview_change(new)
+        # The choices are kept only while the conflicts they point at are the same
+        kept = choices if await _digest(fresh, new) == digest else {}
+        return await settings_confirm_page(request, new, fresh, values, kept, result, 400)
 
     async def _rule_or_none(request: web.Request) -> Any:
         schedule = _schedule_service()
@@ -1009,12 +1170,18 @@ def create_app(
         return await discord_events_page(request, ActionResult(True, text) if text else None)
 
     async def post_discord_events_settings(request: web.Request) -> web.Response:
+        wants_json = "application/json" in request.headers.get("Accept", "")
         if refused := _maintenance(service):
+            if wants_json:
+                return _ok_json(refused, 503)
             return await discord_events_page(request, refused, 503)
         form = await _read_form(request)
         enabled = _field(form, "enabled")
         raw = {} if enabled is None else {"enabled": enabled}
-        return await de_after(request, await service.save_discord_events_enabled(raw))
+        result = await service.save_discord_events_enabled(raw)
+        if wants_json:
+            return _ok_json(result, 200)
+        return await de_after(request, result)
 
     async def post_discord_event_check(request: web.Request) -> web.Response:
         text = await _template_text(request)
@@ -1022,6 +1189,14 @@ def create_app(
             return await discord_events_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
         check = await service.check_discord_event_template(text)
         return await discord_events_page(request, draft=text, checked=check)
+
+    async def post_discord_event_preview(request: web.Request) -> web.Response:
+        # Read-only: no maintenance refusal.
+        text = await _template_text(request)
+        if text is None:
+            return web.json_response({"ok": False, "message": NO_TEMPLATE_TEXT}, status=400)
+        preview = await service.preview_discord_event(text)
+        return web.json_response(dataclasses.asdict(preview))
 
     async def post_discord_event_save(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
@@ -1134,7 +1309,7 @@ def create_app(
     app.router.add_get("/login", get_login)
     app.router.add_get(ICON_PATH, get_icon)
     app.router.add_get("/favicon.ico", get_icon)
-    for path in (FORMS_SCRIPT, LOGIN_SCRIPT):
+    for path in (FORMS_SCRIPT, LOGIN_SCRIPT, DE_SCRIPT):
         app.router.add_get(path, _script_handler(path))
     app.router.add_post("/login", post_login)
     app.router.add_post("/logout", post_logout)
@@ -1174,6 +1349,7 @@ def create_app(
     app.router.add_post("/discord-events/settings", post_discord_events_settings)
     app.router.add_post(DE_TEMPLATE_CHECK, post_discord_event_check)
     app.router.add_post(DE_TEMPLATE_SAVE, post_discord_event_save)
+    app.router.add_post(DE_PREVIEW, post_discord_event_preview)
     from bot.web import poster_routes  # after this module: the routes use its helpers
 
     poster_routes.register(app, service)
@@ -1194,6 +1370,8 @@ def create_app(
     app.router.add_post(r"/schedule/events/{uid:[^/]+}", post_schedule_event)
     app.router.add_get("/schedule/apply", get_schedule_apply)
     app.router.add_post("/schedule/apply", post_schedule_apply)
+    app.router.add_post("/schedule/settings", post_schedule_settings)
+    app.router.add_post(SETTINGS_CONFIRM_PATH, post_schedule_settings_confirm)
     app.router.add_get("/backup/export", get_backup_export)
     app.router.add_get(BACKUP_PATH, get_backup_import)
     app.router.add_post(BACKUP_PATH, post_backup_import)

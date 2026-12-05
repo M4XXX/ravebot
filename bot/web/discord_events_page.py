@@ -15,13 +15,13 @@ from bot.web.pages import (
     _PLACEHOLDER_HELP,
     TEMPLATE_MAXLENGTH,
     _ann_check_panel,
-    _checkbox,
     _csrf_field,
     _e,
     _message,
     _page,
     _sub_head,
     labeled_textarea,
+    toggle,
 )
 from bot.web.service import ActionResult, DiscordEventsPageData
 
@@ -33,6 +33,8 @@ PERMISSION_HINT = (
 )
 _SAVE = "/discord-events/template/save"
 _CHECK = "/discord-events/template/check"
+_PREVIEW = "/discord-events/preview"
+SCRIPT_PATH = "/static/discord-events.js"
 
 
 def _switch_card(data: DiscordEventsPageData, csrf: str) -> str:
@@ -45,12 +47,19 @@ def _switch_card(data: DiscordEventsPageData, csrf: str) -> str:
         else f'<p class="msg err">{_e(PERMISSION_HINT)}</p>'
     )
     return (
-        '<section class="card"><h3>Discord events</h3>'
-        f'<p class="kv">{_e(state)}</p>'
+        '<section class="card">'
+        f'<form method="post" action="/discord-events/settings" data-de-form>{_csrf_field(csrf)}'
+        '<div class="cardhead"><h3>Discord events</h3>'
+        + toggle(
+            "enabled", "Create a Discord event for every fully booked event", on,
+            attrs="data-de-switch",
+        )
+        + "</div>"
+        '<p class="muted" role="status" data-de-status></p>'
+        f'<p class="kv" data-de-state>{_e(state)}</p>'
         f'<div class="perm">{_permission_html(perm)}</div>{hint}'
-        f'<form method="post" action="/discord-events/settings">{_csrf_field(csrf)}'
-        + _checkbox("enabled", "Create a Discord event for every fully booked event", on)
-        + '<div class="actions"><button class="btn" type="submit">Save</button></div></form>'
+        '<noscript><div class="actions"><button class="btn" type="submit">Save</button>'
+        "</div></noscript></form>"
         '<p class="muted">When an event is fully booked, the bot creates an event on the '
         "server's Events tab with the time, location, the description below and, once the "
         "poster is approved, a cover picture. It keeps it up to date and deletes it when the "
@@ -101,6 +110,29 @@ def _template_card(
     )
 
 
+def _preview_card() -> str:
+    box = "border:1px solid #ffffff22;border-radius:8px;padding:12px;max-width:420px"
+    cover = (
+        "height:90px;border-radius:6px;background:#ffffff14;display:flex;"
+        "align-items:center;justify-content:center;opacity:.6;margin-bottom:8px"
+    )
+    return (
+        f'<section class="card" data-de-preview data-de-preview-url="{_PREVIEW}">'
+        "<h3>Preview</h3>"
+        f'<div style="{box}">'
+        f'<div style="{cover}">Cover picture</div>'
+        '<p class="muted" style="margin:0" data-de-pv-when></p>'
+        '<p style="margin:4px 0;font-weight:600" data-de-pv-name></p>'
+        '<p class="muted" style="margin:0 0 8px" data-de-pv-location></p>'
+        '<div style="white-space:pre-wrap;overflow-wrap:anywhere" '
+        "data-de-pv-description></div></div>"
+        '<p class="msg err" role="status" data-de-pv-problems hidden></p>'
+        '<p class="muted">Preview with the next upcoming event, or sample data when there is '
+        "none. Nothing is sent to Discord.</p>"
+        "</section>"
+    )
+
+
 def render_discord_events(
     data: DiscordEventsPageData,
     csrf: str,
@@ -114,4 +146,6 @@ def render_discord_events(
         f"{_sub_head(csrf)}{_message(message)}"
         f"{_switch_card(data, csrf)}"
         f"{_template_card(data, csrf, draft, checked)}"
+        f"{_preview_card()}"
+        f'<script src="{SCRIPT_PATH}" defer></script>'
     )

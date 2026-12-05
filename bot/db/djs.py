@@ -42,6 +42,7 @@ async def insert_dj(
     stream_url_backup: str | None,
     logo_image: bytes | None = None,
     active_booking: bool = True,
+    discord_name: str | None = None,
 ) -> None:
     """Insert a new DJ profile row with onboarding completed.
 
@@ -61,9 +62,9 @@ async def insert_dj(
             discord_user_id, dj_name, vrchat_name, logo_url,
             stream_url_primary, stream_url_backup,
             logo_image, logo_synced,
-            active_booking, onboarding_complete, onboarding_step
+            active_booking, discord_name, onboarding_complete, onboarding_step
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, 0)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, 0)
         """,
         discord_user_id,
         dj_name,
@@ -74,6 +75,7 @@ async def insert_dj(
         logo_image,
         logo_image is None,
         active_booking,
+        discord_name,
     )
 
 
@@ -158,6 +160,7 @@ _UPDATABLE_FIELDS = frozenset(
         "logo_image",
         "logo_url",
         "logo_synced",
+        "discord_name",
     }
 )
 
@@ -236,7 +239,8 @@ async def get_all_dj_rows(pool: asyncpg.Pool) -> list[dict]:
     rows = await pool.fetch(
         """
         SELECT discord_user_id, dj_name, vrchat_name, stream_url_primary,
-               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo
+               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo,
+               discord_name
         FROM djs ORDER BY lower(dj_name) ASC, discord_user_id ASC
         """
     )
@@ -248,7 +252,8 @@ async def get_dj_row(pool: asyncpg.Pool, user_id: int) -> dict | None:
     row = await pool.fetchrow(
         """
         SELECT discord_user_id, dj_name, vrchat_name, stream_url_primary,
-               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo
+               stream_url_backup, active_booking, (logo_image IS NOT NULL) AS has_logo,
+               discord_name
         FROM djs WHERE discord_user_id = $1
         """,
         user_id,
@@ -279,6 +284,91 @@ async def delete_dj(pool: asyncpg.Pool, user_id: int) -> bool:
             await conn.execute(f"DELETE FROM {table} WHERE discord_user_id = $1", user_id)  # noqa: S608
         result = await conn.execute("DELETE FROM djs WHERE discord_user_id = $1", user_id)
     return result == "DELETE 1"
+
+
+async def find_guest_by_discord_name(pool: asyncpg.Pool, name: str) -> dict | None:
+    """The guest DJ that stores this Discord user name (case ignored), or None."""
+    row = await pool.fetchrow(
+        "SELECT discord_user_id, dj_name, discord_name FROM djs"
+        " WHERE discord_user_id < 0 AND lower(discord_name) = lower($1)",
+        name,
+    )
+    return dict(row) if row is not None else None
+
+
+async def list_named_guests(pool: asyncpg.Pool) -> list[dict]:
+    """Guest DJs waiting to be linked: those with a stored Discord user name."""
+    rows = await pool.fetch(
+        "SELECT discord_user_id, dj_name, discord_name FROM djs"
+        " WHERE discord_user_id < 0 AND discord_name IS NOT NULL"
+        " ORDER BY discord_user_id DESC"
+    )
+    return [dict(row) for row in rows]
+
+
+# Tables that hold a DJ's id and move with a linked guest. No foreign keys point at
+# djs, so this list is kept by hand. dj_conversations, dm_menus, log_replies and
+# web_admins are keyed by a Discord account a guest does not have, so they never hold
+# a guest id.
+_GUEST_HISTORY_TABLES = {
+    "reminders_sent": "event_id = g.event_id AND slot_index = g.slot_index",
+    "outreach_contacts": "event_id = g.event_id",
+}
+
+
+async def convert_guest(pool: asyncpg.Pool, guest_id: int, real_id: int) -> bool:
+    """Give the guest DJ ``guest_id`` the Discord id ``real_id``, in one transaction.
+
+    The row keeps everything but the stored Discord user name (cleared) and becomes a
+    normal, active DJ. Bookings (slot_locks) and the reminder and invite history move
+    along. False and nothing changed when the guest is gone (already linked), or when
+    ``real_id`` is already a DJ.
+    """
+    if guest_id >= 0 or real_id <= 0:
+        return False
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            # Slot rows first, in a fixed order, as delete_dj and edit_event do.
+            await conn.execute(
+                "SELECT 1 FROM slot_locks WHERE discord_user_id = $1"
+                " ORDER BY event_id, slot_index FOR UPDATE",
+                guest_id,
+            )
+            # A concurrent conversion waits here and then finds the guest gone.
+            found = await conn.fetchval(
+                "SELECT 1 FROM djs WHERE discord_user_id = $1 FOR UPDATE", guest_id
+            )
+            if found is None:
+                return False
+            if await conn.fetchval("SELECT 1 FROM djs WHERE discord_user_id = $1", real_id):
+                return False
+            await conn.execute(
+                "UPDATE djs SET discord_user_id = $2, discord_name = NULL,"
+                " active_booking = true WHERE discord_user_id = $1",
+                guest_id,
+                real_id,
+            )
+            await conn.execute(
+                "UPDATE slot_locks SET discord_user_id = $2 WHERE discord_user_id = $1",
+                guest_id,
+                real_id,
+            )
+            for table, same in _GUEST_HISTORY_TABLES.items():
+                await conn.execute(
+                    f"UPDATE {table} AS g SET discord_user_id = $2"  # noqa: S608
+                    f" WHERE g.discord_user_id = $1 AND NOT EXISTS ("
+                    f"SELECT 1 FROM {table} WHERE discord_user_id = $2 AND {same})",
+                    guest_id,
+                    real_id,
+                )
+                await conn.execute(
+                    f"DELETE FROM {table} WHERE discord_user_id = $1",  # noqa: S608
+                    guest_id,
+                )
+    except asyncpg.UniqueViolationError:
+        # real_id became a DJ between the check and the update (a concurrent add)
+        return False
+    return True
 
 
 async def mark_logo_synced_if_unchanged(

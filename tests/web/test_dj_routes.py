@@ -463,7 +463,7 @@ async def test_edit_page_matches_the_add_page() -> None:
         ">Save<", ">Cancel<", "A logo is saved",
     ):
         assert needle in edit, needle
-    assert "data-dj-check" not in edit and "Add DJ" not in edit
+    assert "Add DJ" not in edit
     assert 'value="Moonbeat &lt;b&gt;"' in edit
     # The Discord ID is shown read-only, and the page script loads its status.
     assert "data-dj-id" in edit and "readonly" in edit and "Guest" in edit
@@ -477,3 +477,103 @@ async def test_add_page_keeps_check_and_has_no_edit_parts() -> None:
         text = await (await client.get("/djs/add", headers=headers)).text()
     assert "data-dj-check" in text and "Add DJ" in text and 'name="discord_id"' in text
     assert "data-dj-id" not in text and 'name="id"' not in text
+
+
+# --- Discord user name -------------------------------------------------------------------
+
+BOTH = "Enter either a Discord user ID or a Discord user name, not both."
+
+
+async def test_add_page_has_id_and_name_with_the_check_button_level() -> None:
+    from bot.web.pages import CSS
+
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/djs/add", headers=headers)).text()
+    row = text.split('<div class="idrow">', 1)[1].split('<div class="idhelp">', 1)[0]
+    # ID input, name input and the Check button share the one row.
+    assert 'name="discord_id"' in row and 'name="discord_name"' in row
+    assert "data-dj-check" in row
+    assert ">Discord user name</label>" in text
+    assert "Optional \u00b7 the unique @name, not the server nickname" in text
+    assert ".idrow{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}" in CSS
+
+
+async def test_add_with_a_name_passes_it_on() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, allow_redirects=False,
+            data=_form(csrf, name="A", link="https://a.b", discord_name="@Luna"),
+        )
+    assert resp.status == 303
+    kind, kwargs = service.djs.calls[0]
+    assert kind == "add" and kwargs["discord_name"] == "@Luna" and kwargs["discord_id"] is None
+
+
+async def test_add_with_id_and_name_is_refused() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/add", headers=headers, allow_redirects=False,
+            data=_form(csrf, name="A", link="https://a.b",
+                       discord_id="123456789012345678", discord_name="luna"),
+        )
+        text = await resp.text()
+    assert resp.status == 400 and BOTH in text and service.djs.calls == []
+    assert 'value="luna"' in text
+
+
+async def test_guest_edit_shows_the_stored_name_and_saves_it() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.djs.rows = [{**ROW, "discord_name": "luna_dj"}, DISCORD_ROW]
+    async with make_client(service, sessions) as client:
+        page = await (await client.get("/djs/edit?id=-1", headers=headers)).text()
+        plain = await (await client.get(
+            "/djs/edit?id=123456789012345678", headers=headers)).text()
+        resp = await client.post(
+            "/djs/edit", headers=headers,
+            data=_form(csrf, id="-1", name="Moon", link="https://a.b", alt_link="",
+                       vrchat="", discord_name="new_name"),
+        )
+        assert resp.status == 200
+    assert 'name="discord_name"' in page and 'value="luna_dj"' in page
+    assert "data-dj-check" in page
+    assert 'name="discord_name"' not in plain and "data-dj-check" not in plain
+    _, kwargs = service.djs.calls[0]
+    assert kwargs["fields"]["discord_name"] == "new_name"
+
+
+async def test_edit_with_id_and_name_is_refused() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/djs/edit", headers=headers,
+            data=_form(csrf, id="123456789012345678", discord_id="123456789012345678",
+                       name="Nova", link="https://a.b", discord_name="luna"),
+        )
+        text = await resp.text()
+    assert resp.status == 400 and BOTH in text and service.djs.calls == []
+
+
+async def test_edit_of_a_discord_dj_passes_a_crafted_name_to_the_service() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        await client.post(
+            "/djs/edit", headers=headers,
+            data=_form(csrf, id="123456789012345678", name="Nova", link="https://a.b",
+                       discord_name="luna"),
+        )
+    _, kwargs = service.djs.calls[0]
+    assert kwargs["fields"]["discord_name"] == "luna"  # the service refuses it

@@ -5,6 +5,7 @@ Backup import, rebuild and the upgrade import retry are serialised by bot/mainte
 no lock is added here. Every database read uses short pool calls; no connection is held
 across a long operation.
 """
+import dataclasses
 import datetime
 import logging
 import time
@@ -23,6 +24,7 @@ from bot.db import config as config_db
 from bot.db import events as db_events
 from bot.db import issues, outbox
 from bot.db.announcements import AnnouncementRule
+from bot.db.djs import get_dj_row
 from bot.db.issues import IssueRow
 from bot.db.outbox import OutboxStats
 from bot.guild import home_guild, home_guild_id
@@ -41,8 +43,18 @@ from bot.services.announcement_template import (
     START,
     TemplateCheck,
     check_template,
+    event_end,
+    fit_description,
+    fit_text,
+    sample_event,
 )
 from bot.services.discord_event_settings import DiscordEventSettings, can_manage_events
+from bot.services.discord_events import (
+    LOCATION_LIMIT as DISCORD_LOCATION_LIMIT,
+)
+from bot.services.discord_events import NAME_LIMIT as DISCORD_NAME_LIMIT
+from bot.services.discord_events import NO_LOCATION
+from bot.services.discord_lookup import find_member_by_username
 from bot.services.dj_admin import parse_discord_id
 from bot.services.lineup import upcoming_event
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
@@ -127,6 +139,7 @@ class DiscordCheck:
     info: UserInfo
     sees_channel: bool | None  # can see the DJ management channel; None: not a member / unknown
     channel_name: str | None
+    already_dj: bool = False  # name lookup only: this member is a DJ already
 
 
 @dataclass(frozen=True)
@@ -180,6 +193,18 @@ class DiscordEventsPageData:
     settings: DiscordEventSettings
     permission_ok: bool
     event: EventInfo | None
+
+
+@dataclass(frozen=True)
+class DiscordEventPreview:
+    """The fields of a Discord event as they would be sent, for the live preview."""
+
+    ok: bool
+    problems: list[str]
+    name: str
+    when: str
+    location: str
+    description: str
 
 
 def ann_template_saved(kind: str) -> str:
@@ -707,6 +732,27 @@ class AdminPageService:
             return sample
         return _merge_checks(check_template(text, DISCORD_EVENT, event), sample)
 
+    async def preview_discord_event(self, text: str) -> DiscordEventPreview:
+        """The Discord event for the next event (or the sample) filled from ``text``.
+
+        Read-only: the same check and fitting a save and the event service use. An empty
+        text previews the default template.
+        """
+        text = normalize_newlines(text)
+        event = await self._next_event() or sample_event()
+        check = check_template(text if text.strip() else DEFAULT_TEMPLATES[DISCORD_EVENT],
+                               DISCORD_EVENT, event)
+        start, end = event.slot_start(0), event_end(event)
+        when = f"{start:%a %d %b %Y, %H:%M} - {end:%H:%M}"
+        return DiscordEventPreview(
+            ok=check.ok,
+            problems=list(check.problems),
+            name=fit_text(event.event_id, DISCORD_NAME_LIMIT),
+            when=when,
+            location=fit_text(event.location or NO_LOCATION, DISCORD_LOCATION_LIMIT),
+            description=fit_description(check.preview),
+        )
+
     async def save_discord_event_template(self, text: str) -> ActionResult:
         """Check and store the template; an invalid one is refused, empty text resets it."""
         target = self._ann_target()
@@ -797,13 +843,47 @@ class AdminPageService:
         guild = home_guild(self._bot)
         if not info.on_server or guild is None:
             return DiscordCheck(info, None, None)
-        channel = await self._management_channel(guild)
         member = guild.get_member(user_id)
         if member is None:
             try:
                 member = await guild.fetch_member(user_id)
             except (disnake.NotFound, disnake.HTTPException):
                 member = None
+        return await self._member_check(guild, member, info)
+
+    async def check_discord_name(self, name: str) -> DiscordCheck | None:
+        """Look a member of the server up by their account name (normalized, see
+        normalize_discord_name). None: no member has this name.
+
+        Lookup errors are raised, also when there is no home server to look in.
+        """
+        guild = home_guild(self._bot)
+        if guild is None:
+            raise RuntimeError("no home server")
+        member = await find_member_by_username(guild, name)
+        if member is None:
+            return None
+        info = UserInfo(
+            int(member.id), clean_name(member.display_name), _avatar_url(member), True
+        )
+        found = await self._member_check(guild, member, info)
+        if await self._is_dj(info.user_id):
+            found = dataclasses.replace(found, already_dj=True)
+        return found
+
+    async def _is_dj(self, user_id: int) -> bool:
+        """Whether a DJ has this Discord user ID (False without a database or on error)."""
+        if self._ctx.db is None:
+            return False
+        try:
+            return await get_dj_row(self._ctx.db, user_id) is not None
+        except Exception:
+            logger.warning("Could not look up the DJ of a Discord user", exc_info=True)
+            return False
+
+    async def _member_check(self, guild: Any, member: Any, info: UserInfo) -> DiscordCheck:
+        """The check result for a member: can they see the DJ management channel."""
+        channel = await self._management_channel(guild)
         if channel is None or member is None:
             return DiscordCheck(info, None, None)
         name = getattr(channel, "name", None)

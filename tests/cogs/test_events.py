@@ -429,3 +429,38 @@ async def test_poll_notion_runs_fully_booked_check_for_all_events() -> None:
     args = check.await_args
     assert args.args == (cog.ctx.db, cog.ctx.log_service, events)
     assert isinstance(args.kwargs["listed_at"], datetime.datetime)
+
+
+# --- guest linking on the poll (Task 6) ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_poll_links_guests_whose_member_is_on_the_server() -> None:
+    from bot.cogs.events import EventsCog
+
+    cog = _make_cog_with_bot()
+    cog.ctx.dj_admin_service = MagicMock(link_all_guests=AsyncMock(return_value=1))
+    fake_events.list_events = AsyncMock(return_value=_make_pages("page-a"))
+    cog.ctx.lineup_service = MagicMock(refresh=AsyncMock(return_value=False))
+    with patch.object(cog, "_auto_create_events", new=AsyncMock(return_value=0)), \
+            patch("bot.cogs.events.activation.is_active", new=AsyncMock(return_value=True)):
+        await EventsCog._poll_notion.coro(cog)
+    cog.ctx.dj_admin_service.link_all_guests.assert_awaited_once_with(cog.bot.guilds[0])
+
+
+@pytest.mark.asyncio
+async def test_poll_does_not_link_in_maintenance_and_survives_errors() -> None:
+    from bot.cogs.events import EventsCog
+
+    cog = _make_cog_with_bot()
+    service = MagicMock(link_all_guests=AsyncMock(side_effect=RuntimeError("x")))
+    cog.ctx.dj_admin_service = service
+    fake_events.list_events = AsyncMock(return_value=_make_pages("page-a"))
+    cog.ctx.lineup_service = MagicMock(refresh=AsyncMock(return_value=False))
+    with patch.object(cog, "_auto_create_events", new=AsyncMock(return_value=0)), \
+            patch("bot.cogs.events.activation.is_active", new=AsyncMock(return_value=True)):
+        await EventsCog._poll_notion.coro(cog)  # the error does not stop the poll
+        cog.ctx.lineup_service.refresh.assert_awaited_once()
+        cog.ctx.maintenance = "restoring"
+        await EventsCog._poll_notion.coro(cog)
+    service.link_all_guests.assert_awaited_once()

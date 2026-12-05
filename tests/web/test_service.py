@@ -735,3 +735,47 @@ def test_events_property_wires_the_overview_service() -> None:
     events = svc.events
     assert isinstance(events, EventsOverviewService)
     assert events._ctx is ctx and events._name_of(UID) == "Nova"
+
+
+# --- Discord event preview ---------------------------------------------------------
+
+
+async def _preview(text: str):
+    with patch("bot.web.service.db_events.list_events", AsyncMock(return_value=[])):
+        return await _svc().preview_discord_event(text)
+
+
+async def test_preview_fills_the_sample_event() -> None:
+    from bot.services.announcement_template import sample_event
+
+    p = await _preview("Hi {title} at {location}")
+    sample = sample_event()
+    assert p.ok and p.problems == []
+    assert sample.event_id in p.description and sample.location in p.description
+    assert p.name == sample.event_id and p.location == sample.location
+    assert "20:00" in p.when
+
+
+async def test_preview_names_an_unknown_placeholder() -> None:
+    p = await _preview("Hi {nope}")
+    assert not p.ok and any("{nope}" in problem for problem in p.problems)
+
+
+async def test_preview_of_empty_text_is_the_default_template() -> None:
+    from bot.services.announcement_template import (
+        DEFAULT_TEMPLATES,
+        DISCORD_EVENT,
+        check_template,
+        sample_event,
+    )
+
+    p = await _preview("  ")
+    expected = check_template(DEFAULT_TEMPLATES[DISCORD_EVENT], DISCORD_EVENT, sample_event())
+    assert p.ok and p.description == expected.preview
+
+
+async def test_preview_of_a_6000_character_text_never_raises() -> None:
+    from bot.services.announcement_template import utf16_len
+
+    p = await _preview("{title}\n" + "ä" * 5992)
+    assert not p.ok and utf16_len(p.description) <= 1000

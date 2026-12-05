@@ -7,9 +7,23 @@ import pytest
 from bot.results import ActionResult
 from bot.services.schedule import ScheduleDate
 from bot.services.schedule_rules import Rule
+from bot.services.schedule_settings import (
+    SAVE_FAILED,
+    SAVED,
+    SAVED_EVENTS_LATER,
+    GridSettings,
+    SchedulePlan,
+)
 from bot.ui import texts
+from bot.web import schedule_page
 from bot.web.auth import SessionManager
-from bot.web.schedule_page import PendingView, RuleView, ScheduleOverview
+from bot.web.schedule_page import (
+    PendingView,
+    RuleView,
+    ScheduleOverview,
+    SchedulePageService,
+    plan_digest,
+)
 from tests.notion.factories import make_event
 from tests.web.test_app import FakeService, _auth, make_client
 
@@ -28,6 +42,8 @@ class FakeSchedule:
         self.result = ActionResult(True, "Done.")
         self.event = EVENT
         self.events = [ScheduleDate(DAY, EVENT), ScheduleDate(DAY + datetime.timedelta(7), None)]
+        self.plan = SchedulePlan(False, [], [], 0, None)
+        self.numbers = {3: 1, 9: 2}
 
     async def overview(self):
         return ScheduleOverview(
@@ -76,6 +92,19 @@ class FakeSchedule:
         self.calls.append(("apply", choice, picks, shown))
         return self.result
 
+    parse_settings = staticmethod(SchedulePageService.parse_settings)
+
+    async def preview_change(self, new):
+        self.calls.append(("preview", new))
+        return self.plan
+
+    async def change_context(self):
+        return STORED, dict(self.numbers)
+
+    async def confirm_change(self, new, drops, digest):
+        self.calls.append(("confirm", new, drops, digest))
+        return self.result
+
 
 def _service() -> FakeService:
     service = FakeService()
@@ -120,7 +149,8 @@ async def test_schedule_requires_login() -> None:
 @pytest.mark.parametrize(
     "path",
     ["/schedule/defaults", "/schedule/rules/add", "/schedule/rules/3/edit",
-     "/schedule/rules/3/remove", "/schedule/events/uid-1", "/schedule/apply"],
+     "/schedule/rules/3/remove", "/schedule/events/uid-1", "/schedule/apply",
+     "/schedule/settings", "/schedule/settings/confirm"],
 )
 async def test_post_without_csrf_refused(path) -> None:
     sessions = SessionManager(secret=b"k" * 32)
@@ -276,6 +306,9 @@ async def test_rule_edit_and_remove_flow() -> None:
         ("/schedule/rules/3/remove", {}),
         ("/schedule/events/uid-1", {"genre": "x", "location": "", "note": ""}),
         ("/schedule/apply", {"choice": "all"}),
+        ("/schedule/settings", {"interval": "14", "lookahead": "6", "first_date": ""}),
+        ("/schedule/settings/confirm",
+         {"interval": "14", "lookahead": "6", "first_date": "", "digest": "x"}),
     ],
 )
 async def test_schedule_writes_refused_in_maintenance(path, fields) -> None:
@@ -340,6 +373,9 @@ async def test_apply_accepts_a_body_with_104_changes_and_other_posts_stay_small(
         ("/schedule/rules/3/remove", {}),
         ("/schedule/events/uid-1", {"genre": "x", "location": "", "note": ""}),
         ("/schedule/apply", {"choice": "all"}),
+        ("/schedule/settings", {"interval": "14", "lookahead": "6", "first_date": ""}),
+        ("/schedule/settings/confirm",
+         {"interval": "14", "lookahead": "6", "first_date": "", "digest": "x"}),
     ],
 )
 async def test_schedule_posts_without_service_show_not_ready(path, fields) -> None:
@@ -351,3 +387,339 @@ async def test_schedule_posts_without_service_show_not_ready(path, fields) -> No
         resp = await client.post(path, headers=headers, data=_form(csrf, **fields))
         assert resp.status == 503
         assert texts.SCHEDULE_NOT_READY in await resp.text()
+
+
+# --- the editable Schedule tile ----------------------------------------------------
+
+RULE_B = Rule(9, "genre", "Techno", 4, DAY)
+MOVED = Rule(3, "location", "Hall B", 2, DAY + datetime.timedelta(14))
+SETTINGS = {"enabled": "on", "interval": "14", "first_date": "", "lookahead": "6"}
+NEW_GRID = GridSettings(True, 14, None, 6)
+STORED = GridSettings(True, 7, DAY, 6)  # FakeSchedule.change_context
+
+
+def _changing_plan() -> SchedulePlan:
+    return SchedulePlan(True, [(RULE, MOVED)], [(RULE, RULE_B)], 2, None)
+
+
+async def test_schedule_tile_is_an_edit_form() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/schedule", headers=headers)).text()
+    start = text.index('action="/schedule/settings"')
+    tile = text[start:text.index("</form>", start)]
+    head = tile[tile.index('<div class="cardhead">'):tile.index('<div class="fld')]
+    assert "<h3>Schedule</h3>" in head and 'role="switch"' in head and 'name="enabled"' in head
+    assert "checked" in head
+    assert 'type="number"' in tile and 'name="interval"' in tile and 'value="7"' in tile
+    assert 'name="lookahead"' in tile and 'value="6"' in tile
+    assert '<input class="in" type="date" id="f-first_date" name="first_date" ' \
+        'value="2026-12-05"' in tile
+    assert 'max="365"' in tile and 'max="52"' in tile
+    actions = tile[tile.index('<div class="actions">'):]
+    assert '<button class="btn" type="submit">Save</button>' in actions
+    assert "Change these with /setup" not in text
+
+
+async def test_switch_and_lookahead_only_apply_without_confirmation() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings", headers=headers,
+            data=_form(csrf, interval="7", first_date="", lookahead="9"), allow_redirects=False,
+        )
+        shown = await (await client.get(resp.headers["Location"], headers=headers)).text()
+    assert resp.status == 303 and resp.headers["Location"] == "/schedule?done=settings"
+    grid = GridSettings(False, 7, None, 9)
+    assert service.schedule.calls == [
+        ("preview", grid),
+        ("confirm", grid, frozenset(), plan_digest(service.schedule.plan, STORED, grid)),
+    ]
+    assert SAVED in shown
+
+
+async def test_saved_but_events_later_has_its_own_message() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.result = ActionResult(True, SAVED_EVENTS_LATER)
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS),
+            allow_redirects=False,
+        )
+        shown = await (await client.get(resp.headers["Location"], headers=headers)).text()
+    assert resp.headers["Location"] == "/schedule?done=settings-later"
+    assert SAVED_EVENTS_LATER in shown
+
+
+async def test_interval_change_shows_the_confirmation() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS),
+            allow_redirects=False,
+        )
+        text = await resp.text()
+    assert resp.status == 200
+    assert [c[0] for c in service.schedule.calls] == ["preview"]  # nothing stored
+    assert "Confirm schedule change" in text
+    assert "One event every 7 days → 14 days." in text
+    assert "05.12.2026 → 19.12.2026" in text and "Rule 1" in text
+    assert "2 new events will be created" in text
+    assert 'action="/schedule/settings/confirm"' in text
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    assert f'<input type="hidden" name="digest" value="{digest}">' in text
+    assert f'<input type="hidden" name="csrf" value="{csrf}">' in text
+    for name, value in (("enabled", "on"), ("interval", "14"), ("first_date", ""),
+                        ("lookahead", "6")):
+        assert f'<input type="hidden" name="{name}" value="{value}">' in text
+    assert 'type="radio" name="keep_0" value="a"' in text
+    assert 'type="radio" name="keep_0" value="b"' in text
+    assert "Keep rule 1 (remove rule 2)" in text and "Keep rule 2 (remove rule 1)" in text
+    assert "checked" not in text[text.index('name="keep_0"') - 40:]
+    assert '<button class="btn g" type="submit" name="resolve_all" value="1">' \
+        "Resolve all: keep the earlier rule</button>" in text
+    assert '<a class="btn g cancel" href="/schedule">Cancel</a>' in text
+
+
+async def test_resolve_all_preselects_the_lower_rule_number() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    service.schedule.numbers = {3: 2, 9: 1}  # rule 9 is shown as rule 1: the earlier one
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest, resolve_all="1"),
+        )
+        text = await resp.text()
+    assert resp.status == 200
+    assert 'name="keep_0" value="b" checked' in text
+    assert 'name="keep_0" value="a" checked' not in text
+    assert not any(c[0] == "confirm" for c in service.schedule.calls)
+
+
+async def test_confirm_passes_the_dropped_rule_and_hands_over_to_apply() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    async with make_client(service, sessions) as client:
+        done = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest, keep_0="b"), allow_redirects=False,
+        )
+        service.schedule.pending_changes = [PendingView("uid-1", "genre", "x")]
+        pending = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest, keep_0="a"), allow_redirects=False,
+        )
+    assert done.status == 303 and done.headers["Location"] == "/schedule?done=settings"
+    assert pending.headers["Location"] == "/schedule/apply?done=settings"
+    confirms = [c for c in service.schedule.calls if c[0] == "confirm"]
+    assert confirms == [
+        ("confirm", NEW_GRID, frozenset({3}), digest),
+        ("confirm", NEW_GRID, frozenset({9}), digest),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("message", "stale"),
+    [(schedule_page.SCHEDULE_CHANGED, True), (schedule_page.CHOOSE_ALL, False),
+     (SAVE_FAILED, False)],
+)
+async def test_refused_confirm_shows_the_confirmation_again(message, stale) -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    service.schedule.result = ActionResult(False, message)
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest="stale" if stale else digest, keep_0="b"),
+        )
+        text = await resp.text()
+    assert resp.status == 400
+    assert message in text and "Confirm schedule change" in text
+    assert f'name="digest" value="{digest}"' in text  # the fresh plan to review
+    # the choice made is kept unless the plan it pointed at changed
+    assert ('name="keep_0" value="b" checked' in text) is not stale
+
+
+@pytest.mark.parametrize(
+    ("fields", "label"),
+    [
+        ({"interval": "0"}, "One event every (days)"),
+        ({"lookahead": "0"}, "Future events kept ready"),
+        ({"lookahead": "999999"}, "Future events kept ready"),
+        ({"first_date": "2026-02-31"}, "First event date"),
+        ({"interval": "<b>x</b>"}, "One event every (days)"),
+    ],
+)
+async def test_bad_settings_rerender_the_tile_and_store_nothing(fields, label) -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        for path in ("/schedule/settings", "/schedule/settings/confirm"):
+            resp = await client.post(
+                path, headers=headers,
+                data=_form(csrf, **{**SETTINGS, **fields}, digest="x"),
+            )
+            text = await resp.text()
+            assert resp.status == 400
+            assert label in text and 'action="/schedule/settings"' in text
+            assert "<b>x</b>" not in text
+    typed = next(iter(fields.values()))
+    if "<" not in typed:
+        assert f'value="{typed}"' in text
+    assert service.schedule.calls == []
+
+
+async def test_plan_refusal_rerenders_the_tile() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = SchedulePlan(True, [], [], 0, texts.SETUP_RULES_NO_GRID)
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS)
+        )
+        text = await resp.text()
+    assert resp.status == 400 and "work out the dates of the new schedule" in text
+    assert [c[0] for c in service.schedule.calls] == ["preview"]
+
+
+async def test_confirm_body_may_hold_many_choices_and_settings_stays_small() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    choices = {f"keep_{i}": "a" for i in range(600)}
+    async with make_client(service, sessions) as client:
+        many = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest="x", **choices), allow_redirects=False,
+        )
+        big = await client.post(
+            "/schedule/settings", headers=headers,
+            data=_form(csrf, **SETTINGS, pad="x" * 5000), allow_redirects=False,
+        )
+    assert many.status == 303
+    assert big.status == 413
+
+
+async def test_resolve_all_resolves_three_rules_on_one_event() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    rule_c = Rule(11, "genre", "House", 1, DAY)
+    service.schedule.plan = SchedulePlan(
+        True, [], [(RULE, RULE_B), (RULE, rule_c), (RULE_B, rule_c)], 0, None
+    )
+    service.schedule.numbers = {3: 1, 9: 2, 11: 3}
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    async with make_client(service, sessions) as client:
+        text = await (await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest, resolve_all="1"),
+        )).text()
+        checked = {
+            i: v for i in range(3) for v in "ab"
+            if f'name="keep_{i}" value="{v}" checked' in text
+        }
+        resp = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest,
+                       **{f"keep_{i}": v for i, v in checked.items()}),
+            allow_redirects=False,
+        )
+    assert checked[0] == "a" and checked[1] == "a"  # rule 1 is kept against 2 and 3
+    assert len(checked) == 3
+    assert resp.status == 303
+    confirms = [c for c in service.schedule.calls if c[0] == "confirm"]
+    assert confirms == [("confirm", NEW_GRID, frozenset({9, 11}), digest)]
+
+
+async def test_non_ascii_digit_choice_is_ignored_not_a_crash() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    service.schedule.result = ActionResult(False, schedule_page.CHOOSE_ALL)
+    digest = plan_digest(service.schedule.plan, STORED, NEW_GRID)
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/settings/confirm", headers=headers,
+            data=_form(csrf, **SETTINGS, digest=digest, **{"keep_\u00b2": "a"}),
+        )
+        text = await resp.text()
+    assert resp.status == 400 and schedule_page.CHOOSE_ALL in text
+    confirms = [c for c in service.schedule.calls if c[0] == "confirm"]
+    assert confirms == [("confirm", NEW_GRID, frozenset(), digest)]
+
+
+async def test_confirmation_lists_events_left_off_the_grid() -> None:
+    from tests.notion.factories import make_event
+
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    off = ScheduleDate(DAY, make_event(event_id="2026-12-05 <i>Club</i> Night", date=DAY))
+    service.schedule.plan = SchedulePlan(True, [], [], 0, None, [off])
+    async with make_client(service, sessions) as client:
+        text = await (await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS)
+        )).text()
+    assert "not on the new grid" in text and "they stay as they are" in text
+    assert "&lt;i&gt;Club&lt;/i&gt; Night \u00b7 05.12.2026" in text
+    assert "<i>Club</i>" not in text
+
+
+async def test_confirmation_without_off_grid_events_has_no_such_line() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.plan = _changing_plan()
+    async with make_client(service, sessions) as client:
+        text = await (await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS)
+        )).text()
+    assert "Confirm schedule change" in text and "not on the new grid" not in text
+
+
+async def test_confirmation_escapes_rule_values() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    evil = Rule(9, "genre", "<b>x</b>", 4, DAY)
+    service.schedule.plan = SchedulePlan(True, [(evil, evil)], [(RULE, evil)], 0, None)
+    async with make_client(service, sessions) as client:
+        text = await (await client.post(
+            "/schedule/settings", headers=headers, data=_form(csrf, **SETTINGS)
+        )).text()
+    assert "<b>x</b>" not in text and "&lt;b&gt;x&lt;/b&gt;" in text
+
+
+async def test_save_defaults_button_sits_in_the_location_row() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/schedule", headers=headers)).text()
+    row = text.split('<div class="idrow">', 1)[1].split("</div><div", 1)[0]
+    assert 'name="location"' in row and "Save defaults" in row
+    assert row.index('name="location"') < row.index("Save defaults")
+    assert "Optional" not in row and "max. 80 characters" not in row
+    assert text.index('name="genre"') < text.index('<div class="idrow">')

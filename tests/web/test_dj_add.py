@@ -1,4 +1,5 @@
 """Tests for the Discord check and the previews on the Add a DJ page."""
+import dataclasses
 import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -44,13 +45,20 @@ class CheckFake(PosterFake):
         info = UserInfo(UID, "Nova", "https://cdn.discordapp.com/a.png", True)
         self.check = DiscordCheck(info, True, "dj-booking")
         self.error: Exception | None = None
-        self.looked_up: list[int] = []
+        self.looked_up: list[int | str] = []
+        self.name_check: DiscordCheck | None = self.check
 
     async def check_discord_user(self, user_id: int):
         self.looked_up.append(user_id)
         if self.error:
             raise self.error
         return self.check
+
+    async def check_discord_name(self, name: str):
+        self.looked_up.append(name)
+        if self.error:
+            raise self.error
+        return self.name_check
 
 
 def _form(csrf: str, **fields) -> aiohttp.FormData:
@@ -397,3 +405,115 @@ async def test_preview_with_a_bad_id_has_no_stored_logo(store, raw) -> None:
     service.djs = _Djs(_png())
     resp, _ = await _preview(service, name="Luna", id=raw)
     assert resp.status == 200 and service.djs.asked == []
+
+
+# --- check by Discord user name -------------------------------------------------------------
+
+BOTH = "Enter either a Discord user ID or a Discord user name, not both."
+PENDING = (
+    "No member with this name on this server. The DJ is saved as a guest and linked "
+    "automatically when someone with this name joins."
+)
+
+
+async def test_name_found_is_a_member_with_the_id(store) -> None:
+    service = CheckFake()
+    resp, body = await _check(service, discord_id="", discord_name="@Luna_DJ")
+    assert resp.status == 200 and service.looked_up == ["luna_dj"]
+    assert body["state"] == "member" and body["will_be"] == "Discord DJ"
+    assert body["discord_id"] == str(UID) and body["name"] == "Nova"
+    assert body["avatar"] == "https://cdn.discordapp.com/a.png"
+    assert body["sees_channel"] is True and "#dj-booking" in body["text"]
+
+
+async def test_name_of_a_member_who_is_already_a_dj_will_not_be_linked(store) -> None:
+    service = CheckFake()
+    service.name_check = dataclasses.replace(service.check, already_dj=True)
+    _, body = await _check(service, discord_name="luna_dj")
+    assert body["state"] == "already_dj" and body["will_be"] is None
+    assert "already a DJ" in body["text"] and body["discord_id"] == str(UID)
+
+
+async def test_service_name_check_says_when_the_member_is_already_a_dj(store) -> None:
+    from unittest.mock import patch
+
+    from bot.web import service as service_mod
+
+    member = _member()
+    member.name = "luna_dj"
+    guild = _guild(member)
+    guild.members = [member]
+    for row, expected in (({"discord_user_id": UID}, True), (None, False)):
+        with patch.object(service_mod, "get_dj_row", new=AsyncMock(return_value=row)):
+            found = await AdminPageService(_ctx(), _bot(guild)).check_discord_name("luna_dj")
+        assert found.already_dj is expected
+
+
+async def test_name_not_found_is_a_pending_guest(store) -> None:
+    service = CheckFake()
+    service.name_check = None
+    _, body = await _check(service, discord_name="luna_dj")
+    assert body["state"] == "guest_pending" and body["will_be"] == "Guest"
+    assert body["text"] == PENDING and "discord_id" not in body
+
+
+async def test_name_lookup_failure_is_unknown(store) -> None:
+    service = CheckFake()
+    service.error = RuntimeError("boom")
+    _, body = await _check(service, discord_name="luna_dj")
+    assert body["state"] == "unknown" and "could not be checked" in body["text"]
+    assert "boom" not in body["text"]
+
+
+async def test_id_and_name_together_are_invalid(store) -> None:
+    service = CheckFake()
+    _, body = await _check(service, discord_id=str(UID), discord_name="luna_dj")
+    assert body["state"] == "invalid" and body["text"] == BOTH and body["will_be"] is None
+    assert service.looked_up == []
+
+
+async def test_bad_name_is_invalid(store) -> None:
+    service = CheckFake()
+    _, body = await _check(service, discord_name="lu na")
+    assert body["state"] == "invalid" and "not a valid Discord user name" in body["text"]
+    assert service.looked_up == []
+
+
+async def test_empty_name_and_id_is_a_guest(store) -> None:
+    service = CheckFake()
+    _, body = await _check(service, discord_id=" ", discord_name=" ")
+    assert body["state"] == "guest" and service.looked_up == []
+
+
+async def test_service_name_check_finds_the_member(store) -> None:
+    store.config[MANAGEMENT_CHANNEL_KEY] = str(MANAGEMENT)
+    member = _member()
+    member.name = "Luna_DJ"
+    guild = _guild(member)
+    guild.members = [SimpleNamespace(id=5, name="other"), member]
+    guild.query_members = AsyncMock(return_value=[])
+    channel = MagicMock()
+    channel.name = "dj-booking"
+    channel.permissions_for = MagicMock(return_value=SimpleNamespace(view_channel=False))
+    guild.get_channel = MagicMock(return_value=channel)
+    result = await AdminPageService(_ctx(), _bot(guild)).check_discord_name("luna_dj")
+    assert result.info.user_id == UID and result.info.on_server
+    assert result.info.name == "Nova" and result.sees_channel is False
+    channel.permissions_for.assert_called_once_with(member)
+
+
+async def test_service_name_check_not_found_and_no_server(store) -> None:
+    guild = _guild(None)
+    guild.members = []
+    guild.query_members = AsyncMock(return_value=[])
+    assert await AdminPageService(_ctx(), _bot(guild)).check_discord_name("luna_dj") is None
+    with pytest.raises(RuntimeError):
+        await AdminPageService(_ctx(), _bot(None)).check_discord_name("luna_dj")
+
+
+async def test_script_sends_both_fields_and_excludes_them(store) -> None:
+    ctx, headers, _ = await _client(CheckFake())
+    async with ctx as client:
+        text = await (await client.get("/static/dj-form.js", headers=headers)).text()
+    assert 'name="discord_name"' in text and '"discord_name"' in text
+    assert ".disabled" in text
