@@ -1636,6 +1636,66 @@
     cancelScheduledPreview();
     previewQueued = false;
   });
+  // Leaving through a link of the page asks in a dialog; closing the tab, reloading or
+  // the browser's own buttons still get the browser's standard warning (beforeunload).
+  var leaveDialog = null;
+
+  function buildLeaveDialog() {
+    var dialog = document.createElement("dialog");
+    dialog.className = "leave-dlg";
+    dialog.setAttribute("aria-labelledby", "leave-title");
+    var title = document.createElement("h3");
+    title.id = "leave-title";
+    title.textContent = "Unsaved changes";
+    var text = document.createElement("p");
+    text.textContent = "You changed the poster template and did not save it. "
+      + "Leaving this page now loses these changes.";
+    var row = document.createElement("div");
+    row.className = "actions";
+    var discard = document.createElement("button");
+    discard.type = "button";
+    discard.className = "btn red";
+    discard.textContent = "Discard changes";
+    var save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn";
+    save.textContent = "Save changes to template";
+    row.appendChild(discard);
+    row.appendChild(save);
+    dialog.appendChild(title);
+    dialog.appendChild(text);
+    dialog.appendChild(row);
+    discard.addEventListener("click", function () {
+      leaving = true;
+      window.location.href = dialog.dataset.href;
+    });
+    save.addEventListener("click", function () {
+      dialog.close();
+      saveForm.requestSubmit();
+    });
+    document.body.appendChild(dialog);
+    return dialog;
+  }
+
+  document.addEventListener("click", function (event) {
+    var link = event.target.closest ? event.target.closest("a[href]") : null;
+    if (!link || !dirty || leaving || event.defaultPrevented || event.button !== 0
+        || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+        || (link.target && link.target !== "_self") || link.hasAttribute("download")
+        || typeof HTMLDialogElement !== "function") {
+      return;
+    }
+    var url = new URL(link.href, window.location.href);
+    if (url.origin === window.location.origin && url.pathname === window.location.pathname
+        && url.search === window.location.search && url.hash) {
+      return; // an in-page anchor
+    }
+    event.preventDefault();
+    leaveDialog = leaveDialog || buildLeaveDialog();
+    leaveDialog.dataset.href = link.href;
+    leaveDialog.showModal();
+  });
+
   window.addEventListener("beforeunload", function (event) {
     if (dirty && !leaving) {
       event.preventDefault();
