@@ -1009,14 +1009,20 @@ def _text_field(name: str, label: str, value: str, maxlen: int, hint: str) -> st
     )
 
 
-def _location_row(value: str) -> str:
-    """The default location input with Save defaults level beside it, its helper below."""
-    field, helper = labeled_input_parts(
-        "location", "Default location", value, helper="Optional \u00b7 max. 80 characters",
-        maxlength=80, check="maxlen", clear=True,
-    )
-    button = '<button class="btn" type="submit">Save defaults</button>'
-    return id_row([(field, helper)], button)
+def _defaults_row(genre: str, location: str) -> str:
+    """Default genre and location side by side, Save defaults level beside them."""
+    parts = [
+        labeled_input_parts(
+            "genre", "Default genre", genre, helper="Optional \u00b7 max. 40 characters",
+            maxlength=40, check="maxlen", clear=True,
+        ),
+        labeled_input_parts(
+            "location", "Default location", location,
+            helper="Optional \u00b7 max. 80 characters",
+            maxlength=80, check="maxlen", clear=True,
+        ),
+    ]
+    return id_row(parts, '<button class="btn" type="submit">Save defaults</button>')
 
 
 def _rule_inputs(
@@ -1176,9 +1182,16 @@ def _schedule_tile(
             "first_date", "First date", first, kind="date", clear=True,
             helper="Empty: as soon as the interval allows.",
         )
-        + number("lookahead", "Future events kept ready", lookahead, MAX_LOOKAHEAD)
-        + '<div class="actions"><button class="btn" type="submit">Save</button></div>'
-        "</form>"
+        + id_row(
+            [labeled_input_parts(
+                "lookahead", "Future events kept ready", lookahead,
+                helper=f"A whole number from 1 to {MAX_LOOKAHEAD}.", kind="number",
+                check=f"int:1-{MAX_LOOKAHEAD}",
+                extra=f' min="1" max="{MAX_LOOKAHEAD}" step="1" inputmode="numeric"',
+            )],
+            '<button class="btn" type="submit">Save</button>',
+        )
+        + "</form>"
         '<p class="muted">Turning the schedule on or off or changing the number of future '
         "events saves right away. A new interval or first date moves the rules; you see "
         "the effects and confirm them first.</p></section>"
@@ -1208,8 +1221,7 @@ def render_schedule(
     defaults = (
         '<section class="card"><h3>Defaults</h3>'
         f'<form method="post" action="/schedule/defaults">{_csrf_field(csrf)}'
-        + _text_field("genre", "Default genre", shown_defaults["genre"], 40, "")
-        + _location_row(shown_defaults["location"])
+        + _defaults_row(shown_defaults["genre"], shown_defaults["location"])
         + "</form>"
         '<p class="muted">Used by scheduled events when no rule sets the value. '
         "Empty means none.</p></section>"
@@ -1253,6 +1265,16 @@ def _switch_row(name: str, label: str, checked: bool) -> str:
     )
 
 
+def _switch_head(title: str, name: str, label: str, checked: bool) -> str:
+    """Tile heading with its on/off switch at the top right, the switch's meaning below."""
+    fid = f"sw-{_e(name)}"
+    switch = toggle(name, label, checked, attrs=f'id="{fid}"')
+    return (
+        f'<div class="cardhead"><h3>{_e(title)}</h3><span class="hsw">{switch}</span></div>'
+        f'<p class="muted"><label class="who" for="{fid}">{_e(label)}</label></p>'
+    )
+
+
 def _checkbox(name: str, label: str, checked: bool) -> str:
     return (
         f'<label class="row"><input type="checkbox" name="{name}" value="on" '
@@ -1284,9 +1306,10 @@ def render_booking_rules(
         on_limit, on_cutoff = "slot_limit_enabled" in values, "cancel_cutoff_enabled" in values
         limit, cutoff = values.get("slot_limit_max", ""), values.get("cancel_cutoff_minutes", "")
     slot_card = (
-        '<section class="card"><h3>Slot limit</h3>'
-        + _switch_row(
-            "slot_limit_enabled", "Limit how many slots one DJ can book in the same event", on_limit
+        '<section class="card">'
+        + _switch_head(
+            "Slot limit", "slot_limit_enabled",
+            "Limit how many slots one DJ can book in the same event", on_limit,
         )
         + _number_input(
             "slot_limit_max", "At most N slots per DJ and event", limit,
@@ -1297,11 +1320,10 @@ def render_booking_rules(
         + "</section>"
     )
     cutoff_card = (
-        '<section class="card"><h3>Cancellation cutoff</h3>'
-        + _switch_row(
-            "cancel_cutoff_enabled",
-            "DJs cannot cancel in the bot shortly before the event",
-            on_cutoff,
+        '<section class="card">'
+        + _switch_head(
+            "Cancellation cutoff", "cancel_cutoff_enabled",
+            "DJs cannot cancel in the bot shortly before the event", on_cutoff,
         )
         + _number_input(
             "cancel_cutoff_minutes", "Minutes before the event starts", cutoff,
@@ -1315,8 +1337,8 @@ def render_booking_rules(
         f"{_message(message)}"
         f'<form method="post" action="/booking-rules">{_csrf_field(csrf)}'
         f"{slot_card}{cutoff_card}"
-        '<div class="actions"><button class="btn" type="submit">Save booking rules</button>'
-        "</div></form>"
+        '<div class="actions"><button class="btn" type="submit" data-save-on-change>'
+        "Save booking rules</button></div></form>"
     )
 
 

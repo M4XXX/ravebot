@@ -67,7 +67,7 @@ async def test_get_uses_switches_not_plain_checkboxes() -> None:
     for name in ("slot_limit_enabled", "cancel_cutoff_enabled"):
         tag = text.split(f'name="{name}"')[0].rsplit("<input", 1)[1]
         assert 'role="switch"' in tag
-        assert '<div class="row"><label class="tgl">' in text
+        assert '<span class="hsw"><label class="tgl">' in text
     assert text.count('type="checkbox"') == text.count('role="switch"') == 2
     # clicking the visible text toggles the switch: its label points at the input id
     for name in ("slot_limit_enabled", "cancel_cutoff_enabled"):
@@ -199,3 +199,13 @@ async def test_maintenance_refuses() -> None:
         text = await resp.text()
     assert resp.status == 503 and texts.MAINTENANCE in text
     assert service.saved == []
+
+
+async def test_save_button_waits_for_a_change_and_switches_sit_in_the_tile_heads() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(RulesService(), sessions) as client:
+        text = await (await client.get("/booking-rules", headers=headers)).text()
+    assert text.count('<div class="cardhead">') == 2
+    assert "data-save-on-change>Save booking rules</button>" in text
+    assert "disabled" not in text.split("Save booking rules")[0].rsplit("<button", 1)[1]

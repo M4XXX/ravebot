@@ -383,4 +383,29 @@
   each("textarea[data-placeholders]", bindPlaceholders);
   each("input[data-file]", bindFile);
   each("input[data-filter]", bindFilter);
+
+  // A save button marked data-save-on-change stays disabled until a field of its form
+  // differs from the loaded page. Without this script the button simply stays enabled.
+  function formState(form) {
+    return Array.prototype.map.call(form.elements, function (field) {
+      if (!field.name || field.type === "hidden") {
+        return "";
+      }
+      return field.name + "=" + (field.type === "checkbox" ? field.checked : field.value);
+    }).join("&");
+  }
+
+  each("[data-save-on-change]", function (button) {
+    var form = button.form;
+    if (!form) {
+      return;
+    }
+    var initial = formState(form);
+    function refresh() {
+      button.disabled = formState(form) === initial;
+    }
+    form.addEventListener("input", refresh);
+    form.addEventListener("change", refresh);
+    refresh();
+  });
 })();
