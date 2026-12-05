@@ -536,7 +536,10 @@ async def test_page_has_the_preview_card(store) -> None:
         text = await (await client.get("/discord-events", headers=headers)).text()
     card = text.split("<section class=\"card\" data-de-preview")[1]
     assert "white-space:pre-wrap" in card
-    assert "Preview with the next upcoming event, or sample data when there is none. Nothing is sent to Discord." in card
+    assert (
+        "Preview with the next upcoming event, or sample data when there is none. "
+        "Nothing is sent to Discord." in card
+    )
     for hook in ("data-de-pv-name", "data-de-pv-when", "data-de-pv-location",
                  "data-de-pv-description", "data-de-pv-problems"):
         assert hook in card

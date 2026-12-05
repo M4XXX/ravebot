@@ -47,7 +47,7 @@
   function showResult(data) {
     clear(resultBox);
     var warn = data.state === "unknown" || data.state === "not_member" ||
-      data.state === "guest_pending" ||
+      data.state === "guest_pending" || data.state === "already_dj" ||
       data.state === "invalid" || data.sees_channel === false;
     var row = el("div", warn ? "row warn" : "row");
     if (data.avatar) {

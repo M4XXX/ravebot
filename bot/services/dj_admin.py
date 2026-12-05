@@ -69,6 +69,7 @@ BAD_NAME_TEXT = (
 LOOKUP_FAILED_TEXT = "The Discord user name could not be checked; saved as a guest."
 LINK_FAILED_TEXT = "Saved. Linking to the Discord account failed and will be retried."
 GUEST_ONLY_TEXT = "A Discord user name can be stored only for a guest DJ."
+ALREADY_DJ_NOT_LINKED_TEXT = "Saved. @{name} is already a DJ, so the guest was not linked."
 _NAME_PATTERN = re.compile(r"[a-z0-9_.]{2,32}")
 
 
@@ -288,6 +289,7 @@ class DjAdminService:
         updates: dict[str, object] = {}
         warnings: tuple[str, ...] = ()
         link_to: Any = None  # the member a guest's new Discord user name belongs to
+        relink: Any = None  # the member a guest's unchanged Discord user name belongs to
         if "name" in fields:
             clean_name, err = check_name(fields["name"] or "")
             if err:
@@ -317,9 +319,12 @@ class DjAdminService:
                 wanted = normalize_discord_name(fields["discord_name"])
             except ValueError:
                 return DjResult(False, BAD_NAME_TEXT)
-            # An unchanged name is not looked up again: no Discord call on every save
             if wanted is not None and wanted != row.get("discord_name"):
                 link_to, _ = await self._find_member(wanted)
+            elif wanted is not None:
+                # The member of an unchanged name may have joined since: linked on save,
+                # as the event poll would (the Check on the edit page says so)
+                relink, _ = await self._find_member(wanted)
             updates["discord_name"] = wanted
         image, err = await self._logo(logo)
         if err:
@@ -359,6 +364,18 @@ class DjAdminService:
                     logger.exception("Linking guest DJ %s failed", dj_id)
                     warnings = (*warnings, LINK_FAILED_TEXT)
         notify_management(self._ctx)
+        if relink is not None:
+            username = str(updates["discord_name"])
+            relinked, note = await self._link_unchanged(dj_id, relink, username)
+            if note is not None:
+                warnings = (*warnings, note)
+            if relinked:
+                fresh = await get_dj_row(db, int(relink.id))
+                name = fresh["dj_name"] if fresh is not None else row["dj_name"]
+                await self._log(admin_name, "edited", name)
+                return DjResult(
+                    True, f"Saved {name} and linked the guest to @{username}.", warnings
+                )
         final_id = int(link_to.id) if linked else dj_id
         fresh = await get_dj_row(db, final_id)
         name = fresh["dj_name"] if fresh is not None else row["dj_name"]
@@ -371,6 +388,27 @@ class DjAdminService:
             )
         await sync_dj(self._ctx, dj_id)
         return DjResult(True, f"Saved {name}.", warnings)
+
+    async def _link_unchanged(
+        self, dj_id: int, member: Any, username: str
+    ) -> tuple[bool, str | None]:
+        """Link the saved guest ``dj_id`` to ``member`` (`_link`: a member who is already a
+        DJ is not merged and the admin log gets one note). (linked, warning or None)."""
+        db = self._ctx.db
+        assert db is not None
+        guest = await get_dj_row(db, dj_id)
+        if guest is None:
+            return False, None
+        try:
+            if await self._link({**guest, "discord_name": username}, member):
+                return True, None
+        except Exception:
+            # The edit is saved; the event poll (link_all_guests) tries again
+            logger.exception("Linking guest DJ %s failed", dj_id)
+            return False, LINK_FAILED_TEXT
+        if await get_dj_row(db, int(member.id)) is not None:
+            return False, ALREADY_DJ_NOT_LINKED_TEXT.format(name=username)
+        return False, None
 
     # --- linking a guest to the member with their Discord user name ---
 
@@ -543,10 +581,11 @@ class DjAdminService:
         """(The member of the home server with this account name or None, lookup failed).
 
         A failed lookup counts as not found: the DJ can still be saved (as a guest).
+        No home server to look in is a failed lookup.
         """
         guild = home_guild(self._bot)
         if guild is None:
-            return None, False
+            return None, True
         try:
             return await find_member_by_username(guild, name), False
         except Exception:

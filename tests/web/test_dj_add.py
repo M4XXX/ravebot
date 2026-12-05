@@ -1,4 +1,5 @@
 """Tests for the Discord check and the previews on the Add a DJ page."""
+import dataclasses
 import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -423,6 +424,29 @@ async def test_name_found_is_a_member_with_the_id(store) -> None:
     assert body["discord_id"] == str(UID) and body["name"] == "Nova"
     assert body["avatar"] == "https://cdn.discordapp.com/a.png"
     assert body["sees_channel"] is True and "#dj-booking" in body["text"]
+
+
+async def test_name_of_a_member_who_is_already_a_dj_will_not_be_linked(store) -> None:
+    service = CheckFake()
+    service.name_check = dataclasses.replace(service.check, already_dj=True)
+    _, body = await _check(service, discord_name="luna_dj")
+    assert body["state"] == "already_dj" and body["will_be"] is None
+    assert "already a DJ" in body["text"] and body["discord_id"] == str(UID)
+
+
+async def test_service_name_check_says_when_the_member_is_already_a_dj(store) -> None:
+    from unittest.mock import patch
+
+    from bot.web import service as service_mod
+
+    member = _member()
+    member.name = "luna_dj"
+    guild = _guild(member)
+    guild.members = [member]
+    for row, expected in (({"discord_user_id": UID}, True), (None, False)):
+        with patch.object(service_mod, "get_dj_row", new=AsyncMock(return_value=row)):
+            found = await AdminPageService(_ctx(), _bot(guild)).check_discord_name("luna_dj")
+        assert found.already_dj is expected
 
 
 async def test_name_not_found_is_a_pending_guest(store) -> None:

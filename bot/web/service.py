@@ -5,6 +5,7 @@ Backup import, rebuild and the upgrade import retry are serialised by bot/mainte
 no lock is added here. Every database read uses short pool calls; no connection is held
 across a long operation.
 """
+import dataclasses
 import datetime
 import logging
 import time
@@ -23,6 +24,7 @@ from bot.db import config as config_db
 from bot.db import events as db_events
 from bot.db import issues, outbox
 from bot.db.announcements import AnnouncementRule
+from bot.db.djs import get_dj_row
 from bot.db.issues import IssueRow
 from bot.db.outbox import OutboxStats
 from bot.guild import home_guild, home_guild_id
@@ -137,6 +139,7 @@ class DiscordCheck:
     info: UserInfo
     sees_channel: bool | None  # can see the DJ management channel; None: not a member / unknown
     channel_name: str | None
+    already_dj: bool = False  # name lookup only: this member is a DJ already
 
 
 @dataclass(frozen=True)
@@ -863,7 +866,20 @@ class AdminPageService:
         info = UserInfo(
             int(member.id), clean_name(member.display_name), _avatar_url(member), True
         )
-        return await self._member_check(guild, member, info)
+        found = await self._member_check(guild, member, info)
+        if await self._is_dj(info.user_id):
+            found = dataclasses.replace(found, already_dj=True)
+        return found
+
+    async def _is_dj(self, user_id: int) -> bool:
+        """Whether a DJ has this Discord user ID (False without a database or on error)."""
+        if self._ctx.db is None:
+            return False
+        try:
+            return await get_dj_row(self._ctx.db, user_id) is not None
+        except Exception:
+            logger.warning("Could not look up the DJ of a Discord user", exc_info=True)
+            return False
 
     async def _member_check(self, guild: Any, member: Any, info: UserInfo) -> DiscordCheck:
         """The check result for a member: can they see the DJ management channel."""

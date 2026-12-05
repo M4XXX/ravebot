@@ -32,6 +32,10 @@ NOT_MEMBER_TEXT = (
 NO_USER_TEXT = "No Discord user has this ID. It can still be saved."
 FAILED_TEXT = "The Discord user could not be checked now. Try again; the DJ can still be added."
 NO_SERVER = "this server"
+ALREADY_DJ_TEXT = (
+    "This member is already a DJ. A guest is not linked to them and a new DJ cannot be "
+    "added with this name."
+)
 PENDING_TEXT = (
     "No member with this name on this server. The DJ is saved as a guest and linked "
     "automatically when someone with this name joins."
@@ -39,7 +43,9 @@ PENDING_TEXT = (
 
 
 def _result(state: str, text: str, **extra: Any) -> web.Response:
-    will_be = {"guest": "Guest", "guest_pending": "Guest", "invalid": None}.get(
+    will_be = {
+        "guest": "Guest", "guest_pending": "Guest", "invalid": None, "already_dj": None
+    }.get(
         state, "Discord DJ"
     )
     body = {
@@ -81,6 +87,12 @@ def register(app: web.Application, service: Any) -> None:
             return _result("unknown", FAILED_TEXT)
         if found is None:
             return _result("guest_pending", PENDING_TEXT)
+        if found.already_dj:
+            info = found.info
+            return _result(
+                "already_dj", ALREADY_DJ_TEXT, name=info.name, avatar=info.avatar_url,
+                discord_id=str(info.user_id),
+            )
         return member_result(found, discord_id=str(found.info.user_id))
 
     async def post_check(request: web.Request) -> web.Response:
