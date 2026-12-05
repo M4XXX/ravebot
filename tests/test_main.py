@@ -491,7 +491,9 @@ async def test_startup_creates_and_loads_the_admin_registry() -> None:
 
     s = _Startup()
     s.config.admin_user_ids = frozenset({30, 10})
-    with patch("bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[7])) as lst:
+    with patch("bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[7])) as lst, \
+         patch("bot.services.admin_registry.load_defaults", AsyncMock(return_value={})), \
+         patch("bot.services.admin_registry.load_custom", AsyncMock(return_value={})):
         await s.run()
     lst.assert_awaited_once_with(s.pool)
     assert isinstance(s.ctx.admins, AdminRegistry)
@@ -504,7 +506,9 @@ async def test_startup_dm_goes_to_owners_plus_added_admins() -> None:
 
     s = _Startup()
     s.config.admin_user_ids = frozenset({30, 10})
-    with patch("bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[7])):
+    with patch("bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[7])), \
+         patch("bot.services.admin_registry.load_defaults", AsyncMock(return_value={})), \
+         patch("bot.services.admin_registry.load_custom", AsyncMock(return_value={})):
         await s.run()
     s.bot.guilds = []
     notify = AsyncMock()

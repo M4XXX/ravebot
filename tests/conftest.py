@@ -30,6 +30,15 @@ def no_stored_roles():
         yield
 
 
+def allow_all(registry: object) -> None:
+    """Mark the registry rights as loaded, every right allowed in the defaults (no database)."""
+    from bot.services.admin_rights import RIGHTS
+
+    registry._defaults = {r.key: True for r in RIGHTS}  # type: ignore[attr-defined]
+    registry._custom = {}  # type: ignore[attr-defined]
+    registry._rights_loaded = True  # type: ignore[attr-defined]
+
+
 def make_real_ctx(db: object = None) -> object:
     """Return a real BotContext so get_user_lock() works correctly.
 

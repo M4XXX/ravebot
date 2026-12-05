@@ -80,6 +80,25 @@ class TestAdminAccess:
         assert ctx.is_admin(9) and ctx.is_admin(2) and not ctx.is_admin(1)
         assert ctx.admin_ids() == [2, 9]
 
+    def test_can_without_registry_is_owner_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        ctx = BotContext(config=make_config(monkeypatch))
+        assert ctx.can(1, "setup") is True
+        assert ctx.can(3, "setup") is False
+
+    def test_can_with_registry_uses_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from bot.services.admin_registry import AdminRegistry
+        from tests.conftest import allow_all
+
+        ctx = BotContext(config=make_config(monkeypatch))
+        registry = AdminRegistry(frozenset({2}), None)
+        registry._added = [9]
+        ctx.admins = registry
+        assert ctx.can(2, "setup") is True
+        assert ctx.can(9, "setup") is False
+        allow_all(registry)
+        assert ctx.can(9, "setup") is True
+        assert ctx.can(1, "setup") is False
+
 
 class TestFlowLock:
     async def test_acquire_release_and_tokens(self) -> None:
@@ -202,3 +221,4 @@ def test_every_maintenance_start_is_counted() -> None:
     ctx.maintenance = "restore"
     ctx.maintenance = "restore again"  # set while paused: counted as well
     assert ctx.maintenance_starts == 3
+
