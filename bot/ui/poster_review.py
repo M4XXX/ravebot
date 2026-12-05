@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import disnake
 
+from bot.services.history import record_for_user
 from bot.ui import texts
 from bot.ui.gates import GatedView, _reply, refuse_in_maintenance, require_right
 
@@ -22,8 +23,12 @@ class PosterReviewView(GatedView):
         self.ctx = ctx
 
     async def _run(
-        self, inter: disnake.MessageInteraction, call: Callable[[Any], Awaitable[str]]
+        self,
+        inter: disnake.MessageInteraction,
+        call: Callable[[Any], Awaitable[str]],
+        done: str,
     ) -> None:
+        """`done` is the history summary start; the event name is added when it was done."""
         if await refuse_in_maintenance(inter, self.ctx):
             return
         if not await require_right(
@@ -41,6 +46,11 @@ class PosterReviewView(GatedView):
         except Exception:
             logger.exception("Poster review: button failed")
             text = texts.POSTER_ACTION_FAILED
+        subject = getattr(text, "subject", None)  # set only when the action was really done
+        if subject:
+            await record_for_user(
+                self.ctx, inter.author, "button:poster-review", f"{done} {subject}"
+            )
         try:
             await inter.followup.send(text, ephemeral=True)
         except disnake.HTTPException:
@@ -50,14 +60,26 @@ class PosterReviewView(GatedView):
         label="Accept", style=disnake.ButtonStyle.success, custom_id="poster:accept"
     )
     async def accept(self, button: disnake.ui.Button, inter: disnake.MessageInteraction) -> None:
-        await self._run(inter, lambda s: s.vote(inter.message.id, inter.author.id, "accept"))
+        await self._run(
+            inter,
+            lambda s: s.vote(inter.message.id, inter.author.id, "accept"),
+            "accepted the poster of",
+        )
 
     @disnake.ui.button(label="Block", style=disnake.ButtonStyle.danger, custom_id="poster:block")
     async def block(self, button: disnake.ui.Button, inter: disnake.MessageInteraction) -> None:
-        await self._run(inter, lambda s: s.vote(inter.message.id, inter.author.id, "block"))
+        await self._run(
+            inter,
+            lambda s: s.vote(inter.message.id, inter.author.id, "block"),
+            "blocked the poster of",
+        )
 
     @disnake.ui.button(
         label="New background", style=disnake.ButtonStyle.secondary, custom_id="poster:new"
     )
     async def new(self, button: disnake.ui.Button, inter: disnake.MessageInteraction) -> None:
-        await self._run(inter, lambda s: s.new_background(inter.message.id, inter.author.id))
+        await self._run(
+            inter,
+            lambda s: s.new_background(inter.message.id, inter.author.id),
+            "requested a new background for the poster of",
+        )

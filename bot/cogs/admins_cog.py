@@ -12,6 +12,7 @@ from bot.cogs import SERVER_ONLY
 from bot.cogs.admin import NotOwner, admin_command_check
 from bot.context import BotContext
 from bot.services.admin_management import AdminChange, AdminManagementService, clean_name
+from bot.services.history import record_for_user
 from bot.ui.embeds import _safe_dj_name
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,10 @@ class AdminsCog(commands.Cog):
     ) -> None:
         await inter.response.defer(ephemeral=True)
         change = await self.service.add(user.id, actor=_actor(inter))
+        if change.ok and change.name:
+            await record_for_user(
+                self.ctx, inter.author, "admins add", f"added admin {change.name}"
+            )
         await inter.followup.send(_answer(change, "Added"), ephemeral=True)
 
     @admins_base.sub_command(name="remove", description="Remove an added admin")
@@ -104,6 +109,10 @@ class AdminsCog(commands.Cog):
     ) -> None:
         await inter.response.defer(ephemeral=True)
         change = await self.service.remove(user.id, actor=_actor(inter))
+        if change.ok and change.name:
+            await record_for_user(
+                self.ctx, inter.author, "admins remove", f"removed admin {change.name}"
+            )
         await inter.followup.send(_answer(change, "Removed"), ephemeral=True)
 
     @admins_base.sub_command(name="list", description="Show the owners and added admins")

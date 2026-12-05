@@ -53,6 +53,7 @@ from bot.poster.template import Template, TemplateError, default_template, from_
 from bot.services import activation, poster_settings
 from bot.services.announcement_template import event_end
 from bot.services.fully_booked import is_fully_booked
+from bot.services.history import Reply
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.poster_backgrounds import BackgroundService
 from bot.services.poster_settings import PosterSettings
@@ -759,9 +760,12 @@ class PosterService:
             logger.exception("PosterService: vote on message %s failed", message_id)
             return texts.POSTER_ACTION_FAILED
         self._schedule_tick()
+        name = texts.event_name(event)  # the subject: the view records the stored vote
         if vote == "block":
-            return texts.POSTER_VOTE_BLOCKED
-        return texts.POSTER_VOTE_ACCEPTED if fresh else texts.POSTER_VOTE_ACCEPTED_OUTDATED
+            return Reply(texts.POSTER_VOTE_BLOCKED, name)
+        return Reply(
+            texts.POSTER_VOTE_ACCEPTED if fresh else texts.POSTER_VOTE_ACCEPTED_OUTDATED, name
+        )
 
     async def new_background(self, message_id: int, admin_id: int) -> str:
         """Render the newest version again with another background. Never raises."""
@@ -817,7 +821,7 @@ class PosterService:
             return texts.POSTER_NEW_BG_FAILED
         await self._close_reviews(event, _now(), await db_ann.list_posts(self.db, event.page_id))
         await self._post_missing(event, await self._management_channel(guild.id))
-        return texts.POSTER_NEW_BG_DONE
+        return Reply(texts.POSTER_NEW_BG_DONE, texts.event_name(event))
 
     # --- announcements ------------------------------------------------------
 

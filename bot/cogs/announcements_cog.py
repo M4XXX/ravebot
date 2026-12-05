@@ -1,6 +1,7 @@
 """Announcements cog: /announcements commands and the posting loop (admin only)."""
 import datetime
 import logging
+from typing import Literal
 
 import disnake
 from disnake.ext import commands, tasks
@@ -13,6 +14,7 @@ from bot.db import announcements as db_ann
 from bot.services import announcement_settings as settings
 from bot.services import poster_settings
 from bot.services.announcement_template import DEFAULT_TEMPLATES, GENERAL, START
+from bot.services.history import channel_text, record_for_user
 from bot.ui import texts
 from bot.ui.gates import refuse_in_maintenance
 from bot.ui.setup_options import parse_hhmm
@@ -136,8 +138,10 @@ class AnnouncementsCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
+        old_id = await self._old_channel(inter.guild_id)
         if channel is None:
             await settings.set_channel(require_db(self.ctx), inter.guild_id, None)
+            await self._record_channel(inter, old_id, None)
             await inter.followup.send(texts.ANNOUNCE_CHANNEL_CLEARED, ephemeral=True)
             return
         missing = missing_permissions(channel, inter.guild.me)  # type: ignore[union-attr]
@@ -147,7 +151,32 @@ class AnnouncementsCog(commands.Cog):
             )
             return
         await settings.set_channel(require_db(self.ctx), inter.guild_id, channel.id)
+        await self._record_channel(inter, old_id, channel.id)
         await inter.followup.send(texts.announce_channel_set(channel.mention), ephemeral=True)
+
+    async def _old_channel(self, guild_id: int) -> int | None | Literal["unknown"]:
+        """The stored channel before a change; "unknown" when it cannot be read (the
+        command still runs)."""
+        try:
+            return (await settings.load_settings(require_db(self.ctx), guild_id)).channel_id
+        except Exception:
+            logger.warning("announcements: reading the old channel failed", exc_info=True)
+            return "unknown"
+
+    async def _record_channel(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        old_id: int | None | Literal["unknown"],
+        new_id: int | None,
+    ) -> None:
+        if old_id == new_id:
+            return
+        await record_for_user(
+            self.ctx, inter.author, "announcements channel",
+            "changed the announcement channel",
+            old=None if old_id == "unknown" else channel_text(inter.guild, old_id),
+            new=channel_text(inter.guild, new_id),
+        )
 
     async def _switch(
         self, inter: disnake.ApplicationCommandInteraction, kind: str, state: str
@@ -166,6 +195,11 @@ class AnnouncementsCog(commands.Cog):
         db = require_db(self.ctx)
         before = await db_ann.list_rules(db, guild_id) if kind == GENERAL and on else []
         await settings.set_enabled(db, guild_id, kind, on)
+        await record_for_user(
+            self.ctx, inter.author, f"announcements {kind}",
+            f"switched the {kind} announcement {state}",
+            old="on" if was_on else "off", new=state,
+        )
         parts = [texts.announce_switch_changed(kind, on)]
         if kind == GENERAL and on and not before:
             after = await db_ann.list_rules(require_db(self.ctx), guild_id)
@@ -210,6 +244,12 @@ class AnnouncementsCog(commands.Cog):
         on = state == "on"
         current = await settings.load_settings(require_db(self.ctx), inter.guild_id)
         await settings.set_publish(require_db(self.ctx), inter.guild_id, on)
+        if current.publish != on:
+            await record_for_user(
+                self.ctx, inter.author, "announcements publish",
+                f"switched publishing announcements to following servers {state}",
+                old="on" if current.publish else "off", new=state,
+            )
         channel = (
             inter.guild.get_channel(current.channel_id)  # type: ignore[union-attr]
             if current.channel_id
@@ -234,7 +274,21 @@ class AnnouncementsCog(commands.Cog):
         assert inter.guild_id is not None and self.ctx.db is not None
         await inter.response.defer(ephemeral=True)
         on = state == "on"
+        was_on: bool | None = None  # None: the old state could not be read
+        try:
+            before = await poster_settings.load(
+                self.ctx.db, inter.guild_id, self.ctx.poster_intent
+            )
+            was_on = before.general if kind == GENERAL else before.start
+        except Exception:
+            logger.warning("announcements poster: reading the old state failed", exc_info=True)
         await poster_settings.set_kind(self.ctx.db, inter.guild_id, kind, on)
+        if was_on != on:
+            await record_for_user(
+                self.ctx, inter.author, "announcements poster",
+                f"switched attaching the poster to the {kind} announcement {state}",
+                old=None if was_on is None else ("on" if was_on else "off"), new=state,
+            )
         await inter.followup.send(texts.announce_poster_changed(kind, on), ephemeral=True)
 
     @announcements_base.sub_command_group(name="rule", description="When to post")
@@ -257,6 +311,10 @@ class AnnouncementsCog(commands.Cog):
             await inter.followup.send(problem, ephemeral=True)
             return
         rule = await db_ann.add_rule(self.ctx.db, inter.guild_id, days, _parse_time(time))  # type: ignore[arg-type]
+        await record_for_user(
+            self.ctx, inter.author, "announcements rule add",
+            f"added announcement rule {_line(rule)}",
+        )
         await inter.followup.send(texts.announce_rule_added(_line(rule)), ephemeral=True)
 
     @rule_group.sub_command(name="edit", description="Change a posting rule")
@@ -295,6 +353,21 @@ class AnnouncementsCog(commands.Cog):
         if saved is None:
             await inter.followup.send(texts.ANNOUNCE_RULE_NOT_FOUND, ephemeral=True)
             return
+        changed = [
+            (name, old, new)
+            for name, old, new in (
+                ("days before", str(stored.days_before), str(saved.days_before)),
+                ("time", _hhmm(stored.post_time), _hhmm(saved.post_time)),
+            )
+            if old != new
+        ]
+        if changed:
+            await record_for_user(
+                self.ctx, inter.author, "announcements rule edit",
+                f"changed {', '.join(c[0] for c in changed)} of announcement rule {_line(saved)}",
+                old=changed[0][1] if len(changed) == 1 else None,
+                new=changed[0][2] if len(changed) == 1 else None,
+            )
         await inter.followup.send(texts.announce_rule_edited(_line(saved)), ephemeral=True)
 
     @rule_group.sub_command(name="remove", description="Remove a posting rule")
@@ -307,9 +380,21 @@ class AnnouncementsCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
+        stored = next(
+            (
+                r
+                for r in await db_ann.list_rules(require_db(self.ctx), inter.guild_id)
+                if r.id == id
+            ),
+            None,
+        )
         if not await db_ann.delete_rule(require_db(self.ctx), inter.guild_id, id):
             await inter.followup.send(texts.ANNOUNCE_RULE_NOT_FOUND, ephemeral=True)
             return
+        await record_for_user(
+            self.ctx, inter.author, "announcements rule remove",
+            f"removed announcement rule {_line(stored) if stored else f'#{id}'}",
+        )
         await inter.followup.send(texts.announce_rule_removed(id), ephemeral=True)
 
     @staticmethod

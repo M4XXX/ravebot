@@ -25,6 +25,7 @@ from bot.db.dj_applications import APPROVED, CLOSED, DECLINED, OPEN, Application
 from bot.guild import home_guild
 from bot.services import activation, dj_apply_settings, roles
 from bot.services.dj_apply_settings import CLEAR_RIGHT, REVIEW_RIGHT, DjApplySettings
+from bot.services.history import Reply
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.ui import texts
 
@@ -175,7 +176,7 @@ class DjApplicationService:
                 await self._edit_review(
                     app, None, texts.dj_review_declined(admin_id), self.clear_view
                 )
-                return texts.DJ_REVIEW_DECLINED_REPLY
+                return Reply(texts.DJ_REVIEW_DECLINED_REPLY, self._applicant(app))
         except Exception:
             logger.exception("DjApplicationService: decision on message %s failed", message_id)
             return texts.DJ_APPLY_FAILED
@@ -221,7 +222,15 @@ class DjApplicationService:
                 return texts.DJ_REVIEW_ALREADY_DJ_REPLY
             return texts.DJ_REVIEW_ALREADY_DECIDED
         await self._edit_review(app, _name(member), texts.dj_review_accepted(admin_id), None)
-        return texts.dj_review_accepted_reply(app.user_id)
+        return Reply(
+            texts.dj_review_accepted_reply(app.user_id), _name(member) or self._applicant(app)
+        )
+
+    def _applicant(self, app: Application) -> str:
+        """The applicant's name for the history, "user <id>" when the member is not known."""
+        guild = self._guild()
+        member = guild.get_member(app.user_id) if guild is not None else None
+        return _name(member) or f"user {app.user_id}"
 
     async def _role_failed(self, app: Application, member: Any, reason: str) -> str:
         """The role could not be given: the review stays open and shows why."""
@@ -277,7 +286,7 @@ class DjApplicationService:
         guild = self._guild()
         member = guild.get_member(app.user_id) if guild is not None else None
         await self._edit_review(app, _name(member), texts.dj_review_cleared(admin_id), None)
-        return texts.DJ_REVIEW_CLEARED_REPLY
+        return Reply(texts.DJ_REVIEW_CLEARED_REPLY, _name(member) or f"user {app.user_id}")
 
     # --- members leaving ------------------------------------------------------------------
 

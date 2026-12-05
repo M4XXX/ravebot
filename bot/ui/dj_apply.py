@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import disnake
 
+from bot.services.history import record_for_user
 from bot.ui import texts
 from bot.ui.gates import GatedView, _reply, refuse_in_maintenance, require_right
 
@@ -18,8 +19,13 @@ async def _call(
     ctx: "BotContext",
     inter: disnake.MessageInteraction,
     call: Callable[[Any], Awaitable[str]],
+    record: tuple[str, str] | None = None,
 ) -> None:
-    """Defer, run the service call and answer privately; never raises."""
+    """Defer, run the service call and answer privately; never raises.
+
+    `record` is the history action key and the summary start of an admin decision; it is
+    recorded only when the service says whom the decision was about (it was really made).
+    """
     service = getattr(ctx, "dj_application_service", None)
     if service is None:
         await _reply(inter, texts.DJ_APPLY_UNAVAILABLE)
@@ -31,6 +37,9 @@ async def _call(
     except Exception:
         logger.exception("DJ application: button failed")
         text = texts.DJ_APPLY_FAILED
+    subject = getattr(text, "subject", None)
+    if record is not None and subject:
+        await record_for_user(ctx, inter.author, record[0], f"{record[1]} {subject}")
     try:
         await inter.followup.send(text, ephemeral=True)
     except disnake.HTTPException:
@@ -72,8 +81,12 @@ class ApplicationReviewView(GatedView):
             non_admin_text=texts.DJ_APPLY_ADMINS_ONLY,
         ):
             return
+        verb = "accepted" if accept else "declined"
         await _call(
-            self.ctx, inter, lambda s: s.decide(inter.message.id, inter.author.id, accept)
+            self.ctx,
+            inter,
+            lambda s: s.decide(inter.message.id, inter.author.id, accept),
+            ("button:dj-application-review", f"{verb} the DJ application of"),
         )
 
     @disnake.ui.button(
@@ -107,4 +120,9 @@ class ClearDeclineView(GatedView):
             non_admin_text=texts.DJ_APPLY_ADMINS_ONLY,
         ):
             return
-        await _call(self.ctx, inter, lambda s: s.clear(inter.message.id, inter.author.id))
+        await _call(
+            self.ctx,
+            inter,
+            lambda s: s.clear(inter.message.id, inter.author.id),
+            ("button:dj-application-clear", "cleared the decline of"),
+        )

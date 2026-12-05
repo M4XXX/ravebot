@@ -10,6 +10,7 @@ from bot.cogs.admin import AdminCog
 from bot.context import BotContext, require_db
 from bot.db import schedule_rules as db_rules
 from bot.services import activation
+from bot.services.history import record_for_user
 from bot.services.schedule import RuleConflict, ScheduleService
 from bot.services.schedule_rules import Field, Rule
 from bot.ui import texts
@@ -20,6 +21,14 @@ logger = logging.getLogger(__name__)
 
 ANCHOR_CHOICES = 25
 FIELDS: list[Field] = ["genre", "location"]
+
+
+def _every(n: int) -> str:
+    """`every event`, `every 2nd event`, `every 11th event`."""
+    if n == 1:
+        return "every event"
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"every {n}{suffix} event"
 
 
 class ScheduleCog(commands.Cog):
@@ -61,6 +70,14 @@ class ScheduleCog(commands.Cog):
     def _line(self, rule: Rule, labels: dict[datetime.date, str]) -> str:
         return texts.rule_line(
             rule.id, rule.field, rule.value, rule.every, self._label(labels, rule.anchor)
+        )
+
+    def _rule_text(self, rule: Rule, labels: dict[datetime.date, str]) -> str:
+        """What a rule sets, its value and which n-th event: `Genre "House" every 2nd event
+        from Rave Night · 05.12.2026`."""
+        return (
+            f'{texts.field_name(rule.field)} "{rule.value}" {_every(rule.every)}'
+            f" from {self._label(labels, rule.anchor)}"
         )
 
     async def _reply_after_change(
@@ -140,12 +157,18 @@ class ScheduleCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
+        before = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
         try:
             await self._service.set_default(inter.guild_id, field, value)  # type: ignore[arg-type]
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
         stored = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
+        if stored != before:
+            await record_for_user(
+                self.ctx, inter.author, "schedule default", f"changed the default {field}",
+                old=before, new=stored,
+            )
         await self._reply_after_change(
             inter, inter.guild_id, texts.default_set(field, stored), "schedule default"
         )
@@ -191,6 +214,10 @@ class ScheduleCog(commands.Cog):
             await inter.followup.send(str(exc), ephemeral=True)
             return
         labels = await self._anchor_labels(guild_id)
+        await record_for_user(
+            self.ctx, inter.author, "schedule rule add",
+            f"added rule #{added.id}: {self._rule_text(added, labels)}",
+        )
         await self._reply_after_change(
             inter, guild_id, texts.rule_added(self._line(added, labels)), "schedule rule add"
         )
@@ -283,6 +310,23 @@ class ScheduleCog(commands.Cog):
             await inter.followup.send(str(exc), ephemeral=True)
             return
         labels = await self._anchor_labels(guild_id)
+        changed = [
+            (name, old, new)
+            for name, old, new in (
+                ("value", stored.value, saved.value),
+                ("every", str(stored.every), str(saved.every)),
+                ("start", stored.anchor.isoformat(), saved.anchor.isoformat()),
+            )
+            if old != new
+        ]
+        if changed:
+            await record_for_user(
+                self.ctx, inter.author, "schedule rule edit",
+                f"changed {', '.join(c[0] for c in changed)} of rule #{saved.id}: "
+                f"{self._rule_text(saved, labels)}",
+                old=changed[0][1] if len(changed) == 1 else None,
+                new=changed[0][2] if len(changed) == 1 else None,
+            )
         await self._reply_after_change(
             inter, guild_id, texts.rule_edited(self._line(saved, labels)), "schedule rule edit"
         )
@@ -310,6 +354,11 @@ class ScheduleCog(commands.Cog):
         if not await self._service.remove_rule(inter.guild_id, stored.id):
             await inter.followup.send(texts.RULE_NOT_FOUND, ephemeral=True)
             return
+        await record_for_user(
+            self.ctx, inter.author, "schedule rule remove",
+            f"removed rule #{stored.id}: "
+            f"{self._rule_text(stored, await self._anchor_labels(inter.guild_id))}",
+        )
         await self._reply_after_change(
             inter, inter.guild_id, texts.rule_removed(stored.id), "schedule rule remove"
         )

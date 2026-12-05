@@ -51,6 +51,31 @@ async def record_for_user(ctx: Any, user: Any, action: str, summary: str, **kw: 
         logger.exception("History: recording %r failed", action)
 
 
+def channel_text(guild: Any, channel_id: int | None) -> str:
+    """`#name` of a channel for the history, "none" for no channel, `#<id>` if it is gone."""
+    if channel_id is None:
+        return "none"
+    channel = guild.get_channel(channel_id) if guild is not None else None
+    name = getattr(channel, "name", None)
+    return f"#{name}" if name else f"#{channel_id}"
+
+
+class Reply(str):
+    """A reply text of a review service that also says what the action was done to.
+
+    ``subject`` is set only when the action was really done (a vote stored, a decision
+    made): the view that shows the reply then records it. A refusal or a failure is a plain
+    text without a subject, so nothing is recorded. It behaves as the text everywhere else.
+    """
+
+    subject: str | None
+
+    def __new__(cls, text: str, subject: str | None = None) -> Reply:
+        obj = super().__new__(cls, text)
+        obj.subject = subject
+        return obj
+
+
 def shorten(value: object | None, limit: int = VALUE_LIMIT) -> str | None:
     """One line, stripped, never longer than ``limit``; a cut value ends with "..."."""
     if value is None:

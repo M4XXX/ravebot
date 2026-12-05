@@ -43,6 +43,7 @@ from bot.services import (
 )
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
 from bot.services.event_replenish import replenish_events
+from bot.services.history import record_for_user, shorten
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.outreach import parse_outreach_enabled
 from bot.services.schedule_rules import Rule
@@ -148,6 +149,41 @@ DJA_ENABLED_KEY = dj_apply_settings.ENABLED_KEY  # draft bool; the config key as
 DJA_CHANNEL_KEY = dj_apply_settings.CHANNEL_KEY  # optional; absent means not set
 DJA_REVIEW_KEY = dj_apply_settings.REVIEW_KEY  # draft bool; absent means on
 ROLE_KEYS = ("dj_role_id", "invites_role_id")
+
+# Draft key and the name the history shows, in the order the wizard asks for them.
+SETTING_LABELS: tuple[tuple[str, str], ...] = (
+    ("dj_channel", "DJ channel"),
+    ("log_channel", "log channel"),
+    ("dj_role_id", "DJ role"),
+    ("invites_role_id", "invites role"),
+    ("slots_per_event", "slots per event"),
+    ("default_start_time", "start time"),
+    ("slot_duration_minutes", "slot length"),
+    ("event_schedule_enabled", "event schedule"),
+    ("event_interval_days", "event interval"),
+    ("first_event_date", "first event date"),
+    ("event_lookahead_count", "events planned ahead"),
+    ("default_genre", "default genre"),
+    ("default_location", "default location"),
+    ("rules", "schedule rules"),
+    ("timezone", "time zone"),
+    ("outreach_enabled", "invites"),
+    ("outreach_days_before", "invite days before"),
+    ("outreach_cooldown_hours", "invite interval"),
+    ("management_channel", "management channel"),
+    ("announcement_channel", "announcement channel"),
+    ("poster_enabled", "posters"),
+    ("poster_channel", "poster channel"),
+    ("discord_events_enabled", "Discord events"),
+    ("dj_apply_enabled", "DJ applications"),
+    ("dj_apply_channel", "DJ application channel"),
+    ("dj_apply_review", "DJ application review"),
+    ("slot_limit_enabled", "slot limit"),
+    ("slot_limit_max", "slot limit size"),
+    ("cancel_cutoff_enabled", "cancel cutoff"),
+    ("cancel_cutoff_minutes", "cancel cutoff minutes"),
+)
+SUMMARY_NAMES_LIMIT = 100
 
 _REQUIRED_PERMISSIONS = (("send_messages", "Send Messages"), ("embed_links", "Embed Links"))
 
@@ -1867,6 +1903,69 @@ async def _write_all(db: Any, guild_id: int, data: dict[str, Any]) -> None:
     set_timezone(v["timezone"])
 
 
+def _comparable(key: str, value: Any) -> Any:
+    """A value of a draft or of stored data as it is compared for the history."""
+    if key == "rules":
+        return sorted(
+            (r.get("field"), r.get("value"), r.get("every"), r.get("anchor"))
+            for r in (value or [])
+        )
+    if isinstance(value, bool):
+        return value
+    return value if value not in ("", None) else None
+
+
+def _changed_settings(before: dict[str, Any], data: dict[str, Any]) -> list[str]:
+    """The names of the settings the draft would change from the stored data `before`.
+
+    A key the draft does not carry (a draft from an older wizard) is left alone, except
+    the optional channels: a missing one means off.
+    """
+    after = values(data)
+    optional = (MGMT_KEY, ANN_KEY, POSTER_CHANNEL_KEY, DJA_CHANNEL_KEY)
+    dja_on = bool(data.get(DJA_ENABLED_KEY)) and not _dja_missing(data)
+    names: list[str] = []
+    for key, label in SETTING_LABELS:
+        if key == DJA_ENABLED_KEY:
+            new: Any = dja_on
+        elif key in after:
+            new = after[key]
+        elif key in data:
+            new = data[key]
+        elif key in optional:
+            new = None
+        else:
+            continue
+        if _comparable(key, before.get(key)) != _comparable(key, new):
+            names.append(label)
+    return names
+
+
+def _setup_summary(names: list[str]) -> str:
+    listed = shorten(", ".join(names), SUMMARY_NAMES_LIMIT)
+    return f"changed {len(names)} setting(s) in the setup wizard: {listed}"
+
+
+async def _record_setup(
+    ctx: "BotContext", inter: Any, before: dict[str, Any] | None, data: dict[str, Any]
+) -> None:
+    """One history entry for a wizard save or activation that changed settings."""
+    if before is None:
+        return
+    names = _changed_settings(before, data)
+    if names:
+        await record_for_user(ctx, inter.author, "setup", _setup_summary(names), count=len(names))
+
+
+async def _stored_before(ctx: "BotContext", guild_id: int) -> dict[str, Any] | None:
+    """The stored settings as draft data, for the history; None when they cannot be read."""
+    try:
+        return await prefilled_data(_db(ctx), guild_id)
+    except Exception:
+        logger.warning("Setup wizard: could not read the stored settings", exc_info=True)
+        return None
+
+
 def _grid_changed(data: dict[str, Any]) -> bool:
     """Whether the interval or the first date differ from the stored ones."""
     v = values(data)
@@ -1973,6 +2072,7 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
             # An explicit "false" first: a failure below must not leave a half-written
             # setup that the legacy rule (both channels stored) would count as active.
             await db_config.set_value(db, guild_id, activation.ACTIVE_KEY, "false")
+            before = await _stored_before(ctx, guild_id)
             await _apply_management_backfill(ctx, draft.data, "new")
             await _write_all(db, guild_id, draft.data)
             await _store_draft_schedule(db, guild_id, draft.data, rules)
@@ -1986,6 +2086,7 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
             logger.exception("Setup wizard: activation failed")
             await _private(inter, texts.SETUP_ERROR)
             return
+        await _record_setup(ctx, inter, before, draft.data)
         await inter.edit_original_message(
             content=texts.setup_active_message(
                 created, posted, f"<#{draft.data['dj_channel']}>"
@@ -2089,6 +2190,7 @@ async def save_from_draft(ctx: "BotContext", inter: Any) -> None:
             await _private(inter, refusal)
             return
         try:
+            before = await _stored_before(ctx, guild_id)
             await _apply_management_backfill(ctx, draft.data, "new")
             await _write_all(_db(ctx), guild_id, draft.data)
             await _store_draft_schedule(_db(ctx), guild_id, draft.data, rules)
@@ -2100,6 +2202,7 @@ async def save_from_draft(ctx: "BotContext", inter: Any) -> None:
             logger.exception("Setup wizard: saving failed")
             await _private(inter, texts.SETUP_ERROR)
             return
+        await _record_setup(ctx, inter, before, draft.data)
         await inter.edit_original_message(
             content=texts.SETUP_SAVED + _dja_note(draft.data), view=None
         )
