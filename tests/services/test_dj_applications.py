@@ -832,3 +832,14 @@ def test_context_has_the_service_field() -> None:
     ctx = make_real_ctx()
     assert ctx.dj_application_service is None  # type: ignore[attr-defined]
     assert any(f.name == "dj_application_service" for f in dataclasses.fields(ctx))  # type: ignore[arg-type]
+
+
+async def test_raw_delete_listeners_forward_to_on_messages_deleted(env) -> None:
+    env.service.on_messages_deleted = AsyncMock()
+    await env.service.on_raw_message_delete(SimpleNamespace(channel_id=7, message_id=9))
+    env.service.on_messages_deleted.assert_awaited_with(7, [9])
+    await env.service.on_raw_bulk_message_delete(
+        SimpleNamespace(channel_id=7, message_ids={1, 2})
+    )
+    channel, ids = env.service.on_messages_deleted.await_args.args
+    assert channel == 7 and sorted(ids) == [1, 2]

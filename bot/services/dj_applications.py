@@ -469,6 +469,14 @@ class DjApplicationService:
         except Exception:
             logger.info("DjApplicationService: old Apply message %s not deleted", message_id)
 
+    async def on_raw_message_delete(self, payload: Any) -> None:
+        """Listener adapter for on_raw_message_delete."""
+        await self.on_messages_deleted(payload.channel_id, [payload.message_id])
+
+    async def on_raw_bulk_message_delete(self, payload: Any) -> None:
+        """Listener adapter for on_raw_bulk_message_delete."""
+        await self.on_messages_deleted(payload.channel_id, list(payload.message_ids))
+
     async def on_messages_deleted(self, channel_id: int, message_ids: list[int]) -> None:
         """Listener (single and bulk raw deletes): a deleted Apply message is posted
         again, a deleted review of an open application too. Deletes in any other

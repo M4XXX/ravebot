@@ -77,6 +77,8 @@ _DJ_RIGHTS = (
     _c("list all djs", "List all DJs", _DJS),
     _c("dj add", "Add a DJ", _DJS),
     _c("dj edit", "Edit a DJ", _DJS),
+    _b("button:dj-application-review", "Review DJ applications: accept, decline", _DJS),
+    _b("button:dj-application-clear", "Clear a declined DJ application", _DJS),
     _c(
         "dj remove",
         "Remove a DJ",
@@ -125,6 +127,8 @@ OWNER_ONLY_COMMANDS: frozenset[str] = frozenset({"admins add", "admins remove", 
 # applying.
 BUTTON_RIGHTS: dict[str, str] = {
     "bot.ui.poster_review.PosterReviewView": "button:poster-review",
+    "bot.ui.dj_apply.ApplicationReviewView": "button:dj-application-review",
+    "bot.ui.dj_apply.ClearDeclineView": "button:dj-application-clear",
     "bot.ui.management_lineup.ManagementInfoView": "button:lineup-info",
     "bot.ui.log_reply.ReplyModal": "button:log-reply",
     "bot.ui.log_reply.LogReplyView": "button:log-reply",

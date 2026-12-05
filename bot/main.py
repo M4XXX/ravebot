@@ -439,6 +439,24 @@ async def main() -> None:
         "on_guild_channel_delete",
     ):
         bot.add_listener(getattr(ctx.poster_service, event_name), event_name)
+    # DJ applications: Apply message, review messages and the Accept, Decline, Clear buttons
+    from bot.services.dj_applications import DjApplicationService
+    from bot.ui.dj_apply import ApplicationReviewView, ApplyView, ClearDeclineView
+
+    dj_apply_view = ApplyView(ctx)
+    dj_review_view = ApplicationReviewView(ctx)
+    dj_clear_view = ClearDeclineView(ctx)
+    for persistent_view in (dj_apply_view, dj_review_view, dj_clear_view):
+        bot.add_view(persistent_view)  # persistent: the buttons work after restarts
+    ctx.dj_application_service = DjApplicationService(
+        ctx, bot, dj_review_view, dj_apply_view, dj_clear_view
+    )
+    for event_name, listener in (
+        ("on_raw_message_delete", ctx.dj_application_service.on_raw_message_delete),
+        ("on_raw_bulk_message_delete", ctx.dj_application_service.on_raw_bulk_message_delete),
+        ("on_member_remove", ctx.dj_application_service.member_left),
+    ):
+        bot.add_listener(listener, event_name)
     from bot.services.schedule import ScheduleService
 
     ctx.schedule_service = ScheduleService(ctx)
@@ -538,6 +556,14 @@ async def main() -> None:
                     logger.warning("Could not post the missing Notion databases", exc_info=True)
             await post_upgrade_result(ctx)
             await post_rebuild_result(ctx)
+            # Post or repair the Apply message and the review messages; never raises
+            dj_applications = ctx.dj_application_service
+            if dj_applications is not None:
+                for step in (dj_applications.sync_apply_message, dj_applications.reconcile):
+                    try:
+                        await step()
+                    except Exception:
+                        logger.warning("DJ applications: startup step failed", exc_info=True)
 
     install_stop_handlers(bot)
     runner = await start_admin_page(ctx, bot)

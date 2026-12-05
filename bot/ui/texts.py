@@ -1960,6 +1960,7 @@ DJ_APPLY_ROLE_FAILED = (
     "Please try again later."
 )
 DJ_APPLY_FAILED = "Sorry, that did not work. Please try again."
+DJ_APPLY_ADMINS_ONLY = "Only bot admins can review DJ applications."
 
 # The review message in the DJ management channel
 DJ_REVIEW_QUESTION = "Should this member get the DJ role?"
