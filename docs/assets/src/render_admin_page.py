@@ -1,7 +1,7 @@
 """Write admin page views with sample data to HTML files (for the README screenshots).
 
 Run from the repository root:
-    uv run python docs/assets/src/render_admin_page.py DASHBOARD.html SCHEDULE.html
+    uv run python docs/assets/src/render_admin_page.py DASHBOARD.html SCHEDULE.html RIGHTS.html
 """
 import datetime
 import sys
@@ -18,6 +18,8 @@ from bot.web.overview import (
     build_tiles,
     render_overview,
 )
+from bot.services.admin_rights import RIGHT_KEYS
+from bot.web.admin_rights_page import render_admin_rights
 from bot.web.pages import render_schedule
 from bot.web.schedule_page import RuleView, ScheduleOverview
 from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus, UserInfo
@@ -113,6 +115,12 @@ schedule = render_schedule(
     ActionResult(True, "The rule was added."),
 )
 
-for path, html in zip(sys.argv[1:3], (dashboard, schedule), strict=True):
+defaults = dict.fromkeys(RIGHT_KEYS, True)
+custom = dict(defaults)
+for key in ("setup", "schedule default", "schedule apply", "cancel event", "dj remove", "announcements channel"):
+    custom[key] = False
+rights = render_admin_rights(rows[1], custom, defaults, "preview")
+
+for path, html in zip(sys.argv[1:4], (dashboard, schedule, rights), strict=True):
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(html)

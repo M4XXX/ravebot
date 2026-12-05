@@ -93,6 +93,10 @@ PostgreSQL is the source of truth. Every change is written there first and the D
     <td width="50%" valign="top"><b>Schedule on the admin page: editable settings, defaults, rules, next events</b><br><img src="docs/assets/admin-schedule.png" alt="Schedule page of the admin page"></td>
     <td width="50%" valign="top"><b>Event poster for a fully booked event</b><br><img src="docs/assets/poster.jpg" alt="Event poster with the lineup of six DJs"></td>
   </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Per-admin command rights: one switch per command</b><br><img src="docs/assets/admin-rights.png" alt="Rights page of one admin with a switch per command"></td>
+    <td width="50%" valign="top"></td>
+  </tr>
 </table>
 
 <sub>The screenshots show the real texts and layouts, rendered from the sources in <code>docs/assets/src</code>. The poster is drawn by the bot's own poster renderer with sample DJs and a generated background.</sub>
@@ -237,13 +241,13 @@ Every release publishes a new image to GitHub Container Registry and a GitHub re
 | You want | Set the repository to | Update by |
 |---|---|---|
 | Always the newest release | `ghcr.io/m4xxx/ravebot:latest` | Unraid **Docker** tab → **Check for Updates** → **apply update** |
-| A fixed version | `ghcr.io/m4xxx/ravebot:1.3.1` | Change the version number in the container and **Apply** |
+| A fixed version | `ghcr.io/m4xxx/ravebot:1.4.0` | Change the version number in the container and **Apply** |
 
 The database updates itself: migrations run at every start. Read the [release notes](https://github.com/M4XXX/ravebot/releases) before you update. To go back to an older version, undo the database changes with the newer image first: see [Going back to an older version](docs/user-guide.md#going-back-to-an-older-version).
 
 **Updating from a version that kept its data in Notion (1.1 and older):** map the backup folder first (see step 4). The first start saves a safety backup and copies events, slots and DJs from Notion into PostgreSQL once. Booking and edits are paused until that worked. If it fails (for example two events with the same title in Notion), the log channel says why: fix it in Notion, then press **Retry the import from Notion** on the admin page or restart the bot.
 
-**Making a release (maintainers):** `scripts/release.sh 1.3.0` bumps the version, closes the changelog section, commits and tags. Then `git push origin main v1.3.0` starts the build. A version with a suffix such as `1.3.0-rc1` becomes a pre-release. Details are in the [developer guide](docs/developer-guide.md#7-automated-releases).
+**Making a release (maintainers):** `scripts/release.sh 1.4.0` bumps the version, closes the changelog section, commits and tags. Then `git push origin main v1.4.0` starts the build. A version with a suffix such as `1.3.0-rc1` becomes a pre-release. Details are in the [developer guide](docs/developer-guide.md#7-automated-releases).
 
 ---
 
@@ -253,7 +257,7 @@ Set `ADMIN_PAGE_PASSWORD` and open `http://YOUR-SERVER:PORT/`.
 
 The landing page shows the server, a checklist of the bot's permissions and a tile with a status line for every area. Each area has its own page with a back link at the top and a **Back** button at the bottom.
 
-- **Admins:** add admins by Discord user ID, remove them again, see who can use the commands. Admins added there can use every admin command.
+- **Admins:** add admins by Discord user ID, remove them again, see who can use the commands. Each added admin has an **Edit** button with one switch per command (owners can always do everything); a **Default rights** tile covers admins without custom rights.
 - **DJs:** search the list, add, edit and remove DJs, also guests without Discord, with logo upload. Enter either a Discord user ID or the unique Discord user name (never both); **Check** asks Discord whether the member is on the server. A name that is not on the server is saved as a guest and linked automatically when that member joins. Live previews show the DJ on the poster and in the lineup post.
 - **Schedule:** switch scheduled events on or off, change the interval, the first date (date picker) and the number of future events (a new interval or first date shows its effects and rule conflicts first, with a choice per conflict or *Resolve all: keep the earlier rule*), set the default genre and location, add, edit and remove rules, edit genre, location and note of upcoming events, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
 - **Event overview:** all upcoming events in one table (date, event, status, genre, location, one column per slot with its time, notes), hand-made events in a second table. Click an open slot to book a DJ from a searchable list, a DJ name to see the DJ's bookings and cancel the booking, or the status to cancel the whole event like `/cancel event`. **Show past events** and **Soonest first** / **Latest first** are remembered in the browser; past events are read only.

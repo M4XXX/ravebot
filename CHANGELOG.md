@@ -6,23 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+TL;DR: owners can now switch every admin command on or off per admin, and the admin page, posters and Discord events got a round of polish.
+
 ### Added
 
-- Admin rights: owners choose per added admin which commands they may use. Each added admin on the admin page has an **Edit** button with one switch per command, grouped, with **all on** and **all off** per group and **Use defaults**. A **defaults** tile at the bottom of the page applies live to admins without their own set. Buttons follow the right of their command, owners keep everything, and `/admins` stays owner-only. Sensitive rights are marked. Existing admins keep every right until you change them; new commands start off for admins and show as "new". A blocked admin is told to ask an owner. Restoring an older backup resets the rights to all on and the admin log says so. Migration `0029`.
-- Admin page, DJs: **Add a DJ** and **Edit a DJ** take the Discord user ID or the Discord user name (the unique `@name`), not both; typing in one input disables the other. **Check** with a name looks the name up among the server's members. A name that is not on the server saves the DJ as a guest with the name stored; the guest becomes a normal DJ (same bookings) when that member joins and, for a join the bot missed, on the next event poll (within five minutes). If the member is already a DJ, nothing is merged and the admin log gets one note. The edit page of a waiting guest shows the stored name. Migration `0028`.
-- Admin page, Schedule: the Schedule tile is a form with the scheduled-events switch, interval, first date (date picker) and events kept ready. A change of the switch or of the kept-ready count is saved at once. A change of interval or first date opens a confirmation step that lists the rules that move, the upcoming events that are not on the new grid (they stay as they are) and the events that will be created, and stores nothing until you press **Apply changes**. When two rules would hit the same event, you choose per conflict which rule to keep (the other is removed) or press **Resolve all: keep the earlier rule**. After applying, the upcoming-events review page lists the events whose genre or location changes. It uses the same logic as `/setup`.
-- Admin page, Discord events: a **Preview** tile shows a mock Discord event (cover placeholder, date and time, location, name, description) and follows the description template while you type, before saving. It uses the real renderer with the next upcoming event, or sample data when there is none; nothing is sent to Discord.
-- Discord events: the bot can add every fully booked event to the server's Events tab as a Discord scheduled event with time, location, a description from a template and, once the poster is approved, the poster picture as cover. It follows changes of the event and the lineup and is deleted when the event is canceled. Off by default; switch it on in `/setup` or on the new **Discord events** page of the admin page, which also holds the description template (check and preview with the 1000-character Discord limit, save, reset to default). The landing page lists the server-wide **Create Events** permission and a **Discord events** tile.
-- Event posters: compact **Event posters** card on the admin page. Poster editor: lineup parts (time, name, genre, logo) placed and aligned independently, time colours along the lineup, divider lines and frames, glow, drop shadow and gradient effects. Existing templates and posters are unchanged.
-- Poster images: up to 20 named images per server on the Poster page; up to 10 image elements per template; the title can show an image and falls back to its text when the image is missing. Removing a used image names the template parts that used it. Existing templates and posters are unchanged.
-- Poster presets: a **Preset** selector above the element editor with five built-in layouts (Logo column, Centred columns, Time and genre, Framed boxes, Standard) and up to 20 of your own presets per server (**Save as preset**, **Update preset**, **Delete preset**). The editor shows **Based on** with a **Modified** marker and **Reset to preset**. Choosing, saving or resetting a preset changes no poster until the template is saved and confirmed; image choices are not stored in presets. Existing templates and posters are unchanged.
+- Admin rights: each added admin has an **Edit** button with one switch per command (grouped, all on / all off); a **Default rights** tile at the bottom of the Admins page applies to admins without custom rights. Owners can always do everything, `/admins` stays owner-only, new commands start off. Migration `0029`
+- Admin page: editable Schedule and Defaults tiles, DJ lookup by Discord user name, Discord scheduled events with a live preview
+- Event posters: drag and drop editor, five presets, up to 20 named images per server
+- Discord events: fully booked events can appear in the server's Events tab
 
 ### Changed
 
-- Admin page: on/off options are switches (as on the Poster page) on **Booking rules** (slot limit, cancellation cutoff), **Announcements** (general, start, publish) and **Discord events**. The Booking rules and Announcements switches are saved with their Save button; the Discord events switch applies at once and needs JavaScript. If the change is refused, the switch goes back and the page shows the reason.
-- Admin page, Schedule: the defaults tile shows genre and location side by side with **Save** at the right; the Schedule tile's **Save** sits at the right of the future events input.
-- Admin page, Poster: leaving the page through a link with unsaved template changes opens a dialog (Discard changes / Cancel / Save changes to template) instead of the browser's warning; closing the tab or reloading still shows the browser's warning.
-- Admin page, Announcements: the current channel is shown beside the Channel ID input.
+- Admin page: on/off options are switches; the poster page asks before you leave with unsaved changes (Discard changes / Cancel / Save changes to template)
+- Python 3.15.2 base image; CI uses setup-uv 10.4.1
 
 ## [1.3.1] - 2026-12-02
 

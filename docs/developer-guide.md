@@ -444,7 +444,7 @@ Releases are built by GitHub Actions (see [section 7](#7-automated-releases)). B
 
 The Dockerfile uses a two-stage build:
 - **`builder` stage** - installs `uv` and resolves all runtime dependencies into `.venv`
-- **`runtime` stage** - `python:3.15.1-slim` with `.venv` copied in, running as non-root user `ravebot`. The base images and the uv image are pinned to exact versions so a release build is repeatable; Dependabot proposes updates
+- **`runtime` stage** - `python:3.15.2-slim` with `.venv` copied in, running as non-root user `ravebot`. The base images and the uv image are pinned to exact versions so a release build is repeatable; Dependabot proposes updates
 - **CMD**: `python -m bot.main`
 
 ```bash
