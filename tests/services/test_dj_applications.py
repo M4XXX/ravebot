@@ -111,10 +111,13 @@ class FakeMember:
         self.roles: list = []
         self.add_error: Exception | None = None
         self.add_calls: list[str] = []
+        self.on_add = None  # runs while Discord gives the role
 
     async def add_roles(self, role, reason: str | None = None) -> None:
         self.add_calls.append(reason or "")
         await asyncio.sleep(0)  # Discord round trip: a parallel decision may run now
+        if self.on_add is not None:
+            self.on_add()
         if self.add_error is not None:
             raise self.add_error
         self.roles.append(role)
@@ -283,7 +286,7 @@ class Env:
         self.apply_view = object()
         self.clear_view = object()
         self.service = DjApplicationService(
-            self.ctx, self.bot, self.review_view, self.apply_view, clear_view=self.clear_view
+            self.ctx, self.bot, self.review_view, self.apply_view, self.clear_view
         )
 
     def member(self, user_id: int = APPLICANT, name: str = "Applicant") -> FakeMember:
@@ -490,6 +493,29 @@ async def test_decline_blocks_a_later_apply(env) -> None:
     assert review.last["view"] is env.clear_view
     assert await env.service.apply(member) == texts.DJ_APPLY_DECLINED
     assert len(env.reviews) == 1
+
+
+async def test_declined_review_gets_the_clear_view(env) -> None:
+    _, review = await _applied(env)
+    await env.service.decide(review.id, ADMIN, False)
+    assert review.edits[-1]["view"] is env.clear_view
+    assert env.clear_view is not None
+
+
+def test_clear_view_is_required(env) -> None:
+    with pytest.raises(TypeError):
+        DjApplicationService(env.ctx, env.bot, env.review_view, env.apply_view)  # type: ignore[call-arg]
+
+
+async def test_accept_reports_already_dj_when_the_row_closed_meanwhile(env) -> None:
+    member, review = await _applied(env)
+    app_id = env.repo.of(APPLICANT)[0]["id"]
+
+    def closed_by_a_press() -> None:
+        env.repo.rows[app_id]["status"] = "closed"
+
+    member.on_add = closed_by_a_press
+    assert await env.service.decide(review.id, ADMIN, True) == texts.DJ_REVIEW_ALREADY_DJ_REPLY
 
 
 async def test_own_application_is_refused(env) -> None:
@@ -722,8 +748,29 @@ async def test_deleted_apply_message_event_recreates_it(env) -> None:
     await env.service.sync_apply_message()
     first = env.channels[APPLY].sent[0]
     env.channels[APPLY].deleted.add(first.id)
-    await env.service.on_messages_deleted([first.id])
+    await env.service.on_messages_deleted(APPLY, [first.id])
     assert len(env.channels[APPLY].alive) == 1
+
+
+async def test_deleted_review_event_reposts_it(env) -> None:
+    _, review = await _applied(env)
+    env.channels[MGMT].deleted.add(review.id)
+    await env.service.on_messages_deleted(MGMT, [123, review.id])  # bulk form
+    assert len(env.reviews) == 1 and env.reviews[0].id != review.id
+
+
+async def test_deletes_in_other_channels_are_ignored(env, monkeypatch) -> None:
+    await env.service.sync_apply_message()
+    first = env.channels[APPLY].sent[0]
+    env.channels[APPLY].deleted.add(first.id)
+    lookups = []
+
+    async def by_message(pool, message_id):
+        lookups.append(message_id)
+
+    monkeypatch.setattr(db_apps, "by_message", by_message)
+    await env.service.on_messages_deleted(12345, [first.id])
+    assert lookups == [] and env.channels[APPLY].alive == []
 
 
 # --- reconcile -------------------------------------------------------------------------

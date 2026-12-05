@@ -1941,10 +1941,13 @@ def discord_event_cover_refused(name: str) -> str:
 # The Apply message in the application channel
 DJ_APPLY_MESSAGE = (
     "**Become a DJ**\n"
-    "Want to play at our raves? Press **Apply as DJ**. An organizer looks at your "
-    "application, and once you get the DJ role I send you a DM to set up your DJ profile."
+    "Want to play at our raves? Press **Apply as DJ**. Once you have the DJ role, I send "
+    "you a DM to set up your DJ profile."
 )
 DJ_APPLY_BUTTON = "Apply as DJ"
+# What could not be posted (admin log entry about a channel)
+DJ_APPLY_MESSAGE_LABEL = "Apply as DJ message"
+DJ_REVIEW_LABEL = "DJ application review"
 # Private replies to a press of Apply as DJ
 DJ_APPLY_IN_REVIEW = "Thanks! Your application is in review. You get a DM once it is accepted."
 DJ_APPLY_ALREADY_DJ = "You already have the DJ role."
@@ -2039,9 +2042,6 @@ def log_dj_apply_role_failed(user_id: int, reason: str) -> str:
 
 def log_dj_apply_cleared(user_id: int) -> str:
     return f"The decline of <@{user_id}> was cleared on the admin page. They can apply again."
-
-DJ_APPLY_MESSAGE_LABEL = "Apply as DJ message"
-DJ_REVIEW_LABEL = "DJ application review"
 
 
 def dj_apply_channel_problem(channel_id: int, what: str) -> str:

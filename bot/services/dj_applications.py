@@ -21,7 +21,7 @@ import disnake
 
 from bot.db import config as db_config
 from bot.db import dj_applications as db_apps
-from bot.db.dj_applications import APPROVED, DECLINED, OPEN, Application
+from bot.db.dj_applications import APPROVED, CLOSED, DECLINED, OPEN, Application
 from bot.guild import home_guild
 from bot.services import activation, dj_apply_settings, roles
 from bot.services.dj_apply_settings import CLEAR_RIGHT, REVIEW_RIGHT, DjApplySettings
@@ -45,7 +45,7 @@ class DjApplicationService:
         bot: Any,
         review_view: Any,
         apply_view: Any,
-        clear_view: Any = None,
+        clear_view: Any,
     ) -> None:
         self.ctx = ctx
         self.bot = bot
@@ -211,6 +211,10 @@ class DjApplicationService:
         if reason is not None:
             return await self._role_failed(app, member, reason)
         if not await db_apps.decide(self.db, app.id, APPROVED, admin_id):
+            # Closed meanwhile (an Apply press or reconcile saw the role): already a DJ
+            now = await db_apps.get(self.db, app.id)
+            if now is not None and now.status == CLOSED:
+                return texts.DJ_REVIEW_ALREADY_DJ_REPLY
             return texts.DJ_REVIEW_ALREADY_DECIDED
         await self._edit_review(app, _name(member), texts.dj_review_accepted(admin_id), None)
         return texts.dj_review_accepted_reply(app.user_id)
@@ -465,14 +469,22 @@ class DjApplicationService:
         except Exception:
             logger.info("DjApplicationService: old Apply message %s not deleted", message_id)
 
-    async def on_messages_deleted(self, message_ids: list[int]) -> None:
-        """Listener: a deleted Apply message is posted again, a deleted review of an
-        open application too. Never raises."""
+    async def on_messages_deleted(self, channel_id: int, message_ids: list[int]) -> None:
+        """Listener (single and bulk raw deletes): a deleted Apply message is posted
+        again, a deleted review of an open application too. Deletes in any other
+        channel than the application or management channel are ignored. Never raises."""
         try:
             guild = self._guild()
             if guild is None:
                 return
             settings = await dj_apply_settings.load(self.db, guild.id)
+            watched = {
+                settings.channel_id,
+                settings.message[0] if settings.message is not None else None,
+                await self._management_channel(guild.id),
+            }
+            if channel_id not in watched:
+                return
             if settings.message is not None and settings.message[1] in message_ids:
                 await self.sync_apply_message()
             for message_id in message_ids:
