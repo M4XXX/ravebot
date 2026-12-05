@@ -5,9 +5,17 @@ from typing import Any
 from aiohttp import web
 
 from bot.poster.template import TemplateError, default_template, to_json
-from bot.results import ActionResult
+from bot.results import ActionResult, Change
 from bot.ui import texts
-from bot.web.app import _field, _html, _maintenance, _read_form, _redirect, _upload_bytes
+from bot.web.app import (
+    _field,
+    _html,
+    _maintenance,
+    _read_form,
+    _redirect,
+    _upload_bytes,
+    record_change,
+)
 from bot.web.pages import render_notice
 from bot.web.poster_page import (
     ASSET_IMAGE_PATH,
@@ -67,6 +75,7 @@ def register(app: web.Application, service: Any) -> None:
             name: value for name in _SETTING_FIELDS if (value := _field(form, name)) is not None
         }
         result = await service.poster.save_settings(values)
+        await record_change(service, request, result.change)
         if result.ok and result.message == SETTINGS_SAVED:
             return _redirect("/poster?done=settings-saved")
         return await page(request, result, 200 if result.ok else 400, settings_values=values)
@@ -129,7 +138,10 @@ def register(app: web.Application, service: Any) -> None:
                     preset=preset,
                 )
             )
-        result = await service.poster.store_template(template, "" if action == "reset" else preset)
+        result = await service.poster.store_template(
+            template, "" if action == "reset" else preset, reset=action == "reset"
+        )
+        await record_change(service, request, result.change)
         if result.ok:
             return _redirect(f"/poster?done=template-{'reset' if action == 'reset' else 'saved'}")
         return await page(request, result, 500, template_json=kept, preset_ref=preset)
@@ -144,6 +156,7 @@ def register(app: web.Application, service: Any) -> None:
             await _upload_bytes(form, "file"),
             _field(form, "name") or "",
         )
+        await record_change(service, request, result.change)
         if result.ok:
             return _redirect("/poster?done=asset-saved")
         return await page(request, result, 400)
@@ -155,6 +168,13 @@ def register(app: web.Application, service: Any) -> None:
             return _text(str(exc), 500)
         return web.json_response({"presets": presets, "selected": selected})
 
+    async def presets_by_ref() -> dict[str, dict[str, Any]]:
+        """The custom presets by ref, for the history; empty when they cannot be read."""
+        try:
+            return {p["ref"]: p for p in await service.poster.custom_presets()}
+        except PresetError:
+            return {}
+
     async def post_preset_save(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
             return _text(refused.message, 503)
@@ -163,9 +183,11 @@ def register(app: web.Application, service: Any) -> None:
         if raw is None:
             return _text(NO_TEMPLATE, 400)
         try:
-            ref = await service.poster.save_preset(_field(form, "name") or "", raw)
+            name = _field(form, "name") or ""
+            ref = await service.poster.save_preset(name, raw)
         except (TemplateError, PresetError) as exc:
             return _text(str(exc), 400)
+        await record_change(service, request, Change(f"saved poster preset {name.strip()}"))
         return await preset_reply(ref)
 
     async def post_preset_update(request: web.Request) -> web.Response:
@@ -175,20 +197,29 @@ def register(app: web.Application, service: Any) -> None:
         raw = _field(form, "template")
         if raw is None:
             return _text(NO_TEMPLATE, 400)
+        before = await presets_by_ref()
         try:
             ref = await service.poster.update_preset(_field(form, "preset") or "", raw)
         except (TemplateError, PresetError) as exc:
             return _text(str(exc), 400)
+        old, new = before.get(ref), (await presets_by_ref()).get(ref)
+        if old is None or new is None or old["template"] != new["template"]:
+            name = (new or old or {}).get("name") or ref
+            await record_change(service, request, Change(f"updated poster preset {name}"))
         return await preset_reply(ref)
 
     async def post_preset_delete(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
             return _text(refused.message, 503)
         form = await _read_form(request)
+        ref = _field(form, "preset") or ""
+        before = await presets_by_ref()
         try:
-            await service.poster.delete_preset(_field(form, "preset") or "")
+            await service.poster.delete_preset(ref)
         except PresetError as exc:
             return _text(str(exc), 400)
+        name = before.get(ref, {}).get("name") or ref
+        await record_change(service, request, Change(f"deleted poster preset {name}"))
         return await preset_reply("")
 
     async def get_asset_image(request: web.Request) -> web.Response:
@@ -203,6 +234,7 @@ def register(app: web.Application, service: Any) -> None:
         if refused := _maintenance(service):
             return await page(request, refused, 503)
         result = await service.poster.remove_asset(_field(await _read_form(request), "id") or "")
+        await record_change(service, request, result.change)
         if result.ok and result.message == ASSET_REMOVED:
             return _redirect("/poster?done=asset-removed")
         return await page(request, result, 200 if result.ok else 400)

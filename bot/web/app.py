@@ -29,10 +29,12 @@ from urllib.parse import urlencode
 from aiohttp import web
 from multidict import MultiDictProxy
 
+from bot.results import Change
 from bot.services import schedule_settings
 from bot.services.admin_management import RIGHTS_UNREADABLE
 from bot.services.announcement_template import GENERAL, START
-from bot.services.dj_admin import BOTH_TEXT, parse_discord_id
+from bot.services.dj_admin import BOTH_TEXT, DjResult, parse_discord_id
+from bot.services.history import OWNER
 from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.ui import texts
 from bot.web.admin_rights_page import render_admin_rights
@@ -373,6 +375,50 @@ async def _default_rights(service: Any) -> tuple[dict[str, bool] | None, bool]:
     return defaults, defaults is None
 
 
+def history_key(request: web.Request) -> str:
+    """The admin history key of the route: ``web:<METHOD> <canonical path>``."""
+    resource = request.match_info.route.resource
+    path = resource.canonical if resource is not None else request.path
+    return f"web:{request.method} {path}"
+
+
+async def record_change(service: Any, request: web.Request, change: Change | None) -> None:
+    """Record what a route changed, as the owner, under the route's key. Nothing happens
+    without a change or without a recorder (test fakes); never raises."""
+    if change is None:
+        return
+    recorder = getattr(service, "record_history", None)
+    if not callable(recorder):
+        return
+    values = {
+        name: value
+        for name, value in (("old", change.old), ("new", change.new), ("count", change.count))
+        if value is not None
+    }
+    try:
+        await cast(Any, recorder)(OWNER, history_key(request), change.summary, **values)
+    except Exception:
+        logger.exception("History: recording %s failed", request.path)
+
+
+def dj_change(action: str, result: DjResult) -> Change | None:
+    """The history entry of a DJ add, edit or delete from the shared DJ service's result."""
+    if not result.ok or not result.dj_name:
+        return None
+    if action == "add":
+        return Change(f"added DJ {result.dj_name}")
+    if action == "delete":
+        return Change(f"removed DJ {result.dj_name}", count=result.count or None)
+    if not result.changes:  # the shared service lists only the fields that changed
+        return None
+    one = result.changes[0] if len(result.changes) == 1 else None
+    return Change(
+        f"changed {', '.join(c[0] for c in result.changes)} of DJ {result.dj_name}",
+        one[1] if one else None,
+        one[2] if one else None,
+    )
+
+
 def _maintenance(service: Any) -> ActionResult | None:
     """The refusal for a write while an import replaces the data, or None."""
     getter = getattr(service, "maintenance", None)
@@ -590,6 +636,7 @@ def create_app(
         if raw is None:
             return await admins_page(request, ActionResult(False, FORMAT_MESSAGE), 400)
         result = await action(raw)
+        await record_change(service, request, result.change)
         return await admins_page(request, result, 200 if result.ok else 400)
 
     async def post_add(request: web.Request) -> web.Response:
@@ -633,6 +680,7 @@ def create_app(
         if refused := _maintenance(service):
             return await rights_page(request, raw, refused, 503)
         result = await action(raw, form)
+        await record_change(service, request, result.change)
         if result.ok:
             return _redirect("/admins/rights?" + urlencode({"id": raw, "done": done}))
         return await rights_page(request, raw, result, 400)
@@ -661,6 +709,7 @@ def create_app(
         result = await service.save_default_rights(
             _right_keys(form), _field(form, "version") or ""
         )
+        await record_change(service, request, result.change)
         if result.ok:
             return _redirect("/admins?done=defaults-saved#defaults")
         status = 503 if result.message == RIGHTS_UNREADABLE else 400
@@ -714,6 +763,7 @@ def create_app(
             logo=_logo_bytes(form),
             discord_name=values["discord_name"] or None,
         )
+        await record_change(service, request, dj_change("add", result))
         if not result.ok:
             return await dj_add_page(request, ActionResult(False, result.message), 400, values)
         if result.warnings:
@@ -763,6 +813,7 @@ def create_app(
             fields=fields,
             logo=_logo_bytes(form),
         )
+        await record_change(service, request, dj_change("edit", result))
         if not result.ok:
             return form_refused(result.message)
         return await djs_page(request, ActionResult(True, result.message, result.warnings))
@@ -788,6 +839,7 @@ def create_app(
         result = await service.djs.delete_dj(
             admin_name=ADMIN_NAME, dj_id=row["discord_user_id"]
         )
+        await record_change(service, request, dj_change("delete", result))
         return await djs_page(
             request, ActionResult(result.ok, result.message), 200 if result.ok else 400
         )
@@ -816,6 +868,7 @@ def create_app(
             if (value := _field(form, name)) is not None
         }
         result = await service.set_booking_rules(values)
+        await record_change(service, request, result.change)
         if not result.ok:
             return await booking_rules_page(request, result, 400, values)
         return _redirect("/booking-rules?done=saved")
@@ -864,6 +917,7 @@ def create_app(
             return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
         values = _sched_values(await _read_form(request), "genre", "location")
         result = await schedule.set_defaults(values["genre"], values["location"])
+        await record_change(service, request, result.change)
         if not result.ok:
             return await schedule_page(request, result, 400, values)
         return await after_change(request, "defaults-saved")
@@ -878,6 +932,7 @@ def create_app(
         result = await schedule.add_rule(
             values["field"], values["value"], values["every"], values["start"]
         )
+        await record_change(service, request, result.change)
         if not result.ok:
             return await schedule_page(request, result, 400, values)
         return await after_change(request, "rule-added")
@@ -951,6 +1006,7 @@ def create_app(
         if plan.grid_changed or plan.conflicts:
             return await settings_confirm_page(request, new, plan, values)
         result = await schedule.confirm_change(new, frozenset(), await _digest(plan, new))
+        await record_change(service, request, result.change)
         if not result.ok:
             return await schedule_page(request, result, 400, settings=values)
         return await settings_saved(request, result)
@@ -973,6 +1029,7 @@ def create_app(
                 request, new, plan, values, earlier_choices(plan, numbers), changed
             )
         result = await schedule.confirm_change(new, drops_from_choices(plan, choices), digest)
+        await record_change(service, request, result.change)
         if result.ok:
             return await settings_saved(request, result)
         fresh = await schedule.preview_change(new)
@@ -1007,6 +1064,7 @@ def create_app(
         result = await schedule.edit_rule(
             view.rule.id, view.rule.field, values["value"], values["every"], values["start"]
         )
+        await record_change(service, request, result.change)
         if not result.ok:
             options = await schedule.anchor_options(view.rule.anchor)
             page = render_edit_rule(view, options, request["session"].csrf, result, values)
@@ -1026,6 +1084,7 @@ def create_app(
         if view is None:
             return await _no_rule(request)
         result = await _schedule_service().remove_rule(view.rule.id)
+        await record_change(service, request, result.change)
         if not result.ok:
             return await schedule_page(request, result, 400)
         return await after_change(request, "rule-removed")
@@ -1063,6 +1122,7 @@ def create_app(
         result = await _schedule_service().set_event(
             event.page_id, values["genre"], values["location"], values["note"], original
         )
+        await record_change(service, request, result.change)
         if not result.ok:
             page = render_edit_event(
                 event, request["session"].csrf, result, values, original
@@ -1092,6 +1152,7 @@ def create_app(
         picks = [v for v in form.getall("pick", []) if isinstance(v, str)]
         shown = [v for v in form.getall("shown", []) if isinstance(v, str)]
         result = await schedule.apply(_field(form, "choice") or "", picks, shown)
+        await record_change(service, request, result.change)
         if not result.ok:
             return await apply_page(request, result, 400)
         if _field(form, "choice") == "keep":
@@ -1155,6 +1216,7 @@ def create_app(
             if (value := _field(form, name)) is not None
         }
         result = await service.save_announcement_settings(values)
+        await record_change(service, request, result.change)
         return await ann_after(request, result, settings_values=values)
 
     async def post_announcement_rule_add(request: web.Request) -> web.Response:
@@ -1162,6 +1224,7 @@ def create_app(
             return await announcements_page(request, refused, 503, view=GENERAL)
         values = _sched_values(await _read_form(request), "days", "time")
         result = await service.add_rule(values)
+        await record_change(service, request, result.change)
         return await ann_after(request, result, GENERAL, rule_values=values)
 
     async def _ann_rule_or_none(request: web.Request) -> Any:
@@ -1186,6 +1249,7 @@ def create_app(
             return await _no_ann_rule(request)
         values = _sched_values(await _read_form(request), "days", "time")
         result = await service.edit_rule(rule.id, values)
+        await record_change(service, request, result.change)
         if result.ok:
             return await ann_after(request, result, GENERAL)
         if result.message == ANN_RULE_NOT_FOUND:
@@ -1206,6 +1270,7 @@ def create_app(
         if rule is None:
             return await _no_ann_rule(request)
         result = await service.remove_rule(rule.id)
+        await record_change(service, request, result.change)
         if not result.ok and result.message == ANN_RULE_NOT_FOUND:
             return await _no_ann_rule(request)
         return await ann_after(request, result, GENERAL)
@@ -1236,6 +1301,7 @@ def create_app(
                 request, ActionResult(False, NO_TEMPLATE_TEXT), 400, view=kind
             )
         result = await service.save_template(kind, text)
+        await record_change(service, request, result.change)
         if result.ok:
             return await ann_after(request, result, kind)
         check = await service.check_template(kind, text)
@@ -1278,6 +1344,7 @@ def create_app(
         enabled = _field(form, "enabled")
         raw = {} if enabled is None else {"enabled": enabled}
         result = await service.save_discord_events_enabled(raw)
+        await record_change(service, request, result.change)
         if wants_json:
             return _ok_json(result, 200)
         return await de_after(request, result)
@@ -1308,7 +1375,9 @@ def create_app(
         form = await _read_form(request)
         raw = {name: value for name in ("enabled", "review", "channel")
                if (value := _field(form, name)) is not None}
-        return await dja_after(request, await service.save_dj_applications(raw))
+        result = await service.save_dj_applications(raw)
+        await record_change(service, request, result.change)
+        return await dja_after(request, result)
 
     async def post_dj_applications_clear(request: web.Request) -> web.Response:
         if refused := _maintenance(service):
@@ -1319,7 +1388,9 @@ def create_app(
             return await dj_applications_page(
                 request, ActionResult(False, texts.DJ_REVIEW_UNKNOWN), 400
             )
-        return await dja_after(request, await service.clear_dj_decline(int(raw)))
+        result = await service.clear_dj_decline(int(raw))
+        await record_change(service, request, result.change)
+        return await dja_after(request, result)
 
     async def post_discord_event_check(request: web.Request) -> web.Response:
         text = await _template_text(request)
@@ -1343,6 +1414,7 @@ def create_app(
         if text is None:
             return await discord_events_page(request, ActionResult(False, NO_TEMPLATE_TEXT), 400)
         result = await service.save_discord_event_template(text)
+        await record_change(service, request, result.change)
         if result.ok:
             return await de_after(request, result)
         check = await service.check_discord_event_template(text)
@@ -1362,6 +1434,7 @@ def create_app(
 
     async def post_notion_recreate(request: web.Request) -> web.Response:
         result = await service.recreate_notion()
+        await record_change(service, request, result.change)
         return await sync_page(request, result, 200 if result.ok else 400)
 
     # --- data and backup ---
@@ -1388,6 +1461,7 @@ def create_app(
         if data is None:
             return await data_page(request, ActionResult(False, NO_BACKUP_FILE), 400)
         result = await service.import_backup(data)
+        await record_change(service, request, result.change)
         del data
         return await data_page(request, result, 200 if result.ok else 400)
 
@@ -1404,6 +1478,7 @@ def create_app(
 
     async def post_sync_rebuild(request: web.Request) -> web.Response:
         result = await service.rebuild_from_notion()
+        await record_change(service, request, result.change)
         return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_resync(request: web.Request) -> web.Response:
@@ -1413,6 +1488,7 @@ def create_app(
 
     async def post_sync_resync(request: web.Request) -> web.Response:
         result = await service.resync_all()
+        await record_change(service, request, result.change)
         return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_retry(request: web.Request) -> web.Response:
@@ -1423,6 +1499,7 @@ def create_app(
 
     async def post_sync_retry(request: web.Request) -> web.Response:
         result = await service.retry_import()
+        await record_change(service, request, result.change)
         return await sync_page(request, result, 200 if result.ok else 400)
 
     async def get_sync_issue(request: web.Request) -> web.Response:
@@ -1439,6 +1516,7 @@ def create_app(
     async def post_sync_issue(request: web.Request) -> web.Response:
         choice = _field(await _read_form(request), "choice") or ""
         result = await service.resolve_issue(request.match_info["id"], choice)
+        await record_change(service, request, result.change)
         return await sync_page(request, result, 200 if result.ok else 400)
 
     app = web.Application(

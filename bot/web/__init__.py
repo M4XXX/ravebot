@@ -39,7 +39,8 @@ async def start_admin_page(ctx: "BotContext", bot: Any) -> web.AppRunner | None:
         from bot.web.app import create_app
         from bot.web.service import AdminPageService
 
-        app = create_app(AdminPageService(ctx, bot), password)
+        history = getattr(ctx, "record_history", None)
+        app = create_app(AdminPageService(ctx, bot, history=history), password)
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, HOST, port)

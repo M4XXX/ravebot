@@ -139,6 +139,10 @@ async def test_import_round_trip(pool, tmp_path, monkeypatch) -> None:  # noqa: 
     ctx = _ctx(pool)
     result = await restore.import_database(ctx, data)
     assert result.ok, result.message
+    # One admin history entry: the number of tables, never the file's content
+    tables = json.loads(_gzip.decompress(data))["tables"]
+    assert result.change is not None and result.change.summary == "restored a backup"
+    assert result.change.count == len(tables) and result.change.old is None
     assert await _snapshot(pool) == before
     assert ctx.maintenance is None
     assert list(tmp_path.glob("*before-import*"))

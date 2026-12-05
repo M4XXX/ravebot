@@ -5,6 +5,7 @@ service errors into the texts the Discord commands use. Nothing here awaits Noti
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import hashlib
 import logging
@@ -15,8 +16,9 @@ from typing import Any
 from bot.db import events as db_events
 from bot.db import schedule_rules as db_rules
 from bot.guild import home_guild_id
-from bot.results import ActionResult
+from bot.results import ActionResult, Change, field_change, settings_change
 from bot.services import schedule_settings
+from bot.services.history import read_quietly
 from bot.services.schedule import FIELDS, UNSET, RuleConflict, ScheduleDate
 from bot.services.schedule_rules import Rule
 from bot.services.schedule_settings import GridSettings, SchedulePlan
@@ -136,6 +138,30 @@ def earlier_choices(plan: SchedulePlan, numbers: Mapping[int, int]) -> dict[int,
         else:
             choices[i] = "a" if number(a) <= number(b) else "b"
     return choices
+
+
+def grid_change(old: GridSettings | None, new: GridSettings, removed: int) -> Change | None:
+    """The admin history entry of a schedule change: the grid values that changed and
+    how many rules it removed; None when it changed nothing. Without the old grid (it
+    could not be read) the entry has no values."""
+    if old is None:
+        return Change("changed the schedule settings", count=removed or None)
+
+    def first(day: datetime.date | None) -> str:
+        return day.isoformat() if day else "as soon as the interval allows"
+
+    change = settings_change([
+        ("the schedule switch", old.enabled, new.enabled),
+        ("the event interval", f"{old.interval_days} days", f"{new.interval_days} days"),
+        ("the first event date", first(old.first_date), first(new.first_date)),
+        ("the future events kept ready", old.lookahead, new.lookahead),
+    ])
+    if not removed:
+        return change
+    rules = f"removed {removed} rule{'s' if removed != 1 else ''}"
+    if change is None:
+        return Change(rules, count=removed)
+    return dataclasses.replace(change, summary=f"{change.summary} and {rules}", count=removed)
 
 
 def _changed(submitted: str, stored: str | None) -> str | None:
@@ -266,6 +292,9 @@ class SchedulePageService:
         if guild_id is None:
             return ActionResult(False, NOT_READY)
         async with guild_lock(guild_id):
+            old = await read_quietly(
+                lambda: schedule_settings.load_grid(self._ctx.db, guild_id)
+            )
             try:
                 refusal, chosen = await self._check_change(guild_id, new, drops, digest)
             except Exception:
@@ -273,9 +302,12 @@ class SchedulePageService:
                 return ActionResult(False, schedule_settings.SAVE_FAILED)
             if refusal is not None:
                 return ActionResult(False, refusal)
-            return await schedule_settings.apply_schedule_change(
+            result = await schedule_settings.apply_schedule_change(
                 self._ctx, guild_id, new, chosen
             )
+        if not result.ok:
+            return result
+        return dataclasses.replace(result, change=grid_change(old, new, len(chosen)))
 
     # --- defaults ---
 
@@ -283,6 +315,7 @@ class SchedulePageService:
         guild_id = self._guild_id()
         if guild_id is None:
             return ActionResult(False, NOT_READY)
+        before = await read_quietly(lambda: self._defaults(guild_id))
         try:
             await self._service.set_default(guild_id, "genre", genre)
             await self._service.set_default(guild_id, "location", location)
@@ -291,7 +324,18 @@ class SchedulePageService:
         except Exception:
             logger.exception("Saving the schedule defaults failed")
             return ActionResult(False, SAVE_FAILED)
-        return ActionResult(True, "The defaults are saved.")
+        after = await read_quietly(lambda: self._defaults(guild_id))
+        if before is None or after is None:
+            change: Change | None = Change("changed the defaults")
+        else:
+            change = settings_change(
+                (f"the default {field}", before[field], after[field]) for field in FIELDS
+            )
+        return ActionResult(True, "The defaults are saved.", change=change)
+
+    async def _defaults(self, guild_id: int) -> dict[str, str | None]:
+        db = self._ctx.db
+        return {field: await db_rules.get_default(db, guild_id, field) for field in FIELDS}
 
     # --- rules ---
 
@@ -340,12 +384,14 @@ class SchedulePageService:
         rule = self._parse_rule(field, value, every, start, rule_id)
         if isinstance(rule, str):
             return ActionResult(False, rule)
+        stored: Rule | None = None
         try:
             # The lock of a schedule change: its save removes rules it did not plan with
             async with guild_lock(guild_id):
                 if rule_id is None:
                     saved = await self._service.add_rule(guild_id, rule)
                 else:
+                    stored = await self._stored_rule(guild_id, rule_id)
                     saved = await self._service.edit_rule(guild_id, rule)
         except RuleConflict as exc:
             _, labels = await self._labels(guild_id)
@@ -366,7 +412,27 @@ class SchedulePageService:
             saved.id, saved.field, saved.value, saved.every, self._label(labels, saved.anchor)
         )
         make = texts.rule_added if rule_id is None else texts.rule_edited
-        return ActionResult(True, make(line))
+        text = f"rule #{saved.id}: " + texts.rule_history_text(
+            saved.field, saved.value, saved.every, self._label(labels, saved.anchor)
+        )
+        if rule_id is None:
+            change: Change | None = Change(f"added {text}")
+        elif stored is None:
+            change = Change(f"changed {text}")
+        else:
+            change = field_change(
+                [
+                    ("value", stored.value, saved.value),
+                    ("every", str(stored.every), str(saved.every)),
+                    ("start", stored.anchor.isoformat(), saved.anchor.isoformat()),
+                ],
+                text,
+            )
+        return ActionResult(True, make(line), change=change)
+
+    async def _stored_rule(self, guild_id: int, rule_id: int) -> Rule | None:
+        """The rule as stored before a change, for the history (None if unreadable)."""
+        return await read_quietly(lambda: db_rules.get_rule(self._ctx.db, guild_id, rule_id))
 
     async def add_rule(self, field: str, value: str, every: str, start: str) -> ActionResult:
         return await self._save_rule(None, field, value, every, start)
@@ -382,13 +448,24 @@ class SchedulePageService:
             return ActionResult(False, NOT_READY)
         try:
             async with guild_lock(guild_id):  # see _save_rule
+                stored = await self._stored_rule(guild_id, rule_id)
                 removed = await self._service.remove_rule(guild_id, rule_id)
         except Exception:
             logger.exception("Removing a schedule rule failed")
             return ActionResult(False, SAVE_FAILED)
         if not removed:
             return ActionResult(False, texts.RULE_NOT_FOUND)
-        return ActionResult(True, texts.rule_removed(rule_id))
+        text = f"rule #{rule_id}"
+        if stored is not None:
+            try:
+                _, labels = await self._labels(guild_id)
+            except Exception:
+                logger.warning("Could not read the event names for the history", exc_info=True)
+                labels = {}
+            text += ": " + texts.rule_history_text(
+                stored.field, stored.value, stored.every, self._label(labels, stored.anchor)
+            )
+        return ActionResult(True, texts.rule_removed(rule_id), change=Change(f"removed {text}"))
 
     # --- event values ---
 
@@ -434,7 +511,15 @@ class SchedulePageService:
         except Exception:
             logger.exception("Saving the event values failed")
             return ActionResult(False, SAVE_FAILED)
-        return ActionResult(True, f"Saved {texts.event_name(event)}.")
+        change = field_change(
+            [
+                ("genre", stored.genre or "", event.genre or ""),
+                ("location", stored.location or "", event.location or ""),
+                ("note", stored.notes or "", event.notes or ""),
+            ],
+            event.event_id,
+        )
+        return ActionResult(True, f"Saved {texts.event_name(event)}.", change=change)
 
     # --- apply ---
 
@@ -469,6 +554,12 @@ class SchedulePageService:
         except Exception:
             logger.exception("Applying the schedule changes failed")
             return ActionResult(False, SAVE_FAILED)
-        return ActionResult(True, texts.apply_done(count))
+        change = None
+        if count:
+            change = Change(
+                f"applied schedule changes to {count} event{'s' if count != 1 else ''}",
+                count=count,
+            )
+        return ActionResult(True, texts.apply_done(count), change=change)
 
 

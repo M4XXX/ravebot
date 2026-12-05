@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -49,6 +49,16 @@ async def record_for_user(ctx: Any, user: Any, action: str, summary: str, **kw: 
         await ctx.record_history(actor_from(user), action, summary, **values)
     except Exception:
         logger.exception("History: recording %r failed", action)
+
+
+async def read_quietly[T](read: Callable[[], Awaitable[T]]) -> T | None:
+    """A value read only for a history entry (an old value), or None when it cannot be
+    read: such a read must never make the action itself fail."""
+    try:
+        return await read()
+    except Exception:
+        logger.warning("History: could not read a value for the entry", exc_info=True)
+        return None
 
 
 def channel_text(guild: Any, channel_id: int | None) -> str:

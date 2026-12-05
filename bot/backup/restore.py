@@ -33,7 +33,7 @@ from bot import maintenance
 from bot.backup.export import FORMAT, VERSION, _quote, write_safety_export
 from bot.db import pool as db_pool
 from bot.db.config import set_value
-from bot.results import ActionResult
+from bot.results import ActionResult, Change
 from bot.sync.mirror_start import ensure_mirror
 from bot.sync.notion_import import CONFIG_GUILD_ID, PG_TRUTH_IMPORTED_KEY, POST_RESTORE_KEY
 from bot.ui import texts
@@ -389,7 +389,9 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
             done_text = texts.IMPORT_DONE_MIGRATED if migrating else texts.IMPORT_DONE
             rights_reset = migrating and _resets_rights(file_revision)
             warnings = (texts.IMPORT_RIGHTS_RESET,) if rights_reset else ()
-            result = ActionResult(True, done_text, warnings)
+            # The admin history entry: how many tables the file held, never its content
+            restored = Change("restored a backup", count=len(converted))
+            result = ActionResult(True, done_text, warnings, change=restored)
             if rights_reset:
                 await _post_rights_reset(ctx)
             if ctx.sync_cycle is not None:
@@ -397,7 +399,9 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
                     await ctx.sync_cycle.resync_all()
                 except Exception:
                     logger.exception("Writing the restored data to Notion failed")
-                    result = ActionResult(True, texts.IMPORT_DONE_RESYNC_FAILED, warnings)
+                    result = ActionResult(
+                        True, texts.IMPORT_DONE_RESYNC_FAILED, warnings, change=restored
+                    )
     finally:
         if written:
             ctx.maintenance = None

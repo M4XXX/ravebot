@@ -23,14 +23,6 @@ ANCHOR_CHOICES = 25
 FIELDS: list[Field] = ["genre", "location"]
 
 
-def _every(n: int) -> str:
-    """`every event`, `every 2nd event`, `every 11th event`."""
-    if n == 1:
-        return "every event"
-    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
-    return f"every {n}{suffix} event"
-
-
 class ScheduleCog(commands.Cog):
     """Admin only; the gate is the one AdminCog uses."""
 
@@ -75,9 +67,8 @@ class ScheduleCog(commands.Cog):
     def _rule_text(self, rule: Rule, labels: dict[datetime.date, str]) -> str:
         """What a rule sets, its value and which n-th event: `Genre "House" every 2nd event
         from Rave Night · 05.12.2026`."""
-        return (
-            f'{texts.field_name(rule.field)} "{rule.value}" {_every(rule.every)}'
-            f" from {self._label(labels, rule.anchor)}"
+        return texts.rule_history_text(
+            rule.field, rule.value, rule.every, self._label(labels, rule.anchor)
         )
 
     async def _reply_after_change(
