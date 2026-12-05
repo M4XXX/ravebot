@@ -108,6 +108,10 @@ async def _seed(pool) -> None:  # noqa: ANN001
         "VALUES (1, 2, 3, 1, $1::jsonb, now())",
         json.dumps({"k": [1, 2]}),
     )
+    await pool.execute(
+        "INSERT INTO dj_applications (guild_id, user_id, status, review_message_id) "
+        "VALUES (1, 2, 'declined', 3)"
+    )
     await pool.execute("SELECT nextval('guest_dj_id_seq')")
     from bot.db.events import EventDraft, insert_event
 
