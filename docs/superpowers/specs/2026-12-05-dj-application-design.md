@@ -16,7 +16,7 @@ Today an owner or admin has to hand out the DJ role by hand. The owner wants mem
 6. **Decline is final until cleared.** A decline is silent for the applicant (no DM). The declined review message shows who declined and has a **Clear decline** button. Clearing removes the block, so the member can apply again. The admin page has a **Declined applicants** list with a **Clear** button per entry, which does the same.
 7. **After the role.** No extra DM from this feature; the onboarding DM that the role triggers is the notice. If the role cannot be given (missing Manage Roles, role above the bot's top role, member gone), the review message says so and stays open for a retry, and the admin log gets an entry. If the applicant left the server the application closes and is marked as left.
 8. **Switching review off or on** while applications are open leaves the open ones reviewable. Turning the feature off removes the Apply message but keeps open applications and declines.
-9. **Who does what.** Owners and admins with the right. New admin rights (rights list in `bot/services/admin_rights.py`, standing rule in the project `CLAUDE.md`): the application setup (admin page and setup wizard step), the review buttons (Accept, Decline, Clear decline). The admin page tile and list are owner-only like the rest of the page.
+9. **Who does what.** Owners and admins with the right. New admin rights (rights list in `bot/services/admin_rights.py`, standing rule in the project `CLAUDE.md`): the application setup (setup wizard step), the review buttons (Accept, Decline) as one right, and **Clear decline** (button and slash command if any) as its own separate right. The admin page is owner-only and needs no right. **Nobody decides their own application:** an applicant's own Accept or Decline is refused, so another admin or an owner must decide; an owner who applies can give themselves the role by hand. The admin page tile and list are owner-only like the rest of the page.
 10. **Admin page.** One tile with the switch, the application channel, the Require admin review switch, a count of open applications, and a link to a page with the declined list. Switches look and behave like the others (instant or with Save as elsewhere), CSRF on every change, maintenance refusals.
 
 ## Goals / non-goals / anti-goals
@@ -34,6 +34,11 @@ Today an owner or admin has to hand out the DJ role by hand. The owner wants mem
 ## Left to the builder
 
 Table layout, setting names, wording of all texts, the exact place of the wizard step, how the Apply message is tracked and re-created, how the application stays consistent with a role given or removed by hand, whether Clear decline also exists as a slash command, the layout of the declined list page.
+
+## Decided by the owner
+
+- An applicant cannot decide their own application.
+- Clear decline is its own admin right, separate from Accept and Decline.
 
 ## Calls made by the author (change on request)
 
