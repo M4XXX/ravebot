@@ -23,6 +23,7 @@ from bot.db import announcements as db_ann
 from bot.db import config as config_db
 from bot.db import dj_applications as db_dj_apps
 from bot.db import events as db_events
+from bot.db import history as db_history
 from bot.db import issues, outbox
 from bot.db.announcements import AnnouncementRule
 from bot.db.djs import get_dj_row
@@ -255,6 +256,17 @@ class DiscordEventsPageData:
     settings: DiscordEventSettings
     permission_ok: bool
     event: EventInfo | None
+
+
+HISTORY_PAGE_SIZE = 25
+
+
+@dataclass(frozen=True)
+class HistoryPageData:
+    """One page of the admin history; ``next_before`` is set when older entries exist."""
+
+    entries: list[db_history.Entry]
+    next_before: int | None
 
 
 @dataclass(frozen=True)
@@ -751,6 +763,19 @@ class AdminPageService:
         if check.warnings:
             message += " " + " ".join(check.warnings)
         return ActionResult(True, message)
+
+    # --- admin history ---
+
+    async def history_page(self, before_id: int | None) -> HistoryPageData | None:
+        """25 entries older than ``before_id``, or None while the bot is not ready."""
+        target = self._ann_target()
+        if target is None:
+            return None
+        db, guild_id = target
+        rows = await db_history.list_page(db, guild_id, before_id, HISTORY_PAGE_SIZE + 1)
+        shown = rows[:HISTORY_PAGE_SIZE]
+        more = len(rows) > HISTORY_PAGE_SIZE
+        return HistoryPageData(shown, shown[-1].id if more else None)
 
     # --- Discord scheduled events ---
 

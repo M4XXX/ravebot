@@ -10,6 +10,7 @@ from typing import Any
 from bot.db import config
 from bot.db import dj_applications as db_dj_apps
 from bot.db import events as db_events
+from bot.db import history as db_history
 from bot.guild import home_guild
 from bot.policy import BookingRules, current_rules
 from bot.services import announcement_settings as ann_settings
@@ -85,6 +86,7 @@ class OverviewFacts:
     announcements_on: bool | None = None
     poster_on: bool | None = None
     discord_events_on: bool | None = None
+    history_count: int | None = None
     dj_apply_on: bool | None = None
     dj_apply_review: bool = True
     dj_apply_open: int = 0
@@ -188,6 +190,11 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
             )
         except Exception:
             logger.warning("Could not check the DJ application settings", exc_info=True)
+    try:
+        history_count: int | None = await db_history.count(db, guild.id)
+    except Exception:
+        logger.warning("Could not count the history entries", exc_info=True)
+        history_count = None
     intents = getattr(bot, "intents", None)
     settings = ChannelSettings(
         dj_channel=dj_channel,
@@ -204,6 +211,7 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
         announcements_on=announce.general_enabled or announce.start_enabled,
         poster_on=poster.enabled,
         discord_events_on=discord_events.enabled,
+        history_count=history_count,
         dj_apply_on=dj_apply.enabled,
         dj_apply_review=dj_apply.review,
         dj_apply_open=dj_apply_open,
@@ -290,6 +298,12 @@ def _dj_apply_tile(facts: OverviewFacts) -> Tile:
     return Tile("DJ applications", "/dj-applications", status, dot)
 
 
+def _history_tile(facts: OverviewFacts) -> Tile:
+    n = facts.history_count
+    status = "no entries yet" if not n else _plural(n, "entry", "entries")
+    return Tile("History", "/history", status, None)
+
+
 def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None) -> list[Tile]:
     djs = "" if facts.djs is None else _plural(facts.djs, "DJ", "DJs")
     if facts.next_event is None:
@@ -309,6 +323,7 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
         Tile("Discord events", "/discord-events", de, de_dot),
         Tile("Poster", "/poster", post, post_dot),
         _dj_apply_tile(facts),
+        _history_tile(facts),
     ]
     if sync is not None and sync.enabled:
         open_issues = len(sync.issues)
