@@ -48,7 +48,7 @@
 | 📣 **Event announcements** | A general announcement before the event, posted by rules such as "3 days before at 18:00", and a start announcement that shows who plays now and who is next. Both use templates you can edit and check on the admin page. |
 | 🔔 **Quiet admin log** | Only what matters: bookings, new DJs, problems and the DMs people send the bot, with a *Reply* button. |
 | 💾 **Backups and recovery** | Download a backup of the whole database from the admin page and restore it later. The bot saves a safety backup before every restore, rebuild or import, and can rebuild PostgreSQL from Notion after a data loss. |
-| 🪐 **Admin page** | An optional password protected web page with a tile for every area: admins, DJs (with a Discord check and live poster and lineup previews), the schedule, an event overview where you book or free slots and cancel events with a click, booking rules, announcements, the poster editor, backups and the Notion sync with conflicts, resync and rebuild. Every field shows its limits and checks your input while you type. |
+| 🪐 **Admin page** | An optional password protected web page with a tile for every area: admins, DJs (with a Discord check by ID or user name and live poster and lineup previews), the editable schedule, an event overview where you book or free slots and cancel events with a click, booking rules, announcements, Discord events with a live preview, the poster editor, backups and the Notion sync with conflicts, resync and rebuild. Every field shows its limits and checks your input while you type. |
 
 ---
 
@@ -90,7 +90,7 @@ PostgreSQL is the source of truth. Every change is written there first and the D
     <td width="50%" valign="top"><b>Admin page (space themed, local network)</b><br><img src="docs/assets/admin-page.png" alt="Admin page"></td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><b>Schedule on the admin page: defaults, rules, next events</b><br><img src="docs/assets/admin-schedule.png" alt="Schedule page of the admin page"></td>
+    <td width="50%" valign="top"><b>Schedule on the admin page: editable settings, defaults, rules, next events</b><br><img src="docs/assets/admin-schedule.png" alt="Schedule page of the admin page"></td>
     <td width="50%" valign="top"><b>Event poster for a fully booked event</b><br><img src="docs/assets/poster.jpg" alt="Event poster with the lineup of six DJs"></td>
   </tr>
 </table>
@@ -254,16 +254,17 @@ Set `ADMIN_PAGE_PASSWORD` and open `http://YOUR-SERVER:PORT/`.
 The landing page shows the server, a checklist of the bot's permissions and a tile with a status line for every area. Each area has its own page with a back link at the top and a **Back** button at the bottom.
 
 - **Admins:** add admins by Discord user ID, remove them again, see who can use the commands. Admins added there can use every admin command.
-- **DJs:** search the list, add, edit and remove DJs, also guests without Discord, with logo upload. **Check** asks Discord whether the ID is on the server, and live previews show the DJ on the poster and in the lineup post.
-- **Schedule:** see the schedule settings, set the default genre and location, add, edit and remove rules, edit genre, location and note of upcoming events, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
+- **DJs:** search the list, add, edit and remove DJs, also guests without Discord, with logo upload. Enter either a Discord user ID or the unique Discord user name (never both); **Check** asks Discord whether the member is on the server. A name that is not on the server is saved as a guest and linked automatically when that member joins. Live previews show the DJ on the poster and in the lineup post.
+- **Schedule:** switch scheduled events on or off, change the interval, the first date (date picker) and the number of future events (a new interval or first date shows its effects and rule conflicts first, with a choice per conflict or *Resolve all: keep the earlier rule*), set the default genre and location, add, edit and remove rules, edit genre, location and note of upcoming events, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
 - **Event overview:** all upcoming events in one table (date, event, status, genre, location, one column per slot with its time, notes), hand-made events in a second table. Click an open slot to book a DJ from a searchable list, a DJ name to see the DJ's bookings and cancel the booking, or the status to cancel the whole event like `/cancel event`. **Show past events** and **Soonest first** / **Latest first** are remembered in the browser; past events are read only.
-- **Booking rules:** the slot limit per DJ and the cancellation cutoff.
-- **Announcements:** channel and switches, then a page each for the general announcement (posting rules and template) and the start announcement (template), with a check and preview before saving.
+- **Booking rules:** the slot limit per DJ and the cancellation cutoff, each with an on/off switch.
+- **Announcements:** channel and on/off switches, then a page each for the general announcement (posting rules and template) and the start announcement (template), with a check and preview before saving.
+- **Discord events:** an on/off switch that applies at once (no Save button), the event description template, and a live preview of a Discord event that updates while you type.
 - **Poster:** settings, the drag and drop template editor with snapping guides, lineup parts placed independently, time colours, lines, frames and glow, shadow and gradient effects, a live preview with sample DJs or a real event and a full screen mode, and upload cards for the club logo, the QR code and fonts.
 - **Data and backup:** download a backup, restore one from a file.
 - **Notion sync** (with Notion turned on): last sync, changes waiting for Notion, errors, open conflicts and warnings with their choices, **Resync all to Notion**, **Rebuild from Notion**, and **Retry the import from Notion** while the bot is paused after a failed one-time import.
 
-Every field shows its limit and checks your input while you type; the page also works without JavaScript. Restore, rebuild, resync, new databases, poster template changes, cancelling a booking or an event and the conflict choices each have a confirm step. The page has **no HTTPS**: use it on your local network only and never expose it to the internet. Details: [user guide](docs/user-guide.md#77-the-admin-page).
+Every field shows its limit and checks your input while you type; the page works without JavaScript, except the instant Discord events switch and the live previews. Restore, rebuild, resync, new databases, poster template changes, cancelling a booking or an event and the conflict choices each have a confirm step. The page has **no HTTPS**: use it on your local network only and never expose it to the internet. Details: [user guide](docs/user-guide.md#77-the-admin-page).
 
 ---
 
