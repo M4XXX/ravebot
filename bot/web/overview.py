@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,6 +17,7 @@ from bot.services import poster_settings
 from bot.services.lineup import future_events
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.timezone import local_today
+from bot.web.admin_rights_page import render_defaults_tile, render_rights_unreadable
 from bot.web.pages import (
     _BRAND,
     _admin_row,
@@ -338,14 +340,23 @@ def _sub_page(csrf: str, message: ActionResult | None, *cards: str) -> str:
     return _page(f"{_sub_head(csrf)}{_message(message)}{''.join(cards)}")
 
 
-def render_admins(rows: list[AdminRow], csrf: str, message: ActionResult | None = None) -> str:
+def render_admins(
+    rows: list[AdminRow],
+    csrf: str,
+    message: ActionResult | None = None,
+    defaults: Mapping[str, bool] | None = None,
+    rights_unreadable: bool = False,
+) -> str:
+    """The Admins page; the default rights tile at the bottom when ``defaults`` is given."""
     items = "".join(_admin_row(row, i) for i, row in enumerate(rows))
     if not rows:
         items = '<p class="muted">No admins yet.</p>'
     add = (
         '<section class="card"><h3>Add an admin</h3>'
-        '<p class="muted">Admins can use the bot\'s admin commands in Discord and log in '
-        "here. Owners are set with ADMIN_USER_IDS and cannot be removed here.</p>"
+        '<p class="muted">Admins can use the bot\'s admin commands switched on for them in '
+        "Discord. The admin page password gives full control of this page, including "
+        "changing rights, and belongs to owners only. Owners are set with ADMIN_USER_IDS "
+        "and cannot be removed here.</p>"
         f'<form method="post" action="/admins/add">{_csrf_field(csrf)}'
         + id_row(
             [
@@ -364,6 +375,8 @@ def render_admins(rows: list[AdminRow], csrf: str, message: ActionResult | None 
         message,
         add,
         f'<section class="card"><h3>Admins with bot commands ({len(rows)})</h3>{items}</section>',
+        render_defaults_tile(defaults, csrf) if defaults is not None else "",
+        render_rights_unreadable() if defaults is None and rights_unreadable else "",
     )
 
 

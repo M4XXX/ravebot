@@ -430,6 +430,20 @@ LOG_NEW_DJ_TITLE = "New DJ"
 LOG_ADMIN_ADDED_TITLE = "Admin added"
 LOG_ADMIN_REMOVED_TITLE = "Admin removed"
 LOG_DJ_LIST_TITLE = "DJ list changed"
+LOG_ADMIN_RIGHTS_TITLE = "Admin rights changed"
+LOG_DEFAULT_RIGHTS_TITLE = "Default admin rights changed"
+LOG_NEW_RIGHTS_TITLE = "New admin commands are off"
+LOG_NEW_RIGHTS_TODO = (
+    "Switch them on in the default rights on the admin page (Admins), or for single admins "
+    "with Edit, if admins should use them."
+)
+LOG_RIGHTS_RESET_TITLE = "Admin rights reset by the restore"
+LOG_RIGHTS_RESET_TEXT = (
+    "The restored backup was made with an older version of the bot, so the admin rights "
+    "were reset to all on: every admin can use every admin command again and the custom "
+    "rights of single admins were removed."
+)
+LOG_RIGHTS_RESET_TODO = "Review the admin rights on the admin page (Admins)."
 LOG_TODO_FIELD = "What to do"
 LOG_NO_MANUAL_ACTION = "No manual action required."
 LOG_FAILED_TITLE = "Something failed"
@@ -516,6 +530,33 @@ def log_admin_removed_text(name: str, user_id: int, actor: str | None = None) ->
     return f"{name} (ID {user_id}) was removed as an admin{by}."
 
 
+def log_admin_rights_text(
+    name: str, user_id: int, on: int, total: int, actor: str | None = None
+) -> str:
+    by = f" by {actor}" if actor else ""
+    return (
+        f"{name} (ID {user_id}) now has custom rights{by}: {on} of {total} admin commands on."
+    )
+
+
+def log_admin_rights_reset_text(name: str, user_id: int, actor: str | None = None) -> str:
+    by = f" by {actor}" if actor else ""
+    return f"{name} (ID {user_id}) was set back to the default rights{by}."
+
+
+def log_default_rights_text(on: int, total: int, actor: str | None = None) -> str:
+    by = f" by {actor}" if actor else ""
+    return (
+        f"The default rights were changed{by}: {on} of {total} admin commands on. Admins "
+        "without custom rights follow them at once."
+    )
+
+
+def log_new_rights_text(labels: list[str]) -> str:
+    """Rights without a stored default (a newer version added them): off for admins."""
+    return "New commands are off for admins until switched on: " + ", ".join(labels) + "."
+
+
 def log_dj_list_text(admin: str, action: str, dj_name: str) -> str:
     return f"{admin} {action} the DJ {dj_name}."
 
@@ -589,6 +630,9 @@ IMPORT_SCHEMA_MISMATCH = (
 IMPORT_SAFETY_FAILED = "The safety backup could not be written, so the import was not started."
 IMPORT_DB_ERROR = "The import failed in the database and was rolled back. Nothing was changed."
 IMPORT_DONE = "The backup was restored."
+IMPORT_RIGHTS_RESET = (
+    "The admin rights were reset to all on by the restore. Review them on the Admins page."
+)
 IMPORT_DONE_RESYNC_FAILED = (
     "The backup was restored, but writing the data to Notion again failed. "
     "The next poll tries again."
@@ -790,6 +834,8 @@ SETUP_CHANGE_BUTTON = "Change settings"
 SETUP_ERROR = "Something went wrong during the setup. Press the button again."
 ADMIN_SERVER_ONLY = "Use this command on the server."
 SETUP_NO_PERMISSION = "You don't have permission to use this command."
+# An admin whose right for the command (or button) is switched off on the admin page
+RIGHT_DENIED = "You don't have permission to use this command. Ask an owner to switch it on."
 SETUP_SAVED = "Settings saved. To change a setting later, run /setup again."
 SETUP_MISSING_VALUES = "Some steps are not finished yet. Go back and choose a channel."
 SETUP_CHECK_OK = "✓ "

@@ -219,6 +219,12 @@ class BotContext:
             return self.admins.is_admin(user_id)
         return user_id in self.config.admin_user_ids
 
+    def can(self, user_id: int, key: str) -> bool:
+        """Right check from the registry cache; without a registry only env owners pass."""
+        if self.admins is not None:
+            return self.admins.can(user_id, key)
+        return user_id in self.config.admin_user_ids
+
     def admin_ids(self) -> list[int]:
         if self.admins is not None:
             return self.admins.all_ids()

@@ -9,6 +9,7 @@ from bot.cogs.setup import SetupCog
 from bot.db.setup_drafts import SetupDraft
 from bot.ui import setup_wizard as sw
 from bot.ui import texts
+from tests.conftest import allow_all, command_data
 from tests.ui.test_setup_wizard import (  # noqa: F401
     ADMIN,
     GUILD,
@@ -22,6 +23,7 @@ from tests.ui.test_setup_wizard import (  # noqa: F401
 
 def _inter(user=ADMIN):
     inter = make_inter(make_guild(), user=user)
+    inter.data = command_data("setup")
     sent = SimpleNamespace(id=777, jump_url="https://x/777")
     inter.edit_original_message = AsyncMock(return_value=sent)
     inter.bot.get_channel = MagicMock(return_value=None)
@@ -41,7 +43,11 @@ async def test_setup_check_accepts_an_added_admin():
     ctx = make_ctx()
     registry = AdminRegistry(frozenset({ADMIN}), ctx.db)
     registry._added = [777]  # as loaded from the table
+    registry._loaded = True
+    allow_all(registry)
+    ctx.admins = registry
     ctx.is_admin = registry.is_admin
+    ctx.can = registry.can
     cog = SetupCog(ctx)
     assert await cog.cog_slash_command_check(_inter(777)) is True
     assert await cog.cog_slash_command_check(_inter(999)) is False
@@ -160,3 +166,42 @@ async def test_setup_check_refuses_another_server():
     guild.configure(inter.guild_id + 1)
     assert await SetupCog(make_ctx()).cog_slash_command_check(inter) is False
     inter.response.send_message.assert_awaited_once_with(NOT_HOME_TEXT, ephemeral=True)
+
+
+def _rights_cog(off: tuple[str, ...] = ()):
+    from bot.services.admin_registry import AdminRegistry
+
+    ctx = make_ctx()
+    registry = AdminRegistry(frozenset({ADMIN}), ctx.db)
+    registry._added = [777]
+    registry._loaded = True
+    allow_all(registry)
+    for key in off:
+        registry._defaults[key] = False
+    ctx.admins = registry
+    ctx.is_admin = registry.is_admin
+    ctx.can = registry.can
+    return SetupCog(ctx)
+
+
+@pytest.mark.asyncio
+async def test_setup_on_an_idle_bot_refuses_an_admin_without_the_right(monkeypatch):
+    monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=False))
+    inter = _inter(777)
+    assert await _rights_cog(off=("setup",)).cog_slash_command_check(inter) is False
+    inter.response.send_message.assert_awaited_once_with(texts.RIGHT_DENIED, ephemeral=True)
+    assert await _rights_cog().cog_slash_command_check(_inter(777)) is True
+    assert await _rights_cog(off=("setup",)).cog_slash_command_check(_inter(ADMIN)) is True
+
+
+@pytest.mark.asyncio
+async def test_setup_refusal_is_not_answered_twice(monkeypatch):
+    monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=True))
+    cog = _rights_cog(off=("setup",))
+    inter = _inter(777)
+    state = {"done": False}
+    inter.response.send_message = AsyncMock(side_effect=lambda *a, **k: state.update(done=True))
+    inter.response.is_done = MagicMock(side_effect=lambda: state["done"])
+    assert await cog.cog_slash_command_check(inter) is False
+    await cog.cog_slash_command_error(inter, commands.CheckFailure("x"))
+    inter.response.send_message.assert_awaited_once_with(texts.RIGHT_DENIED, ephemeral=True)

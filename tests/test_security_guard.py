@@ -21,6 +21,7 @@ import bot
 from bot.cogs.admins_cog import AdminsCog
 from bot.config import Config
 from bot.context import BotContext
+from bot.services.admin_rights import BUTTON_RIGHTS
 from bot.web.app import create_app
 from bot.web.auth import COOKIE_NAME, SessionManager
 from tests.web.test_app import PASSWORD, FakeService
@@ -99,7 +100,10 @@ async def test_a_stranger_fails_every_cog_check() -> None:
 
 
 @pytest.mark.asyncio
-async def test_only_owners_pass_the_admins_command_check() -> None:
+@pytest.mark.parametrize("readable", [True, False])
+async def test_only_owners_pass_the_admins_command_check(readable: bool) -> None:
+    from tests.conftest import command_data
+
     ctx = _ctx()
     ctx.admins = MagicMock()
     ctx.admins.is_admin.return_value = True
@@ -107,8 +111,20 @@ async def test_only_owners_pass_the_admins_command_check() -> None:
     ctx.admins.ensure_loaded = AsyncMock()
     cog = AdminsCog(ctx, MagicMock())
     inter = _inter(ADMIN)
+    if readable:
+        inter.data = command_data("admins list")  # refused by OWNER_ONLY_COMMANDS
     with pytest.raises(commands.CheckFailure):
         await cog.cog_slash_command_check(inter)
+
+
+def test_autocompletes_never_use_the_admin_list_alone() -> None:
+    """An autocomplete sees only the top-level command: it must check its leaf's right."""
+    for rel in ("cogs/admin.py", "cogs/schedule_cog.py"):
+        tree = ast.parse((ROOT / rel).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and "autocomplete" in node.name:
+                source = ast.unparse(node)
+                assert "is_admin" not in source, f"{rel}:{node.name} gates with is_admin"
 
 
 def test_every_slash_command_is_server_only() -> None:
@@ -200,6 +216,10 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             ("POST", "/discord-events/settings"),
             ("POST", "/discord-events/template/check"),
             ("POST", "/discord-events/template/save"),
+            ("GET", "/admins/rights"),
+            ("POST", "/admins/rights"),
+            ("POST", "/admins/rights/reset"),
+            ("POST", "/admins/rights/defaults"),
         }
         assert wanted <= found
         for method, path in sorted(wanted):
@@ -228,17 +248,9 @@ async def test_a_session_without_csrf_cannot_post() -> None:
 
 # --- views and popups ------------------------------------------------------------------
 
-# Views that only admins may use: each must check is_admin itself (the popup or button
-# can be reached by a crafted custom id).
-ADMIN_VIEWS = {
-    "bot.cogs.admin": {"_ConfirmDelete", "_ConfirmCancelEvent"},
-    "bot.ui.log_reply": {"LogReplyView", "ReplyModal"},
-    "bot.ui.management_lineup": {"ManagementInfoView"},
-    "bot.ui.poster_review": {"PosterReviewView"},
-    "bot.ui.schedule_views": {"ApplyChangesView"},
-    "bot.ui.setup_rules": {"RuleModal"},
-    "bot.ui.setup_wizard": {"SetupWizardView", "ValuesModal"},
-}
+# Views that only admins may use are listed in BUTTON_RIGHTS ("module.Class" -> right): each
+# checks its right through require_right at click time (the popup or button can be reached
+# by a crafted custom id).
 # Views for DJs and everyone: they act on the user who presses them (inter.author) or are
 # bound to one user by GatedView, and show no data of other people.
 USER_VIEWS = {
@@ -250,8 +262,11 @@ USER_VIEWS = {
         "CancellationView", "CancelConfirmView", "OutreachView",
     },
 }
-# Names whose admin check lives outside the class body (a helper the class delegates to).
-CHECKED_ELSEWHERE = {"RuleModal": "on_rule_submitted in bot.ui.setup_wizard checks is_admin"}
+# Classes whose right check lives outside the class body: "module.Class" -> the function
+# ("module", "Class.method") the class delegates to.
+CHECKED_ELSEWHERE = {
+    "bot.ui.setup_rules.RuleModal": ("bot.ui.setup_wizard", "SetupWizardView.on_rule_submitted"),
+}
 
 
 def _ui_classes():
@@ -263,20 +278,104 @@ def _ui_classes():
                 yield module.__name__, name, cls
 
 
+def _import_path(path: str):
+    module, _, name = path.rpartition(".")
+    return getattr(importlib.import_module(module), name)
+
+
 def test_every_view_and_modal_is_classified() -> None:
-    known = {
-        (m, n) for group in (ADMIN_VIEWS, USER_VIEWS) for m, names in group.items() for n in names
-    }
-    seen = {(m, n) for m, n, _ in _ui_classes()}
+    user = {f"{m}.{n}" for m, names in USER_VIEWS.items() for n in names}
+    known = set(BUTTON_RIGHTS) | user
+    seen = {f"{m}.{n}" for m, n, _ in _ui_classes()}
     assert seen - known == set(), f"classify these views: {sorted(seen - known)}"
     assert known - seen == set(), f"stale entries: {sorted(known - seen)}"
+    assert set(BUTTON_RIGHTS) & user == set(), "a view is both admin-gated and a user view"
+
+
+def test_every_button_rights_class_imports() -> None:
+    for path in BUTTON_RIGHTS:
+        cls = _import_path(path)  # a typo fails here
+        assert issubclass(cls, (disnake.ui.View, disnake.ui.Modal)), path
 
 
 def test_admin_views_check_the_admin_list() -> None:
-    for module, name, cls in _ui_classes():
-        if name not in ADMIN_VIEWS.get(module, set()) or name in CHECKED_ELSEWHERE:
+    """Every admin-gated class calls require_right with its mapped right."""
+    for path, key in BUTTON_RIGHTS.items():
+        if path in CHECKED_ELSEWHERE:
+            module, qualname = CHECKED_ELSEWHERE[path]
+            owner, _, method = qualname.partition(".")
+            source = inspect.getsource(getattr(getattr(importlib.import_module(module), owner),
+                                               method))
+        else:
+            source = inspect.getsource(_import_path(path))
+        assert "require_right(" in source, f"{path} never calls require_right"
+        assert f'"{key}"' in source, f"{path} never names its right {key!r}"
+
+
+# Where is_admin, admin_user_ids and admin_ids() may still be read: the admin list itself,
+# the command check, the one
+# right helper, and the counting of stored poster votes (a switched-off right must never
+# drop a block or an approval). Every other gate uses require_right.
+IS_ADMIN_ALLOWED = {
+    "context.py": None,  # None: anywhere in the file
+    "services/admin_registry.py": None,
+    "services/admin_management.py": None,
+    "cogs/admin.py": {"admin_command_check"},
+    "ui/gates.py": {"has_right", "require_right"},
+    "poster/rules.py": {"is_approved"},
+    "services/posters.py": {
+        "PosterService._review_text", "PosterService.state_for",
+        "PosterService._denied",  # picks the refusal text only; the right check is can()
+    },
+    "main.py": {"main", "main.on_ready"},  # builds the registry from the owners; setup pings
+    "web/service.py": {"AdminPageService.list_admins"},  # lists the admins to show them
+}
+
+
+# The membership gates: is_admin, and the raw lists behind it (admin_user_ids, admin_ids()).
+_GATE_NAMES = {"is_admin", "admin_user_ids", "admin_ids"}
+
+
+def _is_admin_uses(tree: ast.AST):
+    """(qualified function name, line) of every use of an admin membership gate."""
+    found: list[tuple[str, int]] = []
+
+    def visit(node: ast.AST, scope: list[str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = [*scope, node.name]
+        hit = (isinstance(node, ast.Attribute) and node.attr in _GATE_NAMES) or (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _GATE_NAMES
+        )
+        if hit:
+            found.append((".".join(scope), node.lineno))
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(tree, [])
+    return found
+
+
+def test_is_admin_is_read_only_in_the_allowlist() -> None:
+    offenders = []
+    for file in sorted(ROOT.rglob("*.py")):
+        rel = file.relative_to(ROOT).as_posix()
+        allowed = IS_ADMIN_ALLOWED.get(rel, set())
+        if allowed is None:
             continue
-        assert "is_admin" in inspect.getsource(cls), f"{module}.{name} never calls is_admin"
+        for scope, line in _is_admin_uses(ast.parse(file.read_text())):
+            if scope not in allowed:
+                offenders.append(f"{rel}:{line} ({scope or 'module'})")
+    assert offenders == [], f"use require_right instead of is_admin: {offenders}"
+
+
+def test_the_is_admin_allowlist_has_no_stale_entries() -> None:
+    for rel, allowed in IS_ADMIN_ALLOWED.items():
+        assert (ROOT / rel).exists(), f"{rel} is gone"
+        if allowed is not None:
+            uses = {scope for scope, _ in _is_admin_uses(ast.parse((ROOT / rel).read_text()))}
+            assert allowed <= uses, f"stale allowlist entries in {rel}: {allowed - uses}"
 
 
 def test_user_views_never_read_another_persons_data_by_id() -> None:

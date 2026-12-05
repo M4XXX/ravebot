@@ -1,6 +1,7 @@
 """Fixtures for the opt-in real-SQL tests (see tests/pg/__init__.py for how to run them)."""
 import pytest
 
+from bot.services.admin_rights import RIGHTS
 from tests.pg import URL, run_alembic
 
 TABLES = (
@@ -9,7 +10,7 @@ TABLES = (
     "manual_events, events, notion_mirror, notion_outbox, sync_issues, schedule_rules, "
     "management_lineup_messages, dj_channel_lineup_posts, dm_menus, announcement_rules, "
     "announcement_posts, poster_templates, poster_presets, poster_assets, "
-    "poster_backgrounds, posters, poster_votes, discord_events"
+    "poster_backgrounds, posters, poster_votes, discord_events, admin_rights, admin_right_defaults"
 )
 
 
@@ -39,5 +40,11 @@ async def pool(schema):
     async with pool.acquire() as conn:
         await conn.execute(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE")
         await conn.execute("ALTER SEQUENCE guest_dj_id_seq RESTART")
+        # Keep every right allowed so tests that add admins keep working.
+        await conn.execute(
+            "INSERT INTO admin_right_defaults (right_key, allowed) "
+            "SELECT k, TRUE FROM unnest($1::text[]) AS k",
+            [r.key for r in RIGHTS],
+        )
     yield pool
     await pool.close()

@@ -21,6 +21,7 @@ def _click_inter(author_id=ADMIN, message_id=500):
     inter = MagicMock()
     inter.author.id = author_id
     inter.message.id = message_id
+    inter.response.is_done = MagicMock(return_value=False)
     inter.response.send_message = AsyncMock()
     inter.response.send_modal = AsyncMock()
     return inter
@@ -88,6 +89,7 @@ def _modal_inter(text, organizer="Orga", author_id=ADMIN):
     inter.author.display_name = organizer
     inter.author.name = organizer
     inter.text_values = {"message": text}
+    inter.response.is_done = MagicMock(return_value=False)
     inter.response.send_message = AsyncMock()
     inter.response.defer = AsyncMock()
     inter.followup.send = AsyncMock()
@@ -217,9 +219,11 @@ async def test_long_reply_is_cut_then_escaped_with_note() -> None:
 @pytest.mark.asyncio
 async def test_added_admin_is_accepted_and_stranger_still_refused() -> None:
     from bot.services.admin_registry import AdminRegistry
+    from tests.conftest import allow_all
 
     ctx = _ctx()
     ctx.admins = AdminRegistry(frozenset({ADMIN}), ctx.db)
+    allow_all(ctx.admins)
     with patch("bot.services.admin_registry.add_web_admin", AsyncMock(return_value=True)):
         await ctx.admins.add(777)
     view = LogReplyView(ctx)

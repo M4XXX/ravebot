@@ -1,9 +1,10 @@
 """AdminManagementService: add and remove admins, shared by the slash commands and the
 admin page.
 
-The registry writes the database before memory, so a failed save changes nothing. The
-admin log entries are best effort: they are posted only while the bot is active and a
-failing post never fails or undoes the change.
+Also saves the rights of single admins and the default rights. The registry writes the
+database before memory, so a failed save changes nothing. The admin log entries are best
+effort: they are posted only while the bot is active (while idle only the process log gets
+a line) and a failing post never fails or undoes the change.
 """
 import logging
 import re
@@ -28,6 +29,8 @@ DISCORD_UNREACHABLE = "Could not reach Discord. Try again."
 IS_BOT = "Bots cannot be admins."
 IS_OWNER = "Owners can only be changed with ADMIN_USER_IDS."
 NOT_ADDED = "This person is not an added admin."
+ADMIN_GONE = "That admin was removed."
+RIGHTS_UNREADABLE = "The admin rights could not be read. Reload the page and try again."
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,65 @@ class AdminManagementService:
         await self._log("log_admin_removed", name, user_id, actor)
         return AdminChange(True, f"Removed {name}.", name)
 
+    async def save_rights(
+        self, user_id: int, values: dict[str, bool], actor: str | None
+    ) -> AdminChange:
+        """Store a custom rights set for an added admin (the full set the caller built)."""
+        registry = self._registry
+        if refused := await self._rights_refusal(user_id):
+            return refused
+        try:
+            saved = await registry.set_custom(user_id, values)
+        except Exception:
+            logger.warning("Could not save the rights of an admin", exc_info=True)
+            return AdminChange(False, SAVE_FAILED)
+        if not saved:  # removed between the check and the transaction
+            return AdminChange(False, ADMIN_GONE)
+        name = await self.display_name(user_id) or str(user_id)
+        on = sum(1 for allowed in values.values() if allowed)
+        await self._log("log_admin_rights_saved", name, user_id, on, len(values), actor)
+        return AdminChange(True, f"The rights of {name} are saved.", name)
+
+    async def clear_rights(self, user_id: int, actor: str | None) -> AdminChange:
+        """Drop an added admin's custom set: they follow the default rights again."""
+        if refused := await self._rights_refusal(user_id):
+            return refused
+        try:
+            await self._registry.clear_custom(user_id)
+        except Exception:
+            logger.warning("Could not reset the rights of an admin", exc_info=True)
+            return AdminChange(False, SAVE_FAILED)
+        name = await self.display_name(user_id) or str(user_id)
+        await self._log("log_admin_rights_reset", name, user_id, actor)
+        return AdminChange(True, f"{name} uses the default rights again.", name)
+
+    async def save_default_rights(
+        self, values: dict[str, bool], actor: str | None
+    ) -> AdminChange:
+        registry = self._registry
+        await registry.ensure_loaded()
+        if not registry.rights_loaded:
+            return AdminChange(False, RIGHTS_UNREADABLE)
+        try:
+            await registry.set_defaults(values)
+        except Exception:
+            logger.warning("Could not save the default rights", exc_info=True)
+            return AdminChange(False, SAVE_FAILED)
+        on = sum(1 for allowed in values.values() if allowed)
+        await self._log("log_default_rights_saved", on, len(values), actor)
+        return AdminChange(True, "The default rights are saved.")
+
+    async def _rights_refusal(self, user_id: int) -> AdminChange | None:
+        registry = self._registry
+        await registry.ensure_loaded()
+        if not registry.rights_loaded:
+            return AdminChange(False, RIGHTS_UNREADABLE)
+        if registry.is_owner(user_id):
+            return AdminChange(False, IS_OWNER)
+        if user_id not in registry.added:
+            return AdminChange(False, ADMIN_GONE)
+        return None
+
     async def list_admins(self) -> list[tuple[int, str | None, bool]]:
         """(user id, display name or None, is owner): owners first, then added admins."""
         registry = self._registry
@@ -129,10 +191,15 @@ class AdminManagementService:
             logger.warning("Could not look up a Discord user name", exc_info=True)
             return None
 
-    async def _log(self, method: str, name: str, user_id: int, actor: str | None) -> None:
+    async def _log(self, method: str, *args: Any) -> None:
+        """Post an admin log entry while the bot is active; while idle only log it here."""
         try:
             service = self._ctx.log_service
-            if service is not None and await bot_is_active(self._bot, self._ctx.db):
-                await getattr(service, method)(name, user_id, actor)
+            if service is None:
+                return
+            if await bot_is_active(self._bot, self._ctx.db):
+                await getattr(service, method)(*args)
+            else:
+                logger.info("Not posted while the bot is idle: %s%r", method, args)
         except Exception:
             logger.warning("Could not post the %s log entry", method, exc_info=True)

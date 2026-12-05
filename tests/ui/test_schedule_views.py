@@ -25,9 +25,10 @@ def _changes(n: int) -> list[PendingChange]:
 def _view(n: int = 2, admin: int = 7):
     ctx = MagicMock()
     ctx.is_admin = lambda uid: uid == admin
+    ctx.can = lambda uid, key: uid == admin
     ctx.maintenance = None
     ctx.schedule_service.apply = AsyncMock(return_value=n)
-    return ctx, ApplyChangesView(ctx, 111, admin, _changes(n))
+    return ctx, ApplyChangesView(ctx, 111, admin, _changes(n), opened_by="schedule apply")
 
 
 def _inter(uid: int = 7, values=None):

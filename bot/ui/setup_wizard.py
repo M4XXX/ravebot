@@ -48,7 +48,7 @@ from bot.services.schedule_rules import Rule
 from bot.services.schedule_settings import GridSettings
 from bot.timezone import DEFAULT_TIMEZONE, is_valid_timezone, set_timezone
 from bot.ui import setup_rules, texts
-from bot.ui.gates import refuse_in_maintenance
+from bot.ui.gates import refuse_in_maintenance, require_right
 from bot.ui.schedule_views import ApplyChangesView
 from bot.ui.setup_options import (
     ASAP_VALUE,
@@ -1068,10 +1068,9 @@ class SetupWizardView(disnake.ui.View):
     # --- access and state ---
 
     async def interaction_check(self, inter: disnake.MessageInteraction) -> bool:
-        if self.ctx.is_admin(inter.author.id):
-            return True
-        await _private(inter, texts.SETUP_ONLY_ORGANIZERS)
-        return False
+        return await require_right(
+            self.ctx, inter, "setup", non_admin_text=texts.SETUP_ONLY_ORGANIZERS
+        )
 
     async def _draft(self, inter: Any) -> SetupDraft | None:
         """The open draft of this message; otherwise the refusal is sent and None returned."""
@@ -1318,8 +1317,9 @@ class SetupWizardView(disnake.ui.View):
 
     async def on_rule_submitted(self, inter: Any, message_id: int, answers: dict[str, Any]) -> None:
         """The Add rule popup was sent: keep the rule until its start event is picked."""
-        if not self.ctx.is_admin(inter.author.id):
-            await _private(inter, texts.SETUP_ONLY_ORGANIZERS)
+        if not await require_right(
+            self.ctx, inter, "setup", non_admin_text=texts.SETUP_ONLY_ORGANIZERS
+        ):
             return
         pending, error = setup_rules.parse_rule_fields(answers)
         if pending is None:
@@ -1506,8 +1506,7 @@ class ValuesModal(disnake.ui.Modal):
 
     async def callback(self, inter: disnake.ModalInteraction) -> None:
         ctx = self._wizard.ctx
-        if not ctx.is_admin(inter.author.id):
-            await _private(inter, texts.SETUP_ONLY_ORGANIZERS)
+        if not await require_right(ctx, inter, "setup", non_admin_text=texts.SETUP_ONLY_ORGANIZERS):
             return
         parsed, errors = self._parser(dict(inter.text_values))
         if errors:
@@ -1803,7 +1802,7 @@ async def _offer_apply(ctx: "BotContext", inter: Any, guild_id: int) -> None:
         pending = await service.pending_changes(guild_id)
         if not pending:
             return
-        view = ApplyChangesView(ctx, guild_id, inter.author.id, pending)
+        view = ApplyChangesView(ctx, guild_id, inter.author.id, pending, opened_by="setup")
         view.origin = inter
         await inter.followup.send(
             view.content(texts.SETUP_APPLY_INTRO), view=view, ephemeral=True

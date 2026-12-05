@@ -280,3 +280,27 @@ async def test_actor_falls_back_to_id() -> None:
     inter.author.display_name = "\u202e"
     await _drive(cog, inter, _calls(cog, inter)["add"])
     service.add.assert_awaited_once_with(50, actor=str(OWNER))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sub", ["add", "remove", "list"])
+async def test_owner_only_leaf_refuses_an_admin_with_every_right(sub) -> None:
+    from tests.conftest import allow_all, command_data
+
+    ctx = _ctx()
+    allow_all(ctx.admins)
+    ctx.admins._defaults[f"admins {sub}"] = True  # a stored value does not make it a right
+    ctx.can = ctx.admins.can
+    service = _service()
+    cog = _cog(ctx, service)
+    inter = _inter(ADMIN)
+    inter.data = command_data(f"admins {sub}")
+    ran = await _drive(cog, inter, _calls(cog, inter)[sub])
+    assert ran is False
+    assert _sent(inter) == [OWNER_ONLY]
+    service.add.assert_not_awaited()
+    service.remove.assert_not_awaited()
+    service.list_admins.assert_not_awaited()
+    owner = _inter(OWNER)
+    owner.data = command_data(f"admins {sub}")
+    assert await _drive(cog, owner, _calls(cog, owner)[sub]) is True

@@ -16,6 +16,7 @@ DAY = datetime.date(2026, 12, 5)
 def _ctx(admins=frozenset({1})) -> MagicMock:
     ctx = MagicMock()
     ctx.is_admin = lambda uid: uid in admins
+    ctx.can = lambda uid, key: uid in admins
     ctx.maintenance = None
     ctx.db = MagicMock()
     service = MagicMock()
@@ -218,17 +219,18 @@ async def test_start_autocomplete_returns_label_to_iso_max_25(
     ]
     ctx.schedule_service.upcoming_dates.return_value = dates
     cog = _cog(ctx)
-    out = await cog.rule_start_autocomplete(_inter(), "")
+    out = await cog.rule_start_autocomplete(_inter(), "", key="schedule rule add")
     assert ctx.schedule_service.upcoming_dates.call_args.args == (111, 25)
     assert out["Rave Night · 05.12.2026"] == "2026-12-05"
-    assert await cog.rule_start_autocomplete(_inter(uid=99), "") == {}
+    assert await cog.rule_start_autocomplete(_inter(uid=99), "", key="schedule rule add") == {}
 
 
 @pytest.mark.asyncio
 async def test_autocomplete_nothing_while_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=False))
     cog = _cog(_ctx())
-    assert await cog.rule_start_autocomplete(_inter(), "") == {}
+    assert await cog.rule_start_autocomplete(_inter(), "", key="schedule rule add") == {}
+    assert await cog.rule_add_start_autocomplete(_inter(), "") == {}
 
 
 def test_command_tree() -> None:
@@ -244,3 +246,31 @@ def test_command_tree() -> None:
         "schedule show", "schedule default", "schedule apply",
         "schedule rule add", "schedule rule edit", "schedule rule remove",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "args", "key"),
+    [
+        ("schedule_default", ("genre", None), "schedule default"),
+        ("schedule_apply", (), "schedule apply"),
+        ("rule_add", ("genre", "Techno", 1, DAY.isoformat()), "schedule rule add"),
+        ("rule_edit", ("3", None, 4, None), "schedule rule edit"),
+        ("rule_remove", ("3",), "schedule rule remove"),
+    ],
+)
+async def test_apply_view_remembers_the_command_that_opened_it(
+    monkeypatch: pytest.MonkeyPatch, command, args, key
+) -> None:
+    """The Apply buttons need the opening command's right and schedule apply."""
+    stored = Rule(3, "location", "B", 2, DAY)
+    monkeypatch.setattr("bot.cogs.schedule_cog.db_rules.get_rule", AsyncMock(return_value=stored))
+    monkeypatch.setattr("bot.cogs.schedule_cog.db_rules.get_default", AsyncMock(return_value=None))
+    ctx = _ctx()
+    ctx.schedule_service.pending_changes.return_value = _pending()
+    cog = _cog(ctx)
+    inter = _inter()
+    await getattr(cog, command).callback(cog, inter, *args)
+    view = _reply(inter)[1]["view"]
+    assert isinstance(view, ApplyChangesView)
+    assert view.required_rights == tuple(dict.fromkeys((key, "schedule apply")))

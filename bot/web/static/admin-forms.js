@@ -1,5 +1,5 @@
 /* Shared field script of the admin page: live checks, clear buttons, counters, file
-   checks on pick and the DJ list filter. It reads only data-* attributes the server
+   checks on pick, the DJ list filter and the "All on/off" buttons of the admin rights. It reads only data-* attributes the server
    writes and builds DOM with createElement/textContent. The server still checks
    everything; without this script every page works as before. */
 (function () {
@@ -377,7 +377,31 @@
     input.addEventListener("input", run);
   }
 
+  // --- admin rights: "All on" / "All off" per group (data-rights-all) --------------
+  // The buttons are rendered hidden; without this script every switch works on its own.
+
+  function bindRightsAll(button) {
+    var group = button.closest("[data-rights-group]");
+    if (!group) {
+      return;
+    }
+    var on = button.dataset.rightsAll === "on";
+    button.hidden = false;
+    button.addEventListener("click", function () {
+      Array.prototype.forEach.call(
+        group.querySelectorAll('input[type="checkbox"]'),
+        function (box) {
+          if (box.checked !== on) {
+            box.checked = on;
+            box.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+      );
+    });
+  }
+
   each("[data-check]", bindCheck);
+  each("button[data-rights-all]", bindRightsAll);
   each("[data-clear]", bindClear);
   each("textarea[data-count]", bindCount);
   each("textarea[data-placeholders]", bindPlaceholders);
