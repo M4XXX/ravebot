@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import disnake
 
 from bot.ui import texts
-from bot.ui.gates import GatedView, _reply, refuse_in_maintenance
+from bot.ui.gates import GatedView, _reply, refuse_in_maintenance, require_right
 
 if TYPE_CHECKING:
     from bot.context import BotContext
@@ -26,8 +26,9 @@ class PosterReviewView(GatedView):
     ) -> None:
         if await refuse_in_maintenance(inter, self.ctx):
             return
-        if not self.ctx.is_admin(inter.author.id):
-            await _reply(inter, texts.POSTER_ADMINS_ONLY)
+        if not await require_right(
+            self.ctx, inter, "button:poster-review", non_admin_text=texts.POSTER_ADMINS_ONLY
+        ):
             return
         service = getattr(self.ctx, "poster_service", None)
         if service is None:

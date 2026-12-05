@@ -14,6 +14,7 @@ from bot.db.log_replies import get_log_reply_user
 from bot.services.dm import dm_user
 from bot.ui import texts
 from bot.ui.embeds import _safe_dj_name
+from bot.ui.gates import require_right
 
 if TYPE_CHECKING:
     from bot.context import BotContext
@@ -67,9 +68,10 @@ class ReplyModal(disnake.ui.Modal):
         )
 
     async def callback(self, inter: disnake.ModalInteraction) -> None:
-        # Only an admin is shown this popup; the check is kept here as well.
-        if not self._ctx.is_admin(inter.author.id):
-            await inter.response.send_message(texts.LOG_REPLY_ORGANIZERS_ONLY, ephemeral=True)
+        # The right is checked again on submit: it may have been switched off meanwhile.
+        if not await require_right(
+            self._ctx, inter, "button:log-reply", non_admin_text=texts.LOG_REPLY_ORGANIZERS_ONLY
+        ):
             return
         text = inter.text_values["message"]
         await inter.response.defer(ephemeral=True)
@@ -107,8 +109,9 @@ class LogReplyView(disnake.ui.View):
 
     @disnake.ui.button(label="Reply", style=disnake.ButtonStyle.primary, custom_id="log:reply")
     async def reply(self, button: disnake.ui.Button, inter: disnake.MessageInteraction) -> None:
-        if not self.ctx.is_admin(inter.author.id):
-            await inter.response.send_message(texts.LOG_REPLY_ORGANIZERS_ONLY, ephemeral=True)
+        if not await require_right(
+            self.ctx, inter, "button:log-reply", non_admin_text=texts.LOG_REPLY_ORGANIZERS_ONLY
+        ):
             return
         user_id = None
         if self.ctx.db is not None:

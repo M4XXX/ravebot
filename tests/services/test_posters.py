@@ -255,6 +255,8 @@ class Env:
         self.renders: list[bytes] = []
         self.render_error: dict[str, Exception] = {}
         self.admins = {ADMIN, ADMIN2}
+        # (admin id, right key) pairs switched off; vote counting must ignore them
+        self.rights_off: set[tuple[int, str]] = set()
 
         async def get_value(pool, guild_id, key):
             return self.config.get(key)
@@ -299,6 +301,7 @@ class Env:
 
         self.ctx = make_real_ctx(db=MagicMock())
         self.ctx.is_admin = lambda uid: uid in self.admins
+        self.ctx.can = lambda uid, key: uid in self.admins and (uid, key) not in self.rights_off
         self.ctx.log_service = SimpleNamespace(log_attention=AsyncMock())
         self.ctx.announcement_service = SimpleNamespace(tick=AsyncMock())
         self.ctx.poster_intent = True
@@ -633,6 +636,38 @@ async def test_block_from_a_removed_admin_no_longer_counts(env) -> None:
     assert (await env.service.state_for(env.repo.events[0])).approved is False
     env.admins.discard(ADMIN2)
     assert (await env.service.state_for(env.repo.events[0])).approved is True
+
+
+async def test_block_still_counts_after_the_poster_right_is_switched_off(env) -> None:
+    """Rights are checked when a button is pressed; stored votes count by admin membership."""
+    msg = await _reviewed(env)
+    await env.service.vote(msg.id, ADMIN, "accept")
+    await env.service.vote(msg.id, ADMIN2, "block")
+    env.rights_off.add((ADMIN2, "button:poster-review"))
+    env.rights_off.add((ADMIN, "button:poster-review"))
+    event = env.repo.events[0]
+    assert (await env.service.state_for(event)).approved is False
+    poster = env.repo.versions("ev1")[0]
+    text = env.service._review_text(poster, event)
+    assert f"Blocked by: <@{ADMIN2}>" in text and f"Accepted by: <@{ADMIN}>" in text
+
+
+async def test_accept_still_counts_when_the_rights_did_not_load(env) -> None:
+    msg = await _reviewed(env)
+    await env.service.vote(msg.id, ADMIN2, "accept")
+    env.ctx.can = lambda uid, key: False  # rights not loaded: every admin is denied
+    assert (await env.service.state_for(env.repo.events[0])).approved is True
+
+
+async def test_vote_and_new_background_need_the_poster_right(env) -> None:
+    msg = await _reviewed(env)
+    env.rights_off.add((ADMIN, "button:poster-review"))
+    assert await env.service.vote(msg.id, ADMIN, "accept") == texts.POSTER_ADMINS_ONLY
+    assert await env.service.vote(msg.id, ADMIN, "block") == texts.POSTER_ADMINS_ONLY
+    assert await env.service.new_background(msg.id, ADMIN) == texts.POSTER_ADMINS_ONLY
+    assert env.repo.versions("ev1")[0].votes == {}
+    assert len(env.repo.versions("ev1")) == 1
+    assert await env.service.vote(msg.id, ADMIN2, "accept") == texts.POSTER_VOTE_ACCEPTED
 
 
 async def test_non_admin_is_refused(env) -> None:

@@ -118,7 +118,11 @@ RIGHT_KEYS: frozenset[str] = frozenset(r.key for r in RIGHTS)
 # Commands only owners may run; they are not rights and are not shown on the admin page.
 OWNER_ONLY_COMMANDS: frozenset[str] = frozenset({"admins add", "admins remove", "admins list"})
 
-# "module.Class" of every admin-gated view or modal -> the right it needs.
+# "module.Class" of every admin-gated view or modal -> the right it needs, checked with
+# require_right at click or submit time. ApplyChangesView is the one exception to "one right":
+# it also needs the right of the command that opened it (schedule default, schedule rule
+# add/edit/remove); a view opened by the setup wizard needs only "setup", which includes
+# applying.
 BUTTON_RIGHTS: dict[str, str] = {
     "bot.ui.poster_review.PosterReviewView": "button:poster-review",
     "bot.ui.management_lineup.ManagementInfoView": "button:lineup-info",

@@ -6,7 +6,7 @@ import disnake
 
 from bot.services.schedule import PendingChange
 from bot.ui import texts
-from bot.ui.gates import refuse_in_maintenance
+from bot.ui.gates import refuse_in_maintenance, require_right
 
 logger = logging.getLogger(__name__)
 
@@ -15,12 +15,27 @@ TIMEOUT_SECONDS = 15 * 60
 
 
 class ApplyChangesView(disnake.ui.View):
-    """Apply to all / Pick events / Keep all, for the admin who changed the rules."""
+    """Apply to all / Pick events / Keep all, for the admin who changed the rules.
+
+    `opened_by` is the right of the command that opened the view. A click needs that right
+    and "schedule apply"; "setup" includes applying, so a view from the wizard needs only it.
+    """
 
     def __init__(
-        self, ctx: Any, guild_id: int, admin_id: int, changes: list[PendingChange]
+        self,
+        ctx: Any,
+        guild_id: int,
+        admin_id: int,
+        changes: list[PendingChange],
+        *,
+        opened_by: str,
     ) -> None:
         super().__init__(timeout=TIMEOUT_SECONDS)
+        self.required_rights: tuple[str, ...] = (
+            (opened_by,)
+            if opened_by == "setup"
+            else tuple(dict.fromkeys((opened_by, "schedule apply")))
+        )
         self._ctx = ctx
         self._guild_id = guild_id
         self._admin_id = admin_id
@@ -37,10 +52,12 @@ class ApplyChangesView(disnake.ui.View):
         return texts.apply_content(self.lines(), intro)
 
     async def interaction_check(self, inter: disnake.MessageInteraction) -> bool:
-        if inter.author.id == self._admin_id and self._ctx.is_admin(inter.author.id):
-            return True
-        await inter.response.send_message(texts.APPLY_NOT_YOURS, ephemeral=True)
-        return False
+        if inter.author.id != self._admin_id:
+            await inter.response.send_message(texts.APPLY_NOT_YOURS, ephemeral=True)
+            return False
+        return await require_right(
+            self._ctx, inter, self.required_rights, non_admin_text=texts.APPLY_NOT_YOURS
+        )
 
     async def on_timeout(self) -> None:
         if self.origin is None:

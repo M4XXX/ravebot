@@ -64,14 +64,15 @@ class ScheduleCog(commands.Cog):
         )
 
     async def _reply_after_change(
-        self, inter: disnake.ApplicationCommandInteraction, guild_id: int, text: str
+        self, inter: disnake.ApplicationCommandInteraction, guild_id: int, text: str, key: str
     ) -> None:
+        """Reply with the pending changes; the Apply buttons need `key` and schedule apply."""
         pending = await self._service.pending_changes(guild_id)
         if not pending:
             reply = f"{text}\n{texts.SCHEDULE_NO_CHANGES}".strip()
             await inter.followup.send(reply, ephemeral=True)
             return
-        view = ApplyChangesView(self.ctx, guild_id, inter.author.id, pending)
+        view = ApplyChangesView(self.ctx, guild_id, inter.author.id, pending, opened_by=key)
         view.origin = inter
         await inter.followup.send(view.content(text), view=view, ephemeral=True)
 
@@ -145,7 +146,9 @@ class ScheduleCog(commands.Cog):
             await inter.followup.send(str(exc), ephemeral=True)
             return
         stored = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
-        await self._reply_after_change(inter, inter.guild_id, texts.default_set(field, stored))
+        await self._reply_after_change(
+            inter, inter.guild_id, texts.default_set(field, stored), "schedule default"
+        )
 
     @schedule_base.sub_command(name="apply", description="Apply rules to upcoming events")
     async def schedule_apply(self, inter: disnake.ApplicationCommandInteraction) -> None:
@@ -153,7 +156,7 @@ class ScheduleCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
-        await self._reply_after_change(inter, inter.guild_id, "")
+        await self._reply_after_change(inter, inter.guild_id, "", "schedule apply")
 
     @schedule_base.sub_command_group(name="rule", description="Repeating genre or location")
     async def rule_group(self, inter: disnake.ApplicationCommandInteraction) -> None:
@@ -189,7 +192,7 @@ class ScheduleCog(commands.Cog):
             return
         labels = await self._anchor_labels(guild_id)
         await self._reply_after_change(
-            inter, guild_id, texts.rule_added(self._line(added, labels))
+            inter, guild_id, texts.rule_added(self._line(added, labels)), "schedule rule add"
         )
 
     @rule_add.autocomplete("start")
@@ -281,7 +284,7 @@ class ScheduleCog(commands.Cog):
             return
         labels = await self._anchor_labels(guild_id)
         await self._reply_after_change(
-            inter, guild_id, texts.rule_edited(self._line(saved, labels))
+            inter, guild_id, texts.rule_edited(self._line(saved, labels)), "schedule rule edit"
         )
 
     @rule_edit.autocomplete("start")
@@ -307,7 +310,9 @@ class ScheduleCog(commands.Cog):
         if not await self._service.remove_rule(inter.guild_id, stored.id):
             await inter.followup.send(texts.RULE_NOT_FOUND, ephemeral=True)
             return
-        await self._reply_after_change(inter, inter.guild_id, texts.rule_removed(stored.id))
+        await self._reply_after_change(
+            inter, inter.guild_id, texts.rule_removed(stored.id), "schedule rule remove"
+        )
 
     async def _stored_rule(self, guild_id: int, raw: str) -> Rule | None:
         try:

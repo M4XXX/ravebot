@@ -1142,7 +1142,9 @@ class _ConfirmDelete(disnake.ui.View):
         self._admin_id = admin_id
 
     async def interaction_check(self, inter: disnake.MessageInteraction) -> bool:
-        return inter.author.id == self._admin_id and self._ctx.is_admin(inter.author.id)
+        if inter.author.id != self._admin_id:
+            return False  # the answer is private: only its admin sees the buttons
+        return await require_right(self._ctx, inter, "dj remove")
 
     @disnake.ui.button(label="Delete", style=disnake.ButtonStyle.danger)
     async def confirm(
@@ -1190,7 +1192,9 @@ class _ConfirmCancelEvent(disnake.ui.View):
         self._inter = inter  # the command interaction, to edit the question on timeout
 
     async def interaction_check(self, inter: disnake.MessageInteraction) -> bool:
-        return inter.author.id == self._admin_id and self._ctx.is_admin(inter.author.id)
+        if inter.author.id != self._admin_id:
+            return False  # the answer is private: only its admin sees the buttons
+        return await require_right(self._ctx, inter, "cancel event")
 
     async def on_timeout(self) -> None:
         try:

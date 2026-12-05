@@ -191,7 +191,10 @@ def _add_cog(bot: commands.Bot, cog: commands.Cog) -> None:
 
 
 async def notify_admins_if_idle(bot: commands.Bot, db: object, admin_ids: object) -> None:
-    """While the bot is idle, DM every admin that setup is missing. Never raises."""
+    """While the bot is idle, DM the given admins that setup is missing. Never raises.
+
+    The caller passes owners and the admins with the setup right.
+    """
     try:
         if await activation.bot_is_active(bot, db):
             return
@@ -495,7 +498,9 @@ async def main() -> None:
                     await ctx.admins.ensure_loaded()
             except Exception:
                 logger.warning("Could not load the added admins", exc_info=True)
-            await notify_admins_if_idle(bot, ctx.db, ctx.admin_ids())
+            # Only who may run /setup is asked to run it: owners and admins with the right
+            setup_admins = [i for i in ctx.admin_ids() if ctx.can(i, "setup")]
+            await notify_admins_if_idle(bot, ctx.db, setup_admins)
             if ctx.notion_problem and ctx.log_service is not None:
                 try:
                     await ctx.log_service.log_attention(

@@ -69,6 +69,8 @@ PURGE_AFTER_DAYS = 7
 # Reviews of events older than this are not looked at again (votes there are refused).
 CLOSE_WINDOW_DAYS = 30
 VOTES = ("accept", "block")
+# Accept, Block and New background all need this right when pressed (see BUTTON_RIGHTS)
+REVIEW_RIGHT = "button:poster-review"
 POSTED = "posted"
 CLAIMED = "claimed"
 ENDED = "ended"  # a final announcement: never edited again, but its picture is public
@@ -727,7 +729,8 @@ class PosterService:
         """
         if vote not in VOTES:
             raise ValueError(f"Unknown vote: {vote!r}")
-        if not self.ctx.is_admin(admin_id):
+        # The right counts when the button is pressed; stored votes count by admin list
+        if not self.ctx.can(admin_id, REVIEW_RIGHT):
             return texts.POSTER_ADMINS_ONLY
         if getattr(self.ctx, "maintenance", None):
             return texts.MAINTENANCE
@@ -758,7 +761,7 @@ class PosterService:
 
     async def new_background(self, message_id: int, admin_id: int) -> str:
         """Render the newest version again with another background. Never raises."""
-        if not self.ctx.is_admin(admin_id):
+        if not self.ctx.can(admin_id, REVIEW_RIGHT):
             return texts.POSTER_ADMINS_ONLY
         if getattr(self.ctx, "maintenance", None):
             return texts.MAINTENANCE

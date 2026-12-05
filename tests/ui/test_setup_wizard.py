@@ -864,10 +864,13 @@ async def test_modal_refuses_non_admin(store):
 
 async def _added_admin_ctx(added: int):
     from bot.services.admin_registry import AdminRegistry
+    from tests.conftest import allow_all
 
     ctx = make_ctx()
     ctx.is_admin = lambda user_id: ctx.admins.is_admin(user_id)
+    ctx.can = lambda user_id, key: ctx.admins.can(user_id, key)
     ctx.admins = AdminRegistry(frozenset({ADMIN}), ctx.db)
+    allow_all(ctx.admins)
     with patch("bot.services.admin_registry.add_web_admin", AsyncMock(return_value=True)):
         await ctx.admins.add(added)
     return ctx
@@ -1990,6 +1993,7 @@ async def test_save_offers_apply_view(store):
     kwargs = inter.followup.send.await_args.kwargs
     view = kwargs["view"]
     assert isinstance(view, ApplyChangesView) and view.origin is inter
+    assert view.required_rights == ("setup",)  # setup includes applying
     assert kwargs["ephemeral"] is True
     assert inter.followup.send.await_args.args[0] == view.content(texts.SETUP_APPLY_INTRO)
 

@@ -501,21 +501,30 @@ async def test_startup_creates_and_loads_the_admin_registry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_startup_dm_goes_to_owners_plus_added_admins() -> None:
+@pytest.mark.parametrize(
+    ("defaults", "custom", "expected"),
+    [
+        ({"setup": True}, {}, [10, 30, 7, 8]),
+        ({"setup": True}, {8: {"setup": False}}, [10, 30, 7]),
+        ({"setup": False}, {7: {"setup": True}}, [10, 30, 7]),
+        ({}, {}, [10, 30]),  # a right without a stored value is off
+    ],
+)
+async def test_startup_dm_goes_to_owners_and_admins_with_setup(defaults, custom, expected) -> None:
     from bot import main as main_mod
 
     s = _Startup()
     s.config.admin_user_ids = frozenset({30, 10})
-    with patch("bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[7])), \
-         patch("bot.services.admin_registry.load_defaults", AsyncMock(return_value={})), \
-         patch("bot.services.admin_registry.load_custom", AsyncMock(return_value={})):
+    with patch("bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[7, 8])), \
+         patch("bot.services.admin_registry.load_defaults", AsyncMock(return_value=defaults)), \
+         patch("bot.services.admin_registry.load_custom", AsyncMock(return_value=custom)):
         await s.run()
     s.bot.guilds = []
     notify = AsyncMock()
     with patch.object(main_mod, "notify_admins_if_idle", new=notify), \
          patch.object(main_mod.activation, "bot_is_active", new=AsyncMock(return_value=False)):
         await s.bot.event.call_args.args[0]()
-    notify.assert_awaited_once_with(s.bot, s.ctx.db, [10, 30, 7])
+    notify.assert_awaited_once_with(s.bot, s.ctx.db, expected)
 
 
 @pytest.mark.asyncio

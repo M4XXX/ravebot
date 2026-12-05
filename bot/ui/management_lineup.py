@@ -23,7 +23,7 @@ from bot.notion.models import STATUS_CANCELED, EventInfo, SlotInfo
 from bot.services.fully_booked import is_fully_booked
 from bot.ui import texts
 from bot.ui.embeds import EmbedColors, _safe_dj_name
-from bot.ui.gates import GatedView, _reply, refuse_in_maintenance
+from bot.ui.gates import GatedView, _reply, refuse_in_maintenance, require_right
 
 if TYPE_CHECKING:
     from bot.context import BotContext
@@ -234,8 +234,9 @@ class ManagementInfoView(GatedView):
         if await refuse_in_maintenance(inter, self.ctx):
             return
         # Privacy: nothing about the lineup is loaded before this check passes
-        if not self.ctx.is_admin(inter.author.id):
-            await _reply(inter, texts.MGMT_INFO_ADMINS_ONLY)
+        if not await require_right(
+            self.ctx, inter, "button:lineup-info", non_admin_text=texts.MGMT_INFO_ADMINS_ONLY
+        ):
             return
         try:
             db = require_db(self.ctx)

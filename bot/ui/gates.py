@@ -50,21 +50,38 @@ async def has_right(ctx: Any, user_id: int, key: str, *, retry: bool = True) -> 
     return bool(ctx.can(user_id, key))
 
 
-async def require_right(ctx: Any, inter: Any, key: str, *, retry: bool = True) -> bool:
-    """The one gate for admin rights: True if the author may use `key`.
+async def require_right(
+    ctx: Any,
+    inter: Any,
+    key: str | tuple[str, ...],
+    *,
+    retry: bool = True,
+    non_admin_text: str | None = None,
+) -> bool:
+    """The one gate for admin rights (commands, views, popups): True if the author may.
 
-    Otherwise the author gets one private answer and False: a blocked admin the RIGHT_DENIED
-    text (logged at INFO with user id and key), anyone else the plain permission text.
-    `retry=False` skips the retry load (the caller has just run it).
+    `key` is one right or a tuple of rights that must all be on. Otherwise the author gets
+    one private answer and False: a blocked admin the RIGHT_DENIED text (logged at INFO
+    with user id and key), anyone else `non_admin_text` (default: the plain permission
+    text). `retry=False` skips the retry load (the caller has just run it). Views call it
+    at click or submit time, so a right switched off after the view was sent applies.
     """
     user_id = inter.author.id
-    if await has_right(ctx, user_id, key, retry=retry):
+    keys = (key,) if isinstance(key, str) else key
+    if not keys:
+        raise ValueError("require_right needs at least one right")
+    one = keys[0]
+    for one in keys:
+        if not await has_right(ctx, user_id, one, retry=retry):
+            break
+        retry = False  # loaded once is enough
+    else:
         return True
     if ctx.is_admin(user_id):
-        logger.info("Admin %s was refused: the right %r is off", user_id, key)
+        logger.info("Admin %s was refused: the right %r is off", user_id, one)
         await _reply(inter, texts.RIGHT_DENIED)
     else:
-        await _reply(inter, texts.SETUP_NO_PERMISSION)
+        await _reply(inter, non_admin_text or texts.SETUP_NO_PERMISSION)
     return False
 
 
