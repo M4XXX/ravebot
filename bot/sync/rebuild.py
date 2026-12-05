@@ -102,6 +102,8 @@ async def rebuild_from_notion(ctx: Any, *, post_result: bool = True) -> ActionRe
                 ctx.sync_problem = None
             else:
                 ctx.maintenance = paused
+    if report is not None and report.result.ok:
+        await maintenance.resync_dj_applications(ctx)
     ctx.rebuild_report = report
     if report is None:  # not reached: without a report the import raised above
         return ActionResult(False, texts.REBUILD_FAILED)

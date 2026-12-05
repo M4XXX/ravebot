@@ -1751,6 +1751,56 @@ def setup_discord_events_step(
     )
 
 
+SETUP_DJA_QUESTION = (
+    "Optional: should members apply for the DJ role with an Apply as DJ button? "
+    "Switch it on or off, choose the channel for the button and decide whether an "
+    "admin reviews each application. The feature needs the DJ role, the application "
+    "channel and, with review on, the DJ management channel: when you save and one is "
+    "missing, the admin page and the setting refuse to turn it on, and here it is "
+    "saved as off. Next is always possible."
+)
+SETUP_DJA_ALL_MET = "Everything the feature needs is set."
+
+
+def dj_applications_summary_line(
+    enabled: bool, channel: str | None, review: bool, missing: Sequence[str]
+) -> str:
+    """The DJ applications settings, as in the wizard summary."""
+    if not enabled:
+        return "DJ applications: off"
+    if missing:
+        return f"DJ applications: stays off until set: {', '.join(missing)}"
+    mode = "admin review" if review else "no admin review"
+    return f"DJ applications: on, channel {channel}, {mode}"
+
+
+def setup_dj_applications_step(
+    number: int,
+    total: int,
+    enabled: bool,
+    channel: str | None,
+    review: bool,
+    missing: Sequence[str],
+) -> str:
+    lines = [
+        f"**Step {number} of {total}: DJ applications**",
+        SETUP_DJA_QUESTION,
+        "",
+        f"DJ applications: {'on' if enabled else 'off'}",
+        f"Application channel: {channel or 'not set'}",
+        f"Require admin review: {'on' if review else 'off'}",
+    ]
+    if enabled and missing:
+        lines.append(f"Still missing: {', '.join(missing)}. Saved as off until they exist.")
+    elif enabled:
+        lines.append(SETUP_DJA_ALL_MET)
+    return "\n".join(lines)
+
+
+def setup_dja_stays_off(missing: Sequence[str]) -> str:
+    return f"DJ applications stay off until these are set: {', '.join(missing)}."
+
+
 def announce_poster_changed(kind: str, on: bool) -> str:
     if on:
         return f"The approved poster is attached to new {kind} announcements."
@@ -1934,3 +1984,116 @@ DISCORD_EVENT_COVER_TODO = (
 
 def discord_event_cover_refused(name: str) -> str:
     return f"Discord refused the cover picture for the Discord event of {escape_text(name)}."
+
+
+# --- DJ applications -------------------------------------------------------------------------
+
+# The Apply message in the application channel
+DJ_APPLY_MESSAGE = (
+    "**Become a DJ**\n"
+    "Want to play at our raves? Press **Apply as DJ**. Once you have the DJ role, I send "
+    "you a DM to set up your DJ profile."
+)
+DJ_APPLY_BUTTON = "Apply as DJ"
+# What could not be posted (admin log entry about a channel)
+DJ_APPLY_MESSAGE_LABEL = "Apply as DJ message"
+DJ_REVIEW_LABEL = "DJ application review"
+# Private replies to a press of Apply as DJ
+DJ_APPLY_IN_REVIEW = "Thanks! Your application is in review. You may get a DM once it is accepted."
+DJ_APPLY_ALREADY_DJ = "You already have the DJ role."
+DJ_APPLY_UNAVAILABLE = "Applications are not available right now. Please try again later."
+DJ_APPLY_DECLINED = "Your application cannot be submitted right now."
+DJ_APPLY_ROLE_GIVEN = "You are a DJ now! You may receive a DM to set up your DJ profile."
+DJ_APPLY_IDLE = "I can't answer right now. Please try again later."
+DJ_APPLY_ROLE_FAILED = (
+    "Your application could not be completed right now. The organizers were told. "
+    "Please try again later."
+)
+DJ_APPLY_FAILED = "Sorry, that did not work. Please try again."
+DJ_APPLY_ADMINS_ONLY = "Only bot admins can review DJ applications."
+
+# The review message in the DJ management channel
+DJ_REVIEW_QUESTION = "Should this member get the DJ role?"
+DJ_REVIEW_RULE = "The first Accept or Decline decides."
+DJ_REVIEW_ADMINS_ONLY = "Only bot admins can review DJ applications."
+DJ_REVIEW_UNKNOWN = "I do not know this application."
+DJ_REVIEW_OWN = (
+    "You cannot decide your own application. Another admin or an owner has to do it."
+)
+DJ_REVIEW_ALREADY_DECIDED = "This application was already decided."
+DJ_REVIEW_NOT_DECLINED = "This application is not declined, so there is nothing to clear."
+DJ_REVIEW_OWN_CLEAR = "You cannot clear the decline of your own application."
+DJ_REVIEW_DECLINED_REPLY = "Declined. The member cannot apply again until the decline is cleared."
+DJ_REVIEW_CLEARED_REPLY = "Decline cleared. The member can apply again."
+DJ_REVIEW_LEFT_REPLY = "The applicant left the server, so the application is closed."
+DJ_REVIEW_ALREADY_DJ_REPLY = "The applicant already has the DJ role, so the application is closed."
+DJ_REVIEW_ROLE_FAILED_REPLY = (
+    "The DJ role could not be given. The reason is shown in the review message; "
+    "press Accept again after fixing it."
+)
+DJ_ROLE_NOT_SET = "no DJ role is set (run /setup)"
+DJ_ROLE_FORBIDDEN = (
+    "the bot may not give this role (it needs Manage Roles, and its highest role must be "
+    "above the DJ role)"
+)
+DJ_ROLE_HTTP_ERROR = "Discord refused the change"
+DJ_ROLE_MEMBER_UNKNOWN = "the member could not be found right now"
+DJ_REVIEW_STATUS_OPEN = "Status: waiting for a decision"
+DJ_REVIEW_STATUS_LEFT = "Closed: the applicant left the server."
+DJ_REVIEW_STATUS_ALREADY_DJ = "Closed: the applicant already has the DJ role."
+
+LOG_DJ_APPLY_TITLE = "DJ application"
+LOG_DJ_APPLY_ROLE_FAILED_TITLE = "DJ role not given"
+LOG_DJ_APPLY_ROLE_FAILED_TODO = (
+    "Give the bot the Manage Roles permission and move its highest role above the DJ role. "
+    "Then press Accept on the review again, or ask the member to press Apply again."
+)
+LOG_DJ_APPLY_CHANNEL_TODO = (
+    "Check the application channel and the DJ management channel on the admin page, and "
+    "give the bot permission to view and send messages there."
+)
+
+
+def dj_review_text(user_id: int, name: str | None, status: str | None = None) -> str:
+    """The review message of an application; `status` is the result or problem line."""
+    who = f"<@{user_id}>" + (f" ({escape_text(name)})" if name else "")
+    lines = ["**DJ application**", f"Applicant: {who}", DJ_REVIEW_QUESTION, DJ_REVIEW_RULE]
+    lines.append(status or DJ_REVIEW_STATUS_OPEN)
+    return "\n".join(lines)
+
+
+def dj_review_accepted(admin_id: int) -> str:
+    return f"Accepted by <@{admin_id}>. The DJ role was given."
+
+
+def dj_review_declined(admin_id: int) -> str:
+    return f"Declined by <@{admin_id}>. The member cannot apply again until this is cleared."
+
+
+def dj_review_cleared(admin_id: int | None) -> str:
+    who = f"<@{admin_id}>" if admin_id is not None else "the owner on the admin page"
+    return f"Decline cleared by {who}. The member can apply again."
+
+
+def dj_review_role_failed(reason: str) -> str:
+    return f"The DJ role could not be given: {reason}. Press Accept again after fixing it."
+
+
+def dj_review_accepted_reply(user_id: int) -> str:
+    return f"Accepted: <@{user_id}> got the DJ role."
+
+
+def log_dj_apply_granted(user_id: int) -> str:
+    return f"<@{user_id}> became a DJ through the Apply button."
+
+
+def log_dj_apply_role_failed(user_id: int, reason: str) -> str:
+    return f"The DJ role could not be given to <@{user_id}>: {reason}."
+
+
+def log_dj_apply_cleared(user_id: int) -> str:
+    return f"The decline of <@{user_id}> was cleared on the admin page. They can apply again."
+
+
+def dj_apply_channel_problem(channel_id: int, what: str) -> str:
+    return f"The {what} could not be posted in channel <#{channel_id}>."

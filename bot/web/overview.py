@@ -8,12 +8,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from bot.db import config
+from bot.db import dj_applications as db_dj_apps
 from bot.db import events as db_events
 from bot.guild import home_guild
 from bot.policy import BookingRules, current_rules
 from bot.services import announcement_settings as ann_settings
 from bot.services import discord_event_settings as de_settings
-from bot.services import poster_settings
+from bot.services import dj_apply_settings, poster_settings
 from bot.services.lineup import future_events
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.timezone import local_today
@@ -32,7 +33,7 @@ from bot.web.pages import (
     id_row,
     labeled_input_parts,
 )
-from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus
+from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus, dj_apply_missing
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,10 @@ class OverviewFacts:
     announcements_on: bool | None = None
     poster_on: bool | None = None
     discord_events_on: bool | None = None
+    dj_apply_on: bool | None = None
+    dj_apply_review: bool = True
+    dj_apply_open: int = 0
+    dj_apply_missing: list[str] = field(default_factory=list)
     permissions: list[Permission] = field(default_factory=list)
 
 
@@ -169,6 +174,20 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
     dj_channel = _int(await config.get_value(db, guild.id, DJ_CHANNEL_KEY))
     management = _int(await config.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY))
     discord_events = await de_settings.load(db, guild.id)
+    dj_apply = await dj_apply_settings.load(db, guild.id)
+    try:
+        dj_apply_open = await db_dj_apps.count_open(db, guild.id)
+    except Exception:
+        logger.warning("Could not count the open DJ applications", exc_info=True)
+        dj_apply_open = 0
+    dj_apply_lacks: list[str] = []
+    if dj_apply.enabled:
+        try:
+            dj_apply_lacks = await dj_apply_missing(
+                db, guild, dj_apply.channel_id, dj_apply.review
+            )
+        except Exception:
+            logger.warning("Could not check the DJ application settings", exc_info=True)
     intents = getattr(bot, "intents", None)
     settings = ChannelSettings(
         dj_channel=dj_channel,
@@ -185,6 +204,10 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
         announcements_on=announce.general_enabled or announce.start_enabled,
         poster_on=poster.enabled,
         discord_events_on=discord_events.enabled,
+        dj_apply_on=dj_apply.enabled,
+        dj_apply_review=dj_apply.review,
+        dj_apply_open=dj_apply_open,
+        dj_apply_missing=dj_apply_lacks,
         permissions=[*check_permissions(guild, settings), discord_events_permission(guild)],
     )
 
@@ -251,6 +274,22 @@ def _switch(on: bool | None) -> tuple[str, str | None]:
     return ("On", "on") if on else ("Off", "off")
 
 
+def _dj_apply_tile(facts: OverviewFacts) -> Tile:
+    on = facts.dj_apply_on
+    if on is None:
+        return Tile("DJ applications", "/dj-applications", "", None)
+    dot = "on" if on else "off"
+    if not on:
+        status = "off"
+    elif facts.dj_apply_missing:
+        status, dot = "on, missing: " + ", ".join(facts.dj_apply_missing), "warn"
+    else:
+        status = "on, review required" if facts.dj_apply_review else "on, instant"
+    if facts.dj_apply_open > 0:
+        status += f", {facts.dj_apply_open} open"
+    return Tile("DJ applications", "/dj-applications", status, dot)
+
+
 def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None) -> list[Tile]:
     djs = "" if facts.djs is None else _plural(facts.djs, "DJ", "DJs")
     if facts.next_event is None:
@@ -269,6 +308,7 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
         Tile("Announcements", "/announcements", ann, ann_dot),
         Tile("Discord events", "/discord-events", de, de_dot),
         Tile("Poster", "/poster", post, post_dot),
+        _dj_apply_tile(facts),
     ]
     if sync is not None and sync.enabled:
         open_issues = len(sync.issues)

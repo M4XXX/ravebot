@@ -515,6 +515,7 @@ async def run_upgrade_import_if_needed(ctx: Any) -> None:
         if result.ok:
             ctx.maintenance = None
             ctx.sync_problem = None
+            await maintenance.resync_dj_applications(ctx)
             logger.info(
                 "Imported %d events, %d slots and %d DJs from Notion",
                 result.events, result.slots, result.djs,

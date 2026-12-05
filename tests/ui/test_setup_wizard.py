@@ -52,6 +52,7 @@ class Store:
             data.setdefault(sw.STEPS_V6_MARKER, True)
             data.setdefault(sw.STEPS_V7_MARKER, True)
             data.setdefault(sw.STEPS_V8_MARKER, True)
+            data.setdefault(sw.STEPS_V9_MARKER, True)
         return SetupDraft(d.guild_id, d.message_id, d.channel_id, d.step, data)
 
     async def save_draft(self, db, guild_id, message_id, channel_id, step, data):
@@ -64,6 +65,7 @@ class Store:
             data.pop(sw.STEPS_V6_MARKER, None)
             data.pop(sw.STEPS_V7_MARKER, None)
             data.pop(sw.STEPS_V8_MARKER, None)
+            data.pop(sw.STEPS_V9_MARKER, None)
         self.drafts[guild_id] = SetupDraft(guild_id, message_id, channel_id, step, data)
 
     async def delete_draft(self, db, guild_id):
@@ -271,6 +273,7 @@ async def test_every_control_refuses_non_admin(store):
         sw.ID_ANN_CHANNEL, sw.ID_ANN_CLEAR,
         sw.ID_POSTER_TOGGLE, sw.ID_POSTER_CHANNEL, sw.ID_POSTER_CLEAR,
         sw.ID_DEVENTS_TOGGLE,
+        sw.ID_DJA_TOGGLE, sw.ID_DJA_CHANNEL, sw.ID_DJA_CLEAR, sw.ID_DJA_REVIEW_TOGGLE,
     }
     assert all(v.timeout is None for v in sw.registered_views(ctx))
     for _ in sorted(registered):
@@ -371,13 +374,13 @@ async def test_navigation_back_next_and_summary(store):
 
 
 def test_total_steps_follows_step_list():
-    assert sw.total_steps() == len(sw.STEPS) - 1 == 21
+    assert sw.total_steps() == len(sw.STEPS) - 1 == 22
     assert sw.STEPS[-1] == "summary"
     assert sw.STEPS == [
         "welcome", "dj_channel", "log_channel", "roles", "slots", "start_time", "slot_length",
         "schedule", "interval", "first_date", "lookahead", "default_genre", "default_location",
         "rules", "timezone", "invites", "management_channel", "announcement_channel",
-        "posters", "booking_rules", "discord_events", "summary",
+        "posters", "booking_rules", "discord_events", "dj_applications", "summary",
     ]
 
 
@@ -528,6 +531,7 @@ async def test_change_settings_prefills_all_stored_values(store):
         "orig_management_channel": None,
         "poster_enabled": False, "orig_poster_enabled": False, "orig_poster_channel": None,
         "discord_events_enabled": False,
+        "dj_apply_enabled": False, "dj_apply_review": True,
         "slot_limit_enabled": True, "slot_limit_max": 2,
         "cancel_cutoff_enabled": True, "cancel_cutoff_minutes": 60,
     }
@@ -555,7 +559,7 @@ async def test_save_writes_all_keys_applies_zone_and_runs_no_effects(store):
         "default_start_time", "slot_duration_minutes", "event_interval_days",
         "event_lookahead_count", "timezone", "outreach_enabled", "outreach_days_before",
         "outreach_cooldown_hours", "event_schedule_enabled", "first_event_date",
-        "poster_enabled", "discord_events_enabled",
+        "poster_enabled", "discord_events_enabled", "dj_apply_enabled", "dj_apply_review",
         "slot_limit_enabled", "slot_limit_max", "cancel_cutoff_enabled",
         "cancel_cutoff_minutes",
     }
@@ -1317,7 +1321,7 @@ def test_next_step_clamps_at_both_ends():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("data", "total"), [({}, 21), (OFF, 15)])
+@pytest.mark.parametrize(("data", "total"), [({}, 22), (OFF, 16)])
 async def test_step_numbers_are_consecutive(store, data, total):
     ctx = make_ctx()
     guild = make_guild()
@@ -1458,8 +1462,10 @@ async def test_old_invites_draft_goes_next_to_summary_and_back_to_invites(store)
     await view._navigate(make_inter(guild), 1)
     assert store.drafts[GUILD].step == STEP["discord_events"]
     await view._navigate(make_inter(guild), 1)
+    assert store.drafts[GUILD].step == STEP["dj_applications"]
+    await view._navigate(make_inter(guild), 1)
     assert store.drafts[GUILD].step == SUMMARY
-    for _ in range(6):
+    for _ in range(7):
         await view._navigate(make_inter(guild), -1)
     assert store.drafts[GUILD].step == INVITES
 
@@ -2104,12 +2110,12 @@ def _button(view, cid):
 
 
 def test_management_step_sits_right_before_booking_rules_and_summary():
-    assert sw.STEPS[-6:] == [
+    assert sw.STEPS[-7:] == [
         "management_channel", "announcement_channel", "posters", "booking_rules",
-        "discord_events", "summary",
+        "discord_events", "dj_applications", "summary",
     ]
-    assert sw.total_steps() == 21
-    assert sw.total_steps({"event_schedule_enabled": False}) == 15
+    assert sw.total_steps() == 22
+    assert sw.total_steps({"event_schedule_enabled": False}) == 16
 
 
 @pytest.mark.asyncio
@@ -2250,7 +2256,7 @@ async def test_old_summary_draft_loads_at_the_new_summary(store):
     )
     store.legacy.add(GUILD)  # keep the stored markers as they are
     await sw.SetupWizardView(ctx)._navigate(make_inter(make_guild()), -1)
-    assert store.drafts[GUILD].step == STEP["discord_events"]
+    assert store.drafts[GUILD].step == STEP["dj_applications"]
 
 
 @pytest.mark.asyncio
@@ -2431,10 +2437,10 @@ def _rule_config(store):
 
 
 def test_booking_rules_step_sits_right_before_summary():
-    assert sw.STEPS.index("booking_rules") == len(sw.STEPS) - 3
+    assert sw.STEPS.index("booking_rules") == len(sw.STEPS) - 4
     assert sw.STEPS[sw.STEPS.index("booking_rules") - 1] == "posters"
     assert sw.STEPS[sw.STEPS.index("booking_rules") + 1] == "discord_events"
-    assert sw.step_number("booking_rules") == sw.total_steps() - 1 == 20
+    assert sw.step_number("booking_rules") == sw.total_steps() - 2 == 20
     assert (sw.ID_SLOT_LIMIT_TOGGLE, sw.ID_CUTOFF_TOGGLE, sw.ID_RULES_CHANGE) == (
         "setup:slot_limit_toggle", "setup:cutoff_toggle", "setup:rules_change",
     )
@@ -2645,7 +2651,7 @@ async def test_v4_summary_draft_loads_at_the_new_summary(store):
     })
     store.legacy.add(GUILD)  # keep the stored markers as they are
     await sw.SetupWizardView(ctx)._navigate(make_inter(make_guild()), -1)
-    assert store.drafts[GUILD].step == STEP["discord_events"]
+    assert store.drafts[GUILD].step == STEP["dj_applications"]
     assert store.drafts[GUILD].data[sw.STEPS_V5_MARKER] is True
 
 
@@ -3080,10 +3086,10 @@ def devents_guild(*, manage=False, create=False):
 
 
 def test_discord_events_step_sits_right_before_summary():
-    assert sw.STEPS[-2:] == ["discord_events", "summary"]
+    assert sw.STEPS[-3:] == ["discord_events", "dj_applications", "summary"]
     assert sw.ID_DEVENTS_TOGGLE == "setup:devents_toggle"
     assert sw.DISCORD_EVENTS_KEY == "discord_events_enabled"
-    assert sw.step_number("discord_events") == sw.total_steps() == 21
+    assert sw.step_number("discord_events") == sw.total_steps() - 1 == 21
 
 
 @pytest.mark.asyncio
@@ -3179,3 +3185,214 @@ async def test_write_all_stores_the_discord_events_switch(store):
     assert store.config[(GUILD, "discord_events_enabled")] == "true"
     await sw._write_all(MagicMock(), GUILD, dict(FULL))
     assert store.config[(GUILD, "discord_events_enabled")] == "false"
+
+
+# ---------- DJ applications step ----------
+
+DJA = STEP["dj_applications"]
+DJA_CH = 777
+
+
+def test_dj_applications_step_sits_between_discord_events_and_summary():
+    assert sw.STEPS[-3:] == ["discord_events", "dj_applications", "summary"]
+    assert sw.STEPS_V9_MARKER == "steps_v9"
+    assert sw.ID_DJA_TOGGLE == "setup:dja_toggle"
+    assert sw.ID_DJA_CHANNEL == "setup:dja_channel"
+    assert sw.ID_DJA_CLEAR == "setup:dja_clear"
+    assert sw.ID_DJA_REVIEW_TOGGLE == "setup:dja_review_toggle"
+    assert (sw.DJA_ENABLED_KEY, sw.DJA_CHANNEL_KEY, sw.DJA_REVIEW_KEY) == (
+        "dj_apply_enabled", "dj_apply_channel", "dj_apply_review"
+    )
+    assert sw.step_number("dj_applications") == sw.total_steps() == 22
+
+
+@pytest.mark.asyncio
+async def test_dj_applications_layout_and_registered_views_carry_every_control():
+    wanted = [
+        sw.ID_DJA_TOGGLE, sw.ID_DJA_CHANNEL, sw.ID_DJA_CLEAR, sw.ID_DJA_REVIEW_TOGGLE,
+        sw.ID_BACK, sw.ID_NEXT,
+    ]
+    assert sw._layout(SetupDraft(0, 0, 0, DJA, {})).visible == wanted
+    registered = set()
+    for view in sw.registered_views(make_ctx()):
+        registered |= ids(view)
+    assert set(wanted) <= registered
+
+
+def test_drafts_before_the_dj_applications_step_move_past_it():
+    base = {sw.DRAFT_MARKER: True, sw.STEPS_MARKER: True, sw.STEPS_V4_MARKER: True,
+            sw.STEPS_V5_MARKER: True, sw.STEPS_V6_MARKER: True, sw.STEPS_V7_MARKER: True,
+            sw.STEPS_V8_MARKER: True}
+    devents = SetupDraft(1, 2, 3, STEP["discord_events"], dict(base))
+    old_summary = SetupDraft(1, 2, 3, STEP["dj_applications"], dict(base))  # old index 21
+    legacy = SetupDraft(1, 2, 3, 6, {"rerun": True})
+    for draft in (devents, old_summary, legacy):
+        sw.migrate_legacy_draft(draft)
+        assert draft.data[sw.STEPS_V9_MARKER] is True
+    assert devents.step == STEP["discord_events"]
+    assert old_summary.step == STEP["summary"]
+    assert legacy.step == STEP["summary"]
+    again = SetupDraft(1, 2, 3, DJA, dict(old_summary.data))
+    sw.migrate_legacy_draft(again)
+    assert again.step == DJA
+
+
+@pytest.mark.asyncio
+async def test_dj_applications_step_shows_state_and_warns_about_missing_settings(store):
+    seed(store, DJA, {**FULL, "dj_apply_enabled": True})
+    step = await sw.render_step(make_ctx(), make_guild(), store.drafts[GUILD])
+    assert f"Step {DJA + 1} of {sw.total_steps()}: DJ applications" in step.content
+    assert "DJ applications: on" in step.content
+    assert "Require admin review: on" in step.content
+    assert "Application channel: not set" in step.content
+    assert "Still missing" in step.content
+    assert "the application channel" in step.content
+    assert "the DJ management channel" in step.content
+    assert "refuse" in step.content
+    assert step.toggle_label == "DJ applications: on"
+    assert step.second_toggle_label == "Require admin review: on"
+    assert step.visible == [
+        sw.ID_DJA_TOGGLE, sw.ID_DJA_CHANNEL, sw.ID_DJA_CLEAR, sw.ID_DJA_REVIEW_TOGGLE,
+        sw.ID_BACK, sw.ID_NEXT,
+    ]
+    assert not step.next_disabled
+
+
+@pytest.mark.asyncio
+async def test_dj_applications_step_has_no_warning_when_complete_or_off(store):
+    full = {**FULL, "dj_apply_enabled": True, "dj_apply_channel": DJA_CH,
+            "dj_apply_review": False}
+    seed(store, DJA, full)
+    step = await sw.render_step(make_ctx(), make_guild(), store.drafts[GUILD])
+    assert "Still missing" not in step.content
+    assert f"<#{DJA_CH}>" in step.content
+    assert step.defaults == {sw.ID_DJA_CHANNEL: DJA_CH}
+    seed(store, DJA, dict(FULL))
+    step = await sw.render_step(make_ctx(), make_guild(), store.drafts[GUILD])
+    assert "DJ applications: off" in step.content
+    assert "Still missing" not in step.content
+
+
+@pytest.mark.asyncio
+async def test_dj_applications_toggles_and_clear_change_the_draft(store):
+    seed(store, DJA, {**FULL, "dj_apply_channel": DJA_CH})
+    wizard = sw.SetupWizardView(make_ctx())
+    await wizard.on_dja_toggle(make_inter(make_guild()))
+    assert store.drafts[GUILD].data["dj_apply_enabled"] is True
+    await wizard.on_dja_toggle(make_inter(make_guild()))
+    assert store.drafts[GUILD].data["dj_apply_enabled"] is False
+    await wizard.on_dja_review_toggle(make_inter(make_guild()))
+    assert store.drafts[GUILD].data["dj_apply_review"] is False
+    await wizard.on_dja_review_toggle(make_inter(make_guild()))
+    assert store.drafts[GUILD].data["dj_apply_review"] is True
+    await wizard.on_dja_clear(make_inter(make_guild()))
+    assert "dj_apply_channel" not in store.drafts[GUILD].data
+
+
+@pytest.mark.asyncio
+async def test_summary_lists_the_dj_applications_line(store):
+    lines = await sw.summary_lines(make_ctx(), make_guild(), dict(FULL), GUILD)
+    assert "DJ applications: off" in lines
+    full = {**FULL, "dj_apply_enabled": True, "dj_apply_channel": DJA_CH, "dj_apply_review": False}
+    lines = await sw.summary_lines(make_ctx(), make_guild(), full, GUILD)
+    assert f"DJ applications: on, channel <#{DJA_CH}>, no admin review" in lines
+    lines = await sw.summary_lines(
+        make_ctx(), make_guild(), {**FULL, "dj_apply_enabled": True}, GUILD
+    )
+    assert any(
+        line.startswith("DJ applications: stays off") and "the application channel" in line
+        for line in lines
+    )
+
+
+@pytest.mark.asyncio
+async def test_prefill_reads_the_dj_application_settings(store):
+    data = await sw.prefilled_data(MagicMock(), GUILD)
+    assert data["dj_apply_enabled"] is False
+    assert data["dj_apply_review"] is True
+    assert "dj_apply_channel" not in data
+    assert data[sw.STEPS_V9_MARKER] is True
+    store.config[(GUILD, "dj_apply_enabled")] = "true"
+    store.config[(GUILD, "dj_apply_channel")] = str(DJA_CH)
+    store.config[(GUILD, "dj_apply_review")] = "false"
+    data = await sw.prefilled_data(MagicMock(), GUILD)
+    assert data["dj_apply_enabled"] is True
+    assert data["dj_apply_channel"] == DJA_CH
+    assert data["dj_apply_review"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_older_draft_gets_the_stored_dj_application_settings(store):
+    store.config[(GUILD, "dj_apply_review")] = "false"
+    seed(store, STEP["booking_rules"], {**FULL, sw.STEPS_V8_MARKER: True}, legacy=True)
+    draft = await sw._load_draft(MagicMock(), GUILD)
+    assert draft.data["dj_apply_review"] is False
+    seed(
+        store, STEP["booking_rules"],
+        {**FULL, sw.STEPS_V8_MARKER: True, sw.STEPS_V9_MARKER: True}, legacy=True,
+    )
+    draft = await sw._load_draft(MagicMock(), GUILD)
+    assert "dj_apply_review" not in draft.data
+
+
+COMPLETE_DJA = {**FULL, "dj_apply_enabled": True, "dj_apply_channel": DJA_CH,
+                "dj_apply_review": False}
+
+
+@pytest.mark.asyncio
+async def test_write_all_stores_the_dj_application_settings(store):
+    await sw._write_all(MagicMock(), GUILD, dict(COMPLETE_DJA))
+    assert store.config[(GUILD, "dj_apply_enabled")] == "true"
+    assert store.config[(GUILD, "dj_apply_channel")] == str(DJA_CH)
+    assert store.config[(GUILD, "dj_apply_review")] == "false"
+    await sw._write_all(MagicMock(), GUILD, dict(FULL))
+    assert store.config[(GUILD, "dj_apply_enabled")] == "false"
+    assert (GUILD, "dj_apply_channel") not in store.config
+    assert store.config[(GUILD, "dj_apply_review")] == "true"
+
+
+@pytest.mark.asyncio
+async def test_write_all_stores_the_feature_off_when_a_required_setting_is_missing(store):
+    # review on and no management channel: the feature cannot be on
+    await sw._write_all(
+        MagicMock(), GUILD, {**COMPLETE_DJA, "dj_apply_review": True}
+    )
+    assert store.config[(GUILD, "dj_apply_enabled")] == "false"
+    await sw._write_all(
+        MagicMock(), GUILD, {**COMPLETE_DJA, "dj_apply_review": True, sw.MGMT_KEY: MGMT_CH}
+    )
+    assert store.config[(GUILD, "dj_apply_enabled")] == "true"
+    data = {k: v for k, v in COMPLETE_DJA.items() if k != "dj_role_id"}
+    await sw._write_all(MagicMock(), GUILD, {**data, "dj_role_id": None})
+    assert store.config[(GUILD, "dj_apply_enabled")] == "false"
+
+
+@pytest.mark.asyncio
+async def test_activate_syncs_the_apply_message_and_says_when_the_feature_stays_off(store):
+    ctx = make_ctx()
+    ctx.dj_application_service = MagicMock()
+    ctx.dj_application_service.sync_apply_message = AsyncMock()
+    ctx.dj_application_service.reconcile = AsyncMock()
+    seed(store, SUMMARY, {**FULL, "dj_apply_enabled": True})
+    inter = make_inter(make_guild())
+    with patch("bot.ui.setup_wizard.replenish_events", AsyncMock(return_value=0)):
+        await sw.activate_from_draft(ctx, inter)
+    ctx.dj_application_service.sync_apply_message.assert_awaited_once()
+    ctx.dj_application_service.reconcile.assert_awaited_once()
+    assert store.config[(GUILD, "dj_apply_enabled")] == "false"
+    assert "DJ applications stay off" in last_content(inter)
+
+
+@pytest.mark.asyncio
+async def test_save_syncs_and_a_failing_sync_does_not_fail_the_save(store):
+    ctx = make_ctx()
+    ctx.dj_application_service = MagicMock()
+    ctx.dj_application_service.sync_apply_message = AsyncMock(side_effect=RuntimeError("x"))
+    ctx.dj_application_service.reconcile = AsyncMock()
+    seed(store, SUMMARY, {**COMPLETE_DJA, "rerun": True})
+    inter = make_inter(make_guild())
+    await sw.save_from_draft(ctx, inter)
+    assert store.config[(GUILD, "dj_apply_enabled")] == "true"
+    ctx.dj_application_service.sync_apply_message.assert_awaited_once()
+    ctx.dj_application_service.reconcile.assert_awaited_once()
+    assert last_content(inter) == texts.SETUP_SAVED

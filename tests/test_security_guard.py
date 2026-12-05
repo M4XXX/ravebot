@@ -216,6 +216,9 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             ("POST", "/discord-events/settings"),
             ("POST", "/discord-events/template/check"),
             ("POST", "/discord-events/template/save"),
+            ("GET", "/dj-applications"),
+            ("POST", "/dj-applications/settings"),
+            ("POST", "/dj-applications/clear"),
             ("GET", "/admins/rights"),
             ("POST", "/admins/rights"),
             ("POST", "/admins/rights/reset"),
@@ -255,6 +258,7 @@ async def test_a_session_without_csrf_cannot_post() -> None:
 # bound to one user by GatedView, and show no data of other people.
 USER_VIEWS = {
     "bot.ui.dj_profile": {"OnboardingIntroView", "QuestionView", "SummaryView", "OverviewView"},
+    "bot.ui.dj_apply": {"ApplyView"},
     "bot.ui.gates": {"GatedView"},
     "bot.ui.views": {
         "FlowView", "FallbackMenuView", "LineupEventPickView", "LineupPostView",
@@ -327,6 +331,9 @@ IS_ADMIN_ALLOWED = {
         "PosterService._review_text", "PosterService.state_for",
         "PosterService._denied",  # picks the refusal text only; the right check is can()
     },
+    "services/dj_applications.py": {
+        "DjApplicationService._denied",  # picks the refusal text only; the right check is can()
+    },
     "main.py": {"main", "main.on_ready"},  # builds the registry from the owners; setup pings
     "web/service.py": {"AdminPageService.list_admins"},  # lists the admins to show them
 }
@@ -392,7 +399,7 @@ def test_user_views_never_read_another_persons_data_by_id() -> None:
 ANSWER_MODULES = [
     "cogs/admin.py", "cogs/schedule_cog.py", "cogs/setup.py", "cogs/admins_cog.py",
     "ui/management_lineup.py", "ui/schedule_views.py", "ui/log_reply.py", "ui/setup_rules.py",
-    "cogs/announcements_cog.py", "ui/poster_review.py", "cogs/poster_cog.py",
+    "cogs/announcements_cog.py", "ui/poster_review.py", "ui/dj_apply.py", "cogs/poster_cog.py",
 ]
 # A public answer is allowed only here: the setup wizard message must stay editable after
 # restarts, which an ephemeral message does not.

@@ -162,6 +162,8 @@ class BotContext:
     discord_event_service: "Any | None" = None
     # PosterService: event posters and their review in the DJ management channel.
     poster_service: "Any | None" = None
+    # DjApplicationService: the Apply as DJ button and the review of applications.
+    dj_application_service: "Any | None" = None
     # True when the bot runs with the Message Content Intent (posters need it).
     poster_intent: bool = False
     # Set while the stored Notion databases are gone and no new set was approved yet:

@@ -45,6 +45,7 @@ from bot.web.auth import (
 )
 from bot.web.discord_events_page import SCRIPT_PATH as DE_SCRIPT
 from bot.web.discord_events_page import render_discord_events
+from bot.web.dj_applications_page import render_dj_applications
 from bot.web.overview import (
     OverviewFacts,
     build_alerts,
@@ -102,6 +103,7 @@ from bot.web.service import (
     DE_SETTINGS_SAVED,
     DE_TEMPLATE_RESET,
     DE_TEMPLATE_SAVED,
+    DJA_SAVED,
     FORMAT_MESSAGE,
     ActionResult,
     ann_template_reset,
@@ -172,6 +174,9 @@ _DE_DONE = {
     "template-reset": DE_TEMPLATE_RESET,
 }
 _DE_DONE_KEYS = {text: key for key, text in _DE_DONE.items()}
+# DJ applications page: ?done= keys and their fixed texts
+_DJA_DONE = {"saved": DJA_SAVED, "cleared": texts.DJ_REVIEW_CLEARED_REPLY}
+_DJA_DONE_KEYS = {text: key for key, text in _DJA_DONE.items()}
 NO_TEMPLATE_TEXT = "The template text is missing. Reload the page and try again."
 ADMIN_NAME = "The admin page"
 WRONG_PASSWORD = "Wrong password."
@@ -1277,6 +1282,45 @@ def create_app(
             return _ok_json(result, 200)
         return await de_after(request, result)
 
+    # --- DJ applications ---
+
+    async def dj_applications_page(
+        request: web.Request, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        data = await service.dj_applications()
+        if data is None:
+            return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
+        return _html(render_dj_applications(data, request["session"].csrf, message), status)
+
+    async def dja_after(request: web.Request, result: ActionResult) -> web.Response:
+        key = _DJA_DONE_KEYS.get(result.message)
+        if result.ok and key is not None:
+            return _redirect(f"/dj-applications?done={key}")
+        return await dj_applications_page(request, result, 200 if result.ok else 400)
+
+    async def get_dj_applications(request: web.Request) -> web.Response:
+        text = _DJA_DONE.get(request.query.get("done", ""))
+        return await dj_applications_page(request, ActionResult(True, text) if text else None)
+
+    async def post_dj_applications_settings(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await dj_applications_page(request, refused, 503)
+        form = await _read_form(request)
+        raw = {name: value for name in ("enabled", "review", "channel")
+               if (value := _field(form, name)) is not None}
+        return await dja_after(request, await service.save_dj_applications(raw))
+
+    async def post_dj_applications_clear(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await dj_applications_page(request, refused, 503)
+        form = await _read_form(request)
+        raw = (_field(form, "id") or "").strip()
+        if not (raw.isascii() and raw.isdigit() and len(raw) <= 18):
+            return await dj_applications_page(
+                request, ActionResult(False, texts.DJ_REVIEW_UNKNOWN), 400
+            )
+        return await dja_after(request, await service.clear_dj_decline(int(raw)))
+
     async def post_discord_event_check(request: web.Request) -> web.Response:
         text = await _template_text(request)
         if text is None:
@@ -1445,6 +1489,9 @@ def create_app(
     app.router.add_post(f"{ann_template}/save", post_template_save)
     app.router.add_get("/discord-events", get_discord_events)
     app.router.add_post("/discord-events/settings", post_discord_events_settings)
+    app.router.add_get("/dj-applications", get_dj_applications)
+    app.router.add_post("/dj-applications/settings", post_dj_applications_settings)
+    app.router.add_post("/dj-applications/clear", post_dj_applications_clear)
     app.router.add_post(DE_TEMPLATE_CHECK, post_discord_event_check)
     app.router.add_post(DE_TEMPLATE_SAVE, post_discord_event_save)
     app.router.add_post(DE_PREVIEW, post_discord_event_preview)

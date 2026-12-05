@@ -10,7 +10,9 @@ TABLES = (
     "manual_events, events, notion_mirror, notion_outbox, sync_issues, schedule_rules, "
     "management_lineup_messages, dj_channel_lineup_posts, dm_menus, announcement_rules, "
     "announcement_posts, poster_templates, poster_presets, poster_assets, "
-    "poster_backgrounds, posters, poster_votes, discord_events, admin_rights, admin_right_defaults"
+    "poster_backgrounds, posters, poster_votes, discord_events, admin_rights, "
+    "admin_right_defaults, "
+    "dj_applications"
 )
 
 

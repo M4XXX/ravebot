@@ -82,6 +82,38 @@ def _poster_review(ctx: Any) -> Click:
     return click
 
 
+def _dj_review(ctx: Any) -> Click:
+    from bot.ui.dj_apply import ApplicationReviewView
+
+    ctx.dj_application_service = MagicMock()
+    ctx.dj_application_service.decide = AsyncMock(return_value="decided")
+    view = ApplicationReviewView(ctx)
+
+    async def click(user: int) -> tuple[bool, Any]:
+        inter = _inter(user)
+        ctx.dj_application_service.decide.reset_mock()
+        await view.accept.callback(inter)
+        return ctx.dj_application_service.decide.await_count == 1, inter
+
+    return click
+
+
+def _dj_clear(ctx: Any) -> Click:
+    from bot.ui.dj_apply import ClearDeclineView
+
+    ctx.dj_application_service = MagicMock()
+    ctx.dj_application_service.clear = AsyncMock(return_value="cleared")
+    view = ClearDeclineView(ctx)
+
+    async def click(user: int) -> tuple[bool, Any]:
+        inter = _inter(user)
+        ctx.dj_application_service.clear.reset_mock()
+        await view.clear.callback(inter)
+        return ctx.dj_application_service.clear.await_count == 1, inter
+
+    return click
+
+
 def _lineup_info(ctx: Any) -> Click:
     from bot.ui.management_lineup import ManagementInfoView
 
@@ -205,6 +237,8 @@ def _apply_view(ctx: Any) -> Click:
 
 CASES: dict[str, Callable[[Any], Click]] = {
     "bot.ui.poster_review.PosterReviewView": _poster_review,
+    "bot.ui.dj_apply.ApplicationReviewView": _dj_review,
+    "bot.ui.dj_apply.ClearDeclineView": _dj_clear,
     "bot.ui.management_lineup.ManagementInfoView": _lineup_info,
     "bot.ui.log_reply.LogReplyView": _log_reply_view,
     "bot.ui.log_reply.ReplyModal": _reply_modal,

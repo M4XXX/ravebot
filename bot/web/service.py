@@ -21,6 +21,7 @@ from bot.backup.restore import import_database
 from bot.context import BotContext, require_db
 from bot.db import announcements as db_ann
 from bot.db import config as config_db
+from bot.db import dj_applications as db_dj_apps
 from bot.db import events as db_events
 from bot.db import issues, outbox
 from bot.db.announcements import AnnouncementRule
@@ -33,6 +34,7 @@ from bot.policy import BookingRules, current_rules, parse_rules_form, save_rules
 from bot.results import ActionResult as ActionResult  # re-export; lives in bot.results
 from bot.services import announcement_settings as ann_settings
 from bot.services import discord_event_settings as de_settings
+from bot.services import dj_apply_settings, roles
 from bot.services.admin_management import AdminManagementService, clean_name
 from bot.services.admin_registry import AdminRegistry
 from bot.services.admin_rights import RIGHTS, rights_version
@@ -71,7 +73,7 @@ from bot.sync.rebuild import (
     run_startup_rebuild_if_needed,
     run_startup_recovery,
 )
-from bot.timezone import local_today
+from bot.timezone import get_timezone, local_today
 from bot.ui import texts
 from bot.ui.setup_options import parse_hhmm
 from bot.ui.setup_wizard import missing_permissions
@@ -97,6 +99,42 @@ RETRY_ERROR = "The import from Notion failed. Check the bot log."
 RIGHTS_STALE = "The page is out of date, reload it."
 ANN_KINDS = (GENERAL, START)
 ANN_MAX_DAYS = 365
+DJA_SAVED = "The DJ application settings are saved."
+DJA_MISSING_ROLE = "the DJ role"
+DJA_MISSING_CHANNEL = "the application channel"
+DJA_MISSING_MANAGEMENT = "the DJ management channel"
+DJA_CHANNEL_GONE = "The application channel no longer exists on the server."
+_DJA_PERMISSIONS = (("view_channel", "View Channel"), ("send_messages", "Send Messages"))
+
+
+def dja_still_off(missing: list[str]) -> str:
+    return (
+        "Saved. DJ applications are still off, missing: " + ", ".join(missing) + "."
+    )
+
+
+def dja_saved_but_missing(missing: list[str]) -> str:
+    return DJA_SAVED + " Warning: DJ applications are on but missing: " + ", ".join(missing) + "."
+
+
+async def dj_apply_missing(
+    db: Any, guild: Any, channel_id: int | None, review: bool
+) -> list[str]:
+    """The required settings that are not set (DJ role, channel, management channel)."""
+    missing: list[str] = []
+    if await roles.get_dj_role(db, guild) is None:
+        missing.append(DJA_MISSING_ROLE)
+    if channel_id is None:
+        missing.append(DJA_MISSING_CHANNEL)
+    if review and not await config_db.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY):
+        missing.append(DJA_MISSING_MANAGEMENT)
+    return missing
+
+
+def dja_channel_unusable(name: str, missing: list[str]) -> str:
+    return f"The bot cannot use #{name}. Missing permission: {', '.join(missing)}."
+
+
 ANN_SETTINGS_SAVED = "The announcement settings are saved."
 ANN_SETTINGS_RULE = (
     "The announcement settings are saved. The general announcement had no rules, so "
@@ -187,6 +225,27 @@ class AnnouncementPageData:
     rules: list[AnnouncementRule]
     event: EventInfo | None
     channel_name: str | None = None
+
+
+@dataclass(frozen=True)
+class DeclinedRow:
+    """One declined DJ application: ``name`` is the member's name or the id."""
+
+    application_id: int
+    name: str
+    decided_by: str
+    date: str
+
+
+@dataclass(frozen=True)
+class DjApplicationsPageData:
+    """What the DJ applications page shows."""
+
+    settings: dj_apply_settings.DjApplySettings
+    open_count: int
+    declined: list[DeclinedRow]
+    missing: list[str]  # required settings that are not set
+    channel_problems: list[str]  # bot permissions missing in the application channel
 
 
 @dataclass(frozen=True)
@@ -776,6 +835,124 @@ class AdminPageService:
         if check.warnings:
             message += " " + " ".join(check.warnings)
         return ActionResult(True, message)
+
+    # --- DJ applications ---
+
+    def _member_name(self, guild: Any, user_id: int) -> str:
+        member = guild.get_member(user_id) if guild is not None else None
+        name = getattr(member, "display_name", None) or getattr(member, "name", None)
+        return name if isinstance(name, str) and name else str(user_id)
+
+    async def dj_applications(self) -> DjApplicationsPageData | None:
+        """Settings, open count, declined list and missing settings, or None (not ready)."""
+        target = self._ann_target()
+        guild = home_guild(self._bot)
+        if target is None or guild is None:
+            return None
+        db, guild_id = target
+        current = await dj_apply_settings.load(db, guild_id)
+        zone = get_timezone()
+        declined = [
+            DeclinedRow(
+                application_id=app.id,
+                name=self._member_name(guild, app.user_id),
+                decided_by=(
+                    "unknown" if app.decided_by is None
+                    else self._member_name(guild, app.decided_by)
+                ),
+                date=app.created_at.astimezone(zone).strftime("%d.%m.%Y"),
+            )
+            for app in await db_dj_apps.list_declined(db, guild_id)
+        ]
+        problems: list[str] = []
+        if current.channel_id is not None:
+            channel = guild.get_channel(current.channel_id)
+            if channel is None:
+                problems.append(DJA_CHANNEL_GONE)
+            else:
+                perms = channel.permissions_for(guild.me)
+                problems = [
+                    label for attr, label in _DJA_PERMISSIONS if not getattr(perms, attr, False)
+                ]
+        return DjApplicationsPageData(
+            settings=current,
+            open_count=await db_dj_apps.count_open(db, guild_id),
+            declined=declined,
+            missing=await dj_apply_missing(db, guild, current.channel_id, current.review),
+            channel_problems=problems,
+        )
+
+    def _check_apply_channel(self, raw: str, stored: int | None) -> int | None | str:
+        """The application channel id (None clears it), or the error text."""
+        text = raw.strip()
+        if not text:
+            return None
+        channel_id = parse_discord_id(text)
+        if channel_id is None:
+            return ANN_CHANNEL_FORMAT
+        if channel_id == stored:
+            return channel_id
+        guild = home_guild(self._bot)
+        channel = guild.get_channel(channel_id) if guild is not None else None
+        if guild is None or not isinstance(channel, disnake.TextChannel):
+            return ANN_NO_TEXT_CHANNEL
+        perms = channel.permissions_for(guild.me)
+        missing = [label for attr, label in _DJA_PERMISSIONS if not getattr(perms, attr, False)]
+        if missing:
+            return dja_channel_unusable(channel.name, missing)
+        return channel_id
+
+    async def save_dj_applications(self, raw: dict[str, str]) -> ActionResult:
+        """The page form: the keys ``enabled`` and ``review`` present mean on."""
+        target = self._ann_target()
+        guild = home_guild(self._bot)
+        if target is None or guild is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        db, guild_id = target
+        try:
+            current = await dj_apply_settings.load(db, guild_id)
+            channel = self._check_apply_channel(raw.get("channel") or "", current.channel_id)
+            if isinstance(channel, str):
+                return ActionResult(False, channel)
+            wanted, review = "enabled" in raw, "review" in raw
+            missing = await dj_apply_missing(db, guild, channel, review) if wanted else []
+            # Only the flip from off to on is refused; the other values are saved anyway.
+            refused = wanted and not current.enabled and bool(missing)
+            enabled = wanted and not refused
+            if channel != current.channel_id:
+                await dj_apply_settings.set_channel(db, guild_id, channel)
+            if review != current.review:
+                await dj_apply_settings.set_review(db, guild_id, review)
+            if enabled != current.enabled:
+                await dj_apply_settings.set_enabled(db, guild_id, enabled)
+        except Exception:
+            logger.exception("Could not save the DJ application settings")
+            return ActionResult(False, ANN_SAVE_FAILED)
+        await self._dj_apply_sync()
+        if refused:
+            return ActionResult(False, dja_still_off(missing))
+        if enabled and missing:
+            return ActionResult(True, dja_saved_but_missing(missing))
+        return ActionResult(True, DJA_SAVED)
+
+    async def _dj_apply_sync(self) -> None:
+        """Update the Apply message and the reviews; a failure is logged, never shown."""
+        service = getattr(self._ctx, "dj_application_service", None)
+        if service is None:
+            return
+        for step in (service.sync_apply_message, service.reconcile):
+            try:
+                await step()
+            except Exception:
+                logger.exception("DJ applications: %s failed after saving", step.__name__)
+
+    async def clear_dj_decline(self, application_id: int) -> ActionResult:
+        """Clear a declined application from the owner-only page (logged, no right check)."""
+        service = getattr(self._ctx, "dj_application_service", None)
+        if service is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        reply = await service.clear_from_page(application_id)
+        return ActionResult(reply == texts.DJ_REVIEW_CLEARED_REPLY, reply)
 
     async def overview(self) -> Any:
         """The values behind the landing page tiles and permission list."""

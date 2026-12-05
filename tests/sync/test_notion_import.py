@@ -4,6 +4,7 @@ The import's SQL is covered in tests/pg/test_notion_import.py; here the upgrade
 gate (config key, safety export, maintenance) and the validation before any write.
 """
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -107,6 +108,16 @@ async def test_upgrade_writes_safety_export_first() -> None:
     assert ctx.maintenance is None
     assert ctx.sync_problem is None
     assert ctx.upgrade_import == p.result
+
+
+async def test_finished_upgrade_resyncs_the_dj_applications() -> None:
+    ctx, config = _ctx()
+    ctx.dj_application_service = SimpleNamespace(
+        sync_apply_message=AsyncMock(), reconcile=AsyncMock()
+    )
+    await _run(ctx, _Patches(config))
+    ctx.dj_application_service.sync_apply_message.assert_awaited_once()
+    ctx.dj_application_service.reconcile.assert_awaited_once()
 
 
 async def test_failed_upgrade_stays_in_maintenance() -> None:
