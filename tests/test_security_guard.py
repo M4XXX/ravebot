@@ -327,6 +327,9 @@ IS_ADMIN_ALLOWED = {
         "PosterService._review_text", "PosterService.state_for",
         "PosterService._denied",  # picks the refusal text only; the right check is can()
     },
+    "services/dj_applications.py": {
+        "DjApplicationService._denied",  # picks the refusal text only; the right check is can()
+    },
     "main.py": {"main", "main.on_ready"},  # builds the registry from the owners; setup pings
     "web/service.py": {"AdminPageService.list_admins"},  # lists the admins to show them
 }
