@@ -38,6 +38,19 @@ def actor_from(user: Any) -> Actor:
     return Actor("admin", user.id, user.display_name)
 
 
+async def record_for_user(ctx: Any, user: Any, action: str, summary: str, **kw: Any) -> None:
+    """Record an action done by a Discord user or member through ``ctx.record_history``.
+
+    Values left as None are not passed. Never raises: a history failure must not change
+    the result of the action that called it.
+    """
+    try:
+        values = {k: v for k, v in kw.items() if v is not None}
+        await ctx.record_history(actor_from(user), action, summary, **values)
+    except Exception:
+        logger.exception("History: recording %r failed", action)
+
+
 def shorten(value: object | None, limit: int = VALUE_LIMIT) -> str | None:
     """One line, stripped, never longer than ``limit``; a cut value ends with "..."."""
     if value is None:

@@ -12,6 +12,7 @@ import disnake
 
 from bot.db.log_replies import get_log_reply_user
 from bot.services.dm import dm_user
+from bot.services.history import record_for_user
 from bot.ui import texts
 from bot.ui.embeds import _safe_dj_name
 from bot.ui.gates import require_right
@@ -52,6 +53,7 @@ class ReplyModal(disnake.ui.Modal):
     ) -> None:
         self._ctx = ctx
         self.user_id = user_id
+        self._name = name
         self._log_message = log_message
         super().__init__(
             title=f"Reply to {name}"[:45],
@@ -78,6 +80,10 @@ class ReplyModal(disnake.ui.Modal):
         if not await dm_user(inter.bot, self.user_id, text):
             await inter.followup.send(texts.LOG_REPLY_FAILED, ephemeral=True)
             return
+        # Only that a reply was sent, never its text
+        await record_for_user(
+            self._ctx, inter.author, "button:log-reply", f"replied to {self._name} from the log"
+        )
         try:
             organizer = _safe_dj_name(
                 getattr(inter.author, "display_name", None) or inter.author.name

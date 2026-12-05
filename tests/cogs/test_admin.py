@@ -19,6 +19,7 @@ def make_mock_ctx(admin_ids: frozenset[int]) -> MagicMock:
     ctx.can = lambda user_id, key: user_id in admin_ids
     ctx.db = MagicMock()
     ctx.maintenance = None
+    ctx.record_history = AsyncMock()
     return ctx
 
 

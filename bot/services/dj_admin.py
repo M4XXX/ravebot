@@ -110,10 +110,37 @@ class DjResult:
     ok: bool
     message: str
     warnings: tuple[str, ...] = ()
+    # For the admin history: the DJ's name, the changed fields (label, old, new) of an
+    # edit, and the number of bookings a delete cancelled.
+    dj_name: str | None = None
+    changes: tuple[tuple[str, object, object], ...] = ()
+    count: int = 0
 
     def reply_text(self) -> str:
         """The message with the warnings appended, for a chat reply."""
         return "\n".join([self.message, *(f"Warning: {w}" for w in self.warnings)])
+
+
+# edit column -> label in the admin history
+_FIELD_LABELS = {
+    "dj_name": "name",
+    "stream_url_primary": "link",
+    "stream_url_backup": "backup link",
+    "vrchat_name": "VRChat name",
+    "discord_name": "Discord name",
+}
+
+
+def _changes(row: dict, updates: dict[str, object]) -> tuple[tuple[str, object, object], ...]:
+    """The fields of an edit whose value really changes: (label, old, new). A new logo is
+    listed without values (the image is not shown)."""
+    out: list[tuple[str, object, object]] = []
+    for column, label in _FIELD_LABELS.items():
+        if column in updates and updates[column] != row.get(column):
+            out.append((label, row.get(column), updates[column]))
+    if "logo_image" in updates:
+        out.append(("logo", None, None))
+    return tuple(out)
 
 
 def is_guest(dj_id: int) -> bool:
@@ -263,7 +290,7 @@ class DjAdminService:
         await sync_dj(self._ctx, dj_id)
         await self._log(admin_name, "added", clean_name)
         what = "guest DJ" if is_guest(dj_id) else "DJ"
-        return DjResult(True, f"Added the {what} {clean_name}.", warnings)
+        return DjResult(True, f"Added the {what} {clean_name}.", warnings, dj_name=clean_name)
 
     # --- edit ---
 
@@ -333,6 +360,7 @@ class DjAdminService:
             updates["logo_image"] = image
         if not updates:
             return DjResult(False, "Nothing to change.")
+        changes = _changes(row, updates)
         linked = False
         async with self._lock:
             new_name = updates.get("dj_name")
@@ -374,7 +402,8 @@ class DjAdminService:
                 name = fresh["dj_name"] if fresh is not None else row["dj_name"]
                 await self._log(admin_name, "edited", name)
                 return DjResult(
-                    True, f"Saved {name} and linked the guest to @{username}.", warnings
+                    True, f"Saved {name} and linked the guest to @{username}.", warnings,
+                    dj_name=name, changes=changes,
                 )
         final_id = int(link_to.id) if linked and link_to is not None else dj_id
         fresh = await get_dj_row(db, final_id)
@@ -384,10 +413,10 @@ class DjAdminService:
             await self._after_link(dj_id, final_id, name, str(updates["discord_name"]))
             return DjResult(
                 True, f"Saved {name} and linked the guest to @{updates['discord_name']}.",
-                warnings,
+                warnings, dj_name=name, changes=changes,
             )
         await sync_dj(self._ctx, dj_id)
-        return DjResult(True, f"Saved {name}.", warnings)
+        return DjResult(True, f"Saved {name}.", warnings, dj_name=name, changes=changes)
 
     async def _link_unchanged(
         self, dj_id: int, member: Any, username: str
@@ -573,7 +602,7 @@ class DjAdminService:
         await self._log(admin_name, "removed", name)
         count = len(bookings)
         extra = f" {count} upcoming booking{'s' if count != 1 else ''} cancelled." if count else ""
-        return DjResult(True, f"Deleted {name}.{extra}")
+        return DjResult(True, f"Deleted {name}.{extra}", dj_name=name, count=count)
 
     # --- helpers ---
 

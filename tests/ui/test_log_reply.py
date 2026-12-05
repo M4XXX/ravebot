@@ -250,3 +250,34 @@ async def test_modal_submit_by_a_non_admin_sends_nothing() -> None:
     assert inter.response.send_message.await_args.args[0] == texts.LOG_REPLY_ORGANIZERS_ONLY
     inter.response.defer.assert_not_awaited()
     inter.bot.get_user.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_submit_records_the_reply_without_its_text() -> None:
+    from bot.services.history import Actor
+
+    ctx = _ctx()
+    ctx.record_history = AsyncMock()
+    modal = ReplyModal(ctx, 42, "Sam", _log_message())
+    inter = _modal_inter("secret text")
+    with patch("bot.ui.log_reply.dm_user", AsyncMock(return_value=True)):
+        await modal.callback(inter)
+    ctx.record_history.assert_awaited_once_with(
+        Actor("admin", ADMIN, "Orga"), "button:log-reply", "replied to Sam from the log"
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_dm_records_nothing_and_a_failing_recorder_changes_nothing() -> None:
+    ctx = _ctx()
+    ctx.record_history = AsyncMock()
+    modal = ReplyModal(ctx, 42, "Sam", _log_message())
+    with patch("bot.ui.log_reply.dm_user", AsyncMock(return_value=False)):
+        await modal.callback(_modal_inter("hi"))
+    ctx.record_history.assert_not_awaited()
+    ctx.record_history = AsyncMock(side_effect=RuntimeError("down"))
+    msg = _log_message()
+    inter = _modal_inter("hi")
+    with patch("bot.ui.log_reply.dm_user", AsyncMock(return_value=True)):
+        await ReplyModal(ctx, 42, "Sam", msg).callback(inter)
+    msg.edit.assert_awaited_once()
