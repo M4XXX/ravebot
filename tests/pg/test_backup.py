@@ -112,6 +112,10 @@ async def _seed(pool) -> None:  # noqa: ANN001
         "INSERT INTO dj_applications (guild_id, user_id, status, review_message_id) "
         "VALUES (1, 2, 'declined', 3)"
     )
+    await pool.execute(
+        "INSERT INTO admin_history (guild_id, actor_kind, actor_id, actor_name, area, action, "
+        "summary) VALUES (1, 'admin', 2, 'Alice', 'config', 'set', 'Changed a setting')"
+    )
     await pool.execute("SELECT nextval('guest_dj_id_seq')")
     from bot.db.events import EventDraft, insert_event
 

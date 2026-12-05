@@ -12,7 +12,7 @@ TABLES = (
     "announcement_posts, poster_templates, poster_presets, poster_assets, "
     "poster_backgrounds, posters, poster_votes, discord_events, admin_rights, "
     "admin_right_defaults, "
-    "dj_applications"
+    "dj_applications, admin_history"
 )
 
 
