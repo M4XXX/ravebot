@@ -37,6 +37,7 @@ from bot.services import (
     activation,
     announcement_settings,
     discord_event_settings,
+    dj_apply_settings,
     poster_settings,
     schedule_settings,
 )
@@ -90,6 +91,7 @@ STEPS: list[str] = [
     "posters",
     "booking_rules",
     "discord_events",
+    "dj_applications",
     "summary",
 ]
 
@@ -142,6 +144,9 @@ ANN_KEY = ANNOUNCE_CHANNEL_KEY  # optional like MGMT_KEY; absent means off
 POSTER_ON_KEY = poster_settings.POSTER_ENABLED_KEY  # draft bool; the config key as well
 POSTER_CHANNEL_KEY = poster_settings.POSTER_CHANNEL_KEY  # optional; absent means not set
 DISCORD_EVENTS_KEY = discord_event_settings.ENABLED_KEY  # draft bool; the config key as well
+DJA_ENABLED_KEY = dj_apply_settings.ENABLED_KEY  # draft bool; the config key as well
+DJA_CHANNEL_KEY = dj_apply_settings.CHANNEL_KEY  # optional; absent means not set
+DJA_REVIEW_KEY = dj_apply_settings.REVIEW_KEY  # draft bool; absent means on
 ROLE_KEYS = ("dj_role_id", "invites_role_id")
 
 _REQUIRED_PERMISSIONS = (("send_messages", "Send Messages"), ("embed_links", "Embed Links"))
@@ -178,6 +183,10 @@ ID_POSTER_TOGGLE = "setup:poster_toggle"
 ID_POSTER_CHANNEL = "setup:poster_channel"
 ID_POSTER_CLEAR = "setup:poster_clear"
 ID_DEVENTS_TOGGLE = "setup:devents_toggle"
+ID_DJA_TOGGLE = "setup:dja_toggle"
+ID_DJA_CHANNEL = "setup:dja_channel"
+ID_DJA_CLEAR = "setup:dja_clear"
+ID_DJA_REVIEW_TOGGLE = "setup:dja_review_toggle"
 ID_SLOT_LIMIT_TOGGLE = "setup:slot_limit_toggle"
 ID_CUTOFF_TOGGLE = "setup:cutoff_toggle"
 ID_RULES_CHANGE = "setup:rules_change"
@@ -426,7 +435,7 @@ async def _moved_rule_lines(ctx: "BotContext", guild_id: int, data: dict[str, An
     ]
 
 
-_ANNOUNCEMENT_LINES = 6  # announcement lines, poster lines and the Discord events line
+_ANNOUNCEMENT_LINES = 7  # announcement, poster, Discord events and DJ applications lines
 
 
 async def _announcement_lines(ctx: "BotContext", guild_id: Any, channel: Any) -> list[str]:
@@ -465,6 +474,7 @@ async def summary_lines(
         *await _announcement_lines(ctx, gid, data.get(ANN_KEY)),
         *texts.poster_summary_lines(bool(data.get(POSTER_ON_KEY)), data.get(POSTER_CHANNEL_KEY)),
         texts.discord_events_summary_line(bool(data.get(DISCORD_EVENTS_KEY))),
+        _dja_summary_line(data),
         f"DJ role: {dj} \u00b7 Invites role: {inv}",
         f"Events: {v['slots_per_event']} slots, "
         f"{v['default_start_time']} {zone_abbr(v['timezone'])}, "
@@ -525,6 +535,9 @@ _FIRST_V7_SHIFTED_STEP = 18  # index of "booking_rules" before the Posters step
 # Set in the data of every draft whose step number counts the Discord events step.
 STEPS_V8_MARKER = "steps_v8"
 _V7_SUMMARY_STEP = 20  # index of "summary" before the Discord events step existed
+# Set in the data of every draft whose step number counts the DJ applications step.
+STEPS_V9_MARKER = "steps_v9"
+_V8_SUMMARY_STEP = 21  # index of "summary" before the DJ applications step existed
 
 
 def migrate_legacy_draft(draft: SetupDraft) -> None:
@@ -557,6 +570,10 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
             if draft.step == _V7_SUMMARY_STEP:
                 draft.step = STEPS.index("summary")
             draft.data[STEPS_V8_MARKER] = True
+        if not draft.data.get(STEPS_V9_MARKER):
+            if draft.step == _V8_SUMMARY_STEP:
+                draft.step = STEPS.index("summary")
+            draft.data[STEPS_V9_MARKER] = True
         return
     if draft.step in _LEGACY_STEP_KEYS:
         draft.step = STEPS.index(_LEGACY_STEP_KEYS[draft.step])
@@ -567,6 +584,7 @@ def migrate_legacy_draft(draft: SetupDraft) -> None:
     draft.data[STEPS_V6_MARKER] = True
     draft.data[STEPS_V7_MARKER] = True
     draft.data[STEPS_V8_MARKER] = True
+    draft.data[STEPS_V9_MARKER] = True
     draft.data.setdefault("event_schedule_enabled", True)
     draft.data.setdefault("first_event_date", "")
 
@@ -576,7 +594,10 @@ async def load_draft(db: Any, guild_id: int) -> SetupDraft | None:
     if draft is not None:
         before_posters = not draft.data.get(STEPS_V7_MARKER)
         before_devents = not draft.data.get(STEPS_V8_MARKER)
+        before_dja = not draft.data.get(STEPS_V9_MARKER)
         migrate_legacy_draft(draft)
+        if before_dja:  # saved before the DJ applications step: start from the stored settings
+            draft.data.update(await _stored_dja_data(db, guild_id))
         if before_devents:  # saved before the Discord events step: start from the stored switch
             draft.data.update(await _stored_devents_data(db, guild_id))
         if before_posters:  # saved before the Posters step: start from the stored state
@@ -792,6 +813,58 @@ def _render_discord_events(guild: Any, draft: SetupDraft) -> StepView:
     )
 
 
+def _dja_missing(data: dict[str, Any]) -> list[str]:
+    """What the DJ applications need and the draft lacks (the admin page's three checks)."""
+    missing = []
+    if data.get("dj_role_id") is None:
+        missing.append("the DJ role")
+    if data.get(DJA_CHANNEL_KEY) is None:
+        missing.append("the application channel")
+    if data.get(DJA_REVIEW_KEY, True) and data.get(MGMT_KEY) is None:
+        missing.append("the DJ management channel")
+    return missing
+
+
+def _dja_summary_line(data: dict[str, Any]) -> str:
+    channel = data.get(DJA_CHANNEL_KEY)
+    return texts.dj_applications_summary_line(
+        bool(data.get(DJA_ENABLED_KEY)),
+        f"<#{channel}>" if channel else None,
+        bool(data.get(DJA_REVIEW_KEY, True)),
+        _dja_missing(data),
+    )
+
+
+def _dja_note(data: dict[str, Any]) -> str:
+    """Result line when the feature is on in the draft but is stored as off, else empty."""
+    missing = _dja_missing(data)
+    if data.get(DJA_ENABLED_KEY) and missing:
+        return "\n" + texts.setup_dja_stays_off(missing)
+    return ""
+
+
+def _render_dj_applications(draft: SetupDraft) -> StepView:
+    data = draft.data
+    enabled = bool(data.get(DJA_ENABLED_KEY))
+    review = bool(data.get(DJA_REVIEW_KEY, True))
+    chosen = data.get(DJA_CHANNEL_KEY)
+    content = texts.setup_dj_applications_step(
+        step_number("dj_applications", data),
+        total_steps(data),
+        enabled,
+        f"<#{chosen}>" if chosen else None,
+        review,
+        _dja_missing(data),
+    )
+    return StepView(
+        content,
+        [ID_DJA_TOGGLE, ID_DJA_CHANNEL, ID_DJA_CLEAR, ID_DJA_REVIEW_TOGGLE, ID_BACK, ID_NEXT],
+        toggle_label=f"DJ applications: {'on' if enabled else 'off'}",
+        second_toggle_label=f"Require admin review: {'on' if review else 'off'}",
+        defaults={ID_DJA_CHANNEL: int(chosen)} if chosen else {},
+    )
+
+
 async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepView:
     key = step_key(draft.step)
     data = draft.data
@@ -852,6 +925,8 @@ async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepV
         return await _render_posters(ctx, guild, draft)
     if key == "discord_events":
         return _render_discord_events(guild, draft)
+    if key == "dj_applications":
+        return _render_dj_applications(draft)
     if key == "booking_rules":
         rules = await draft_rules(_db(ctx), draft.guild_id, data)
         return StepView(
@@ -977,6 +1052,17 @@ class SetupWizardView(disnake.ui.View):
                 disnake.ButtonStyle.secondary,
                 self.on_devents_toggle,
             ),
+            ID_DJA_TOGGLE: (
+                step.toggle_label,
+                disnake.ButtonStyle.secondary,
+                self.on_dja_toggle,
+            ),
+            ID_DJA_CLEAR: ("Clear", disnake.ButtonStyle.secondary, self.on_dja_clear),
+            ID_DJA_REVIEW_TOGGLE: (
+                step.second_toggle_label,
+                disnake.ButtonStyle.secondary,
+                self.on_dja_review_toggle,
+            ),
             ID_MGMT_ALL: (
                 texts.setup_mgmt_all_label(step.backfill_count),
                 disnake.ButtonStyle.success
@@ -1027,7 +1113,8 @@ class SetupWizardView(disnake.ui.View):
         default = step.defaults.get(cid)
         defaults = [disnake.Object(id=default)] if default else None
         if cid in (
-            ID_DJ_CHANNEL, ID_LOG_CHANNEL, ID_MGMT_CHANNEL, ID_ANN_CHANNEL, ID_POSTER_CHANNEL
+            ID_DJ_CHANNEL, ID_LOG_CHANNEL, ID_MGMT_CHANNEL, ID_ANN_CHANNEL, ID_POSTER_CHANNEL,
+            ID_DJA_CHANNEL,
         ):
             key = {
                 ID_DJ_CHANNEL: "dj_channel",
@@ -1035,9 +1122,11 @@ class SetupWizardView(disnake.ui.View):
                 ID_MGMT_CHANNEL: MGMT_KEY,
                 ID_ANN_CHANNEL: ANN_KEY,
                 ID_POSTER_CHANNEL: POSTER_CHANNEL_KEY,
+                ID_DJA_CHANNEL: DJA_CHANNEL_KEY,
             }[cid]
             types = [disnake.ChannelType.text]
-            if cid in (ID_ANN_CHANNEL, ID_POSTER_CHANNEL):  # a news channel is allowed too
+            # a news channel is allowed too
+            if cid in (ID_ANN_CHANNEL, ID_POSTER_CHANNEL, ID_DJA_CHANNEL):
                 types.append(disnake.ChannelType.news)
             item = disnake.ui.ChannelSelect(
                 custom_id=cid,
@@ -1436,6 +1525,20 @@ class SetupWizardView(disnake.ui.View):
             lambda data: data.__setitem__(DISCORD_EVENTS_KEY, not data.get(DISCORD_EVENTS_KEY)),
         )
 
+    async def on_dja_toggle(self, inter: Any) -> None:
+        await self._update_draft(
+            inter, lambda data: data.__setitem__(DJA_ENABLED_KEY, not data.get(DJA_ENABLED_KEY))
+        )
+
+    async def on_dja_review_toggle(self, inter: Any) -> None:
+        await self._update_draft(
+            inter,
+            lambda data: data.__setitem__(DJA_REVIEW_KEY, not data.get(DJA_REVIEW_KEY, True)),
+        )
+
+    async def on_dja_clear(self, inter: Any) -> None:
+        await self._update_draft(inter, lambda data: data.pop(DJA_CHANNEL_KEY, None))
+
     async def on_poster_clear(self, inter: Any) -> None:
         await self._update_draft(inter, lambda data: data.pop(POSTER_CHANNEL_KEY, None))
 
@@ -1557,6 +1660,9 @@ def _layout(draft: SetupDraft) -> StepView:
             ID_SLOT_LIMIT_TOGGLE, ID_CUTOFF_TOGGLE, ID_RULES_CHANGE, ID_BACK, ID_NEXT,
         ],
         "discord_events": [ID_DEVENTS_TOGGLE, ID_BACK, ID_NEXT],
+        "dj_applications": [
+            ID_DJA_TOGGLE, ID_DJA_CHANNEL, ID_DJA_CLEAR, ID_DJA_REVIEW_TOGGLE, ID_BACK, ID_NEXT,
+        ],
         "summary": [ID_BACK, ID_SAVE if draft.data.get("rerun") else ID_ACTIVATE],
     }
     if key in VALUE_STEPS:
@@ -1606,6 +1712,7 @@ async def prefilled_data(
         STEPS_V6_MARKER: True,
         STEPS_V7_MARKER: True,
         STEPS_V8_MARKER: True,
+        STEPS_V9_MARKER: True,
     }
     for key in (*CHANNEL_KEYS, *ROLE_KEYS):
         raw = await db_config.get_value(db, guild_id, key)
@@ -1653,6 +1760,7 @@ async def prefilled_data(
     data["orig_poster_enabled"] = data[POSTER_ON_KEY]
     data["orig_poster_channel"] = data.get(POSTER_CHANNEL_KEY)
     data.update(await _stored_devents_data(db, guild_id))
+    data.update(await _stored_dja_data(db, guild_id))
     data["orig_invites_role_id"] = data.get("invites_role_id")
     data["outreach_enabled"] = parse_outreach_enabled(
         await db_config.get_value(db, guild_id, "outreach_enabled")
@@ -1696,6 +1804,23 @@ async def _stored_devents_data(db: Any, guild_id: int) -> dict[str, Any]:
     return {DISCORD_EVENTS_KEY: (raw or "").strip().lower() == "true"}
 
 
+async def _stored_dja_data(db: Any, guild_id: int) -> dict[str, Any]:
+    """The stored DJ applications switch, channel and review mode as draft data."""
+    on = await db_config.get_value(db, guild_id, DJA_ENABLED_KEY)
+    review = await db_config.get_value(db, guild_id, DJA_REVIEW_KEY)
+    found: dict[str, Any] = {
+        DJA_ENABLED_KEY: (on or "").strip().lower() == "true",
+        DJA_REVIEW_KEY: True if review is None else review.strip().lower() == "true",
+    }
+    raw_channel = await db_config.get_value(db, guild_id, DJA_CHANNEL_KEY)
+    try:
+        if raw_channel:
+            found[DJA_CHANNEL_KEY] = int(raw_channel)
+    except ValueError:
+        pass
+    return found
+
+
 def _complete(data: dict[str, Any]) -> bool:
     return all(data.get(key) is not None for key in (*CHANNEL_KEYS, *ROLE_KEYS))
 
@@ -1727,6 +1852,16 @@ async def _write_all(db: Any, guild_id: int, data: dict[str, Any]) -> None:
         await db_config.delete_value(db, guild_id, POSTER_CHANNEL_KEY)  # skipped or cleared
     await db_config.set_value(
         db, guild_id, DISCORD_EVENTS_KEY, "true" if data.get(DISCORD_EVENTS_KEY) else "false"
+    )
+    # A feature with a required setting missing is stored as off (the admin page refuses too).
+    dja_on = bool(data.get(DJA_ENABLED_KEY)) and not _dja_missing(data)
+    await db_config.set_value(db, guild_id, DJA_ENABLED_KEY, "true" if dja_on else "false")
+    if data.get(DJA_CHANNEL_KEY) is not None:
+        await db_config.set_value(db, guild_id, DJA_CHANNEL_KEY, str(data[DJA_CHANNEL_KEY]))
+    else:
+        await db_config.delete_value(db, guild_id, DJA_CHANNEL_KEY)
+    await db_config.set_value(
+        db, guild_id, DJA_REVIEW_KEY, "true" if data.get(DJA_REVIEW_KEY, True) else "false"
     )
     await save_rules(db, guild_id, await draft_rules(db, guild_id, data))
     set_timezone(v["timezone"])
@@ -1846,6 +1981,7 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
             await delete_draft(db, guild_id)
             await _apply_management_backfill(ctx, draft.data, "all")
             await _poster_settings_changed(ctx, inter, draft.data)
+            await _sync_dj_applications(ctx)
         except Exception:
             logger.exception("Setup wizard: activation failed")
             await _private(inter, texts.SETUP_ERROR)
@@ -1853,7 +1989,8 @@ async def activate_from_draft(ctx: "BotContext", inter: Any) -> None:
         await inter.edit_original_message(
             content=texts.setup_active_message(
                 created, posted, f"<#{draft.data['dj_channel']}>"
-            ),
+            )
+            + _dja_note(draft.data),
             view=None,
         )
 
@@ -1901,6 +2038,18 @@ async def _poster_settings_changed(ctx: "BotContext", inter: Any, data: dict[str
         logger.warning("Setup wizard: could not start the poster scan", exc_info=True)
 
 
+async def _sync_dj_applications(ctx: "BotContext") -> None:
+    """Post or remove the Apply message and reconcile open applications; never raises."""
+    service = getattr(ctx, "dj_application_service", None)
+    if service is None:
+        return
+    for name in ("sync_apply_message", "reconcile"):
+        try:
+            await getattr(service, name)()
+        except Exception:
+            logger.warning("Setup wizard: DJ applications %s failed", name, exc_info=True)
+
+
 async def _run_effects(ctx: "BotContext", guild_id: int) -> tuple[int, bool]:
     """Create the missing future events and post the first Lineup Update.
 
@@ -1946,11 +2095,14 @@ async def save_from_draft(ctx: "BotContext", inter: Any) -> None:
             await delete_draft(_db(ctx), guild_id)
             await _apply_management_backfill(ctx, draft.data, "all")
             await _poster_settings_changed(ctx, inter, draft.data)
+            await _sync_dj_applications(ctx)
         except Exception:
             logger.exception("Setup wizard: saving failed")
             await _private(inter, texts.SETUP_ERROR)
             return
-        await inter.edit_original_message(content=texts.SETUP_SAVED, view=None)
+        await inter.edit_original_message(
+            content=texts.SETUP_SAVED + _dja_note(draft.data), view=None
+        )
         if rules is not None:
             await _offer_apply(ctx, inter, guild_id)
 

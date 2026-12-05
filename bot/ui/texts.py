@@ -1751,6 +1751,56 @@ def setup_discord_events_step(
     )
 
 
+SETUP_DJA_QUESTION = (
+    "Optional: should members apply for the DJ role with an Apply as DJ button? "
+    "Switch it on or off, choose the channel for the button and decide whether an "
+    "admin reviews each application. The feature needs the DJ role, the application "
+    "channel and, with review on, the DJ management channel: when you save and one is "
+    "missing, the admin page and the setting refuse to turn it on, and here it is "
+    "saved as off. Next is always possible."
+)
+SETUP_DJA_ALL_MET = "Everything the feature needs is set."
+
+
+def dj_applications_summary_line(
+    enabled: bool, channel: str | None, review: bool, missing: Sequence[str]
+) -> str:
+    """The DJ applications settings, as in the wizard summary."""
+    if not enabled:
+        return "DJ applications: off"
+    if missing:
+        return f"DJ applications: stays off until set: {', '.join(missing)}"
+    mode = "admin review" if review else "no admin review"
+    return f"DJ applications: on, channel {channel}, {mode}"
+
+
+def setup_dj_applications_step(
+    number: int,
+    total: int,
+    enabled: bool,
+    channel: str | None,
+    review: bool,
+    missing: Sequence[str],
+) -> str:
+    lines = [
+        f"**Step {number} of {total}: DJ applications**",
+        SETUP_DJA_QUESTION,
+        "",
+        f"DJ applications: {'on' if enabled else 'off'}",
+        f"Application channel: {channel or 'not set'}",
+        f"Require admin review: {'on' if review else 'off'}",
+    ]
+    if enabled and missing:
+        lines.append(f"Still missing: {', '.join(missing)}. Saved as off until they exist.")
+    elif enabled:
+        lines.append(SETUP_DJA_ALL_MET)
+    return "\n".join(lines)
+
+
+def setup_dja_stays_off(missing: Sequence[str]) -> str:
+    return f"DJ applications stay off until these are set: {', '.join(missing)}."
+
+
 def announce_poster_changed(kind: str, on: bool) -> str:
     if on:
         return f"The approved poster is attached to new {kind} announcements."
