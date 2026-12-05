@@ -9,8 +9,10 @@ import sys
 from bot.db.outbox import OutboxStats
 from bot.notion.models import EventInfo
 from bot.policy import BookingRules
+from bot.services.admin_rights import RIGHT_KEYS
 from bot.services.schedule import ScheduleDate
 from bot.services.schedule_rules import Rule
+from bot.web.admin_rights_page import render_admin_rights
 from bot.web.overview import (
     OverviewFacts,
     Permission,
@@ -18,8 +20,6 @@ from bot.web.overview import (
     build_tiles,
     render_overview,
 )
-from bot.services.admin_rights import RIGHT_KEYS
-from bot.web.admin_rights_page import render_admin_rights
 from bot.web.pages import render_schedule
 from bot.web.schedule_page import RuleView, ScheduleOverview
 from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus, UserInfo
@@ -117,7 +117,7 @@ schedule = render_schedule(
 
 defaults = dict.fromkeys(RIGHT_KEYS, True)
 custom = dict(defaults)
-for key in ("setup", "schedule default", "schedule apply", "cancel event", "dj remove", "announcements channel"):
+for key in ("setup", "schedule default", "schedule apply", "cancel event", "dj remove"):
     custom[key] = False
 rights = render_admin_rights(rows[1], custom, defaults, "preview")
 
