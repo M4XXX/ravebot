@@ -38,6 +38,9 @@ def _name(member: Any) -> str | None:
     return getattr(member, "display_name", None) or getattr(member, "name", None)
 
 
+_ROLE_KEY: tuple[Any, ...] = ("role",)
+
+
 class DjApplicationService:
     def __init__(
         self,
@@ -141,6 +144,7 @@ class DjApplicationService:
         except disnake.HTTPException:
             logger.warning("DjApplicationService: giving the DJ role failed", exc_info=True)
             return texts.DJ_ROLE_HTTP_ERROR
+        self._reported.discard(_ROLE_KEY)
         return None
 
     # --- decisions ------------------------------------------------------------------------
@@ -524,6 +528,10 @@ class DjApplicationService:
             logger.exception("DjApplicationService: admin log entry failed")
 
     async def _report_role(self, user_id: int, reason: str) -> None:
+        """One admin log entry while the role cannot be given; a working grant resets it."""
+        if _ROLE_KEY in self._reported:
+            return
+        self._reported.add(_ROLE_KEY)
         await self._attention(
             texts.log_dj_apply_role_failed(user_id, reason), texts.LOG_DJ_APPLY_ROLE_FAILED_TODO
         )

@@ -432,6 +432,20 @@ async def test_review_off_role_failure_is_logged(env) -> None:
     env.ctx.log_service.log_notice.assert_not_awaited()
 
 
+async def test_review_off_role_failure_is_logged_once_until_a_grant_works(env) -> None:
+    env.config["dj_apply_review"] = "false"
+    log = env.ctx.log_service.log_attention
+    first, second, third = env.member(1, "A"), env.member(2, "B"), env.member(3, "C")
+    first.add_error = second.add_error = third.add_error = _forbidden()
+    assert await env.service.apply(first) == texts.DJ_APPLY_ROLE_FAILED
+    assert await env.service.apply(second) == texts.DJ_APPLY_ROLE_FAILED
+    assert log.await_count == 1
+    third.add_error = None
+    assert await env.service.apply(third) == texts.DJ_APPLY_ROLE_GIVEN
+    assert await env.service.apply(first) == texts.DJ_APPLY_ROLE_FAILED
+    assert log.await_count == 2
+
+
 async def test_open_application_stays_reviewable_after_review_is_switched_off(env) -> None:
     member, review = await _applied(env)
     env.config["dj_apply_review"] = "false"

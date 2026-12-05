@@ -107,8 +107,28 @@ DJA_CHANNEL_GONE = "The application channel no longer exists on the server."
 _DJA_PERMISSIONS = (("view_channel", "View Channel"), ("send_messages", "Send Messages"))
 
 
-def dja_not_turned_on(missing: list[str]) -> str:
-    return "DJ applications were not turned on. Missing: " + ", ".join(missing) + "."
+def dja_still_off(missing: list[str]) -> str:
+    return (
+        "Saved. DJ applications are still off, missing: " + ", ".join(missing) + "."
+    )
+
+
+def dja_saved_but_missing(missing: list[str]) -> str:
+    return DJA_SAVED + " Warning: DJ applications are on but missing: " + ", ".join(missing) + "."
+
+
+async def dj_apply_missing(
+    db: Any, guild: Any, channel_id: int | None, review: bool
+) -> list[str]:
+    """The required settings that are not set (DJ role, channel, management channel)."""
+    missing: list[str] = []
+    if await roles.get_dj_role(db, guild) is None:
+        missing.append(DJA_MISSING_ROLE)
+    if channel_id is None:
+        missing.append(DJA_MISSING_CHANNEL)
+    if review and not await config_db.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY):
+        missing.append(DJA_MISSING_MANAGEMENT)
+    return missing
 
 
 def dja_channel_unusable(name: str, missing: list[str]) -> str:
@@ -823,18 +843,6 @@ class AdminPageService:
         name = getattr(member, "display_name", None) or getattr(member, "name", None)
         return name if isinstance(name, str) and name else str(user_id)
 
-    async def _dj_apply_missing(
-        self, db: Any, guild: Any, channel_id: int | None, review: bool
-    ) -> list[str]:
-        missing: list[str] = []
-        if await roles.get_dj_role(db, guild) is None:
-            missing.append(DJA_MISSING_ROLE)
-        if channel_id is None:
-            missing.append(DJA_MISSING_CHANNEL)
-        if review and not await config_db.get_value(db, guild.id, MANAGEMENT_CHANNEL_KEY):
-            missing.append(DJA_MISSING_MANAGEMENT)
-        return missing
-
     async def dj_applications(self) -> DjApplicationsPageData | None:
         """Settings, open count, declined list and missing settings, or None (not ready)."""
         target = self._ann_target()
@@ -870,7 +878,7 @@ class AdminPageService:
             settings=current,
             open_count=await db_dj_apps.count_open(db, guild_id),
             declined=declined,
-            missing=await self._dj_apply_missing(db, guild, current.channel_id, current.review),
+            missing=await dj_apply_missing(db, guild, current.channel_id, current.review),
             channel_problems=problems,
         )
 
@@ -906,11 +914,11 @@ class AdminPageService:
             channel = self._check_apply_channel(raw.get("channel") or "", current.channel_id)
             if isinstance(channel, str):
                 return ActionResult(False, channel)
-            enabled, review = "enabled" in raw, "review" in raw
-            if enabled:
-                missing = await self._dj_apply_missing(db, guild, channel, review)
-                if missing:
-                    return ActionResult(False, dja_not_turned_on(missing))
+            wanted, review = "enabled" in raw, "review" in raw
+            missing = await dj_apply_missing(db, guild, channel, review) if wanted else []
+            # Only the flip from off to on is refused; the other values are saved anyway.
+            refused = wanted and not current.enabled and bool(missing)
+            enabled = wanted and not refused
             if channel != current.channel_id:
                 await dj_apply_settings.set_channel(db, guild_id, channel)
             if review != current.review:
@@ -921,6 +929,10 @@ class AdminPageService:
             logger.exception("Could not save the DJ application settings")
             return ActionResult(False, ANN_SAVE_FAILED)
         await self._dj_apply_sync()
+        if refused:
+            return ActionResult(False, dja_still_off(missing))
+        if enabled and missing:
+            return ActionResult(True, dja_saved_but_missing(missing))
         return ActionResult(True, DJA_SAVED)
 
     async def _dj_apply_sync(self) -> None:

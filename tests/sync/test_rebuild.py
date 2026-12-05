@@ -388,6 +388,17 @@ async def test_successful_rebuild_starts_the_mirror_and_queues_a_resync(patched)
     cycle.resync_all.assert_awaited_once()
 
 
+async def test_successful_rebuild_resyncs_the_dj_applications(patched) -> None:  # noqa: ANN001
+    ctx = _ctx()
+    ctx.dj_application_service = SimpleNamespace(
+        sync_apply_message=AsyncMock(), reconcile=AsyncMock()
+    )
+    result = await rebuild.rebuild_from_notion(ctx)
+    assert result.ok, result.message
+    ctx.dj_application_service.sync_apply_message.assert_awaited_once()
+    ctx.dj_application_service.reconcile.assert_awaited_once()
+
+
 async def test_rebuild_with_a_running_mirror_does_not_start_it_again(patched) -> None:  # noqa: ANN001
     ctx = _ctx()
     ctx.mirror = MagicMock()

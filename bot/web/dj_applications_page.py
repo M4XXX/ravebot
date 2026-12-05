@@ -61,7 +61,7 @@ def _declined_card(data: DjApplicationsPageData, csrf: str) -> str:
             for row in data.declined
         )
         body = (
-            "<table><thead><tr><th>Applicant</th><th>Declined by</th><th>Date</th>"
+            "<table><thead><tr><th>Applicant</th><th>Declined by</th><th>Applied</th>"
             f"<th></th></tr></thead><tbody>{rows}</tbody></table>"
         )
     return (

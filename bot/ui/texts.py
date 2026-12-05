@@ -1999,11 +1999,11 @@ DJ_APPLY_BUTTON = "Apply as DJ"
 DJ_APPLY_MESSAGE_LABEL = "Apply as DJ message"
 DJ_REVIEW_LABEL = "DJ application review"
 # Private replies to a press of Apply as DJ
-DJ_APPLY_IN_REVIEW = "Thanks! Your application is in review. You get a DM once it is accepted."
+DJ_APPLY_IN_REVIEW = "Thanks! Your application is in review. You may get a DM once it is accepted."
 DJ_APPLY_ALREADY_DJ = "You already have the DJ role."
 DJ_APPLY_UNAVAILABLE = "Applications are not available right now. Please try again later."
 DJ_APPLY_DECLINED = "Your application cannot be submitted right now."
-DJ_APPLY_ROLE_GIVEN = "You are a DJ now! Check your DMs to set up your DJ profile."
+DJ_APPLY_ROLE_GIVEN = "You are a DJ now! You may receive a DM to set up your DJ profile."
 DJ_APPLY_IDLE = "I can't answer right now. Please try again later."
 DJ_APPLY_ROLE_FAILED = (
     "Your application could not be completed right now. The organizers were told. "

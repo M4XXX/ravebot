@@ -216,6 +216,7 @@ async def test_declined_list_has_names_decider_date_and_clear_forms(store) -> No
         text = await (await client.get("/dj-applications", headers=headers)).text()
     assert "Alice" in text and "Boss" in text
     assert "101" in text  # no member in the cache: the id
+    assert ">Applied<" in text
     assert "02.12.2026" in text  # 23:30 UTC on the 1st is the 2nd in Berlin
     assert text.count('action="/dj-applications/clear"') == 2
     assert text.count(f'name="csrf" value="{csrf}"') >= 3
@@ -254,14 +255,36 @@ async def _post(service, csrf_fields: dict[str, str]):
         return resp, await resp.text()
 
 
-async def test_turning_on_is_refused_while_settings_are_missing(store) -> None:
+async def test_turning_on_with_missing_settings_saves_the_rest_and_stays_off(store) -> None:
     store.dj_role = None
     service = DjaService()
-    resp, text = await _post(service, {"enabled": "on", "review": "on"})
+    resp, text = await _post(
+        service, {"enabled": "on", "review": "on", "channel": str(CHANNEL_ID)}
+    )
     assert resp.status == 400
-    assert "DJ role" in text and "application channel" in text and "management channel" in text
-    assert store.config.get(settings_mod.ENABLED_KEY) is None
-    service.dj_service.sync_apply_message.assert_not_called()
+    assert "Saved. DJ applications are still off, missing:" in text
+    assert "DJ role" in text and "management channel" in text
+    assert "application channel" not in text.split("missing:")[1].split("</")[0]
+    assert store.config.get(settings_mod.ENABLED_KEY) in (None, "false")
+    assert store.config[settings_mod.CHANNEL_KEY] == str(CHANNEL_ID)
+    assert store.config.get(settings_mod.REVIEW_KEY, "true") == "true"
+
+
+async def test_review_switch_is_saved_when_turning_on_is_refused(store) -> None:
+    store.dj_role = None
+    resp, _ = await _post(DjaService(), {"enabled": "on"})
+    assert resp.status == 400
+    assert store.config[settings_mod.REVIEW_KEY] == "false"
+
+
+async def test_saving_while_already_on_with_a_missing_setting_saves_and_warns(store) -> None:
+    _ready(store)
+    store.config[settings_mod.ENABLED_KEY] = "true"
+    store.dj_role = None
+    resp, text = await _post(DjaService(), {"enabled": "on", "channel": str(CHANNEL_ID)})
+    assert resp.status == 200 and "on but missing: the DJ role" in text
+    assert store.config[settings_mod.ENABLED_KEY] == "true"
+    assert store.config[settings_mod.REVIEW_KEY] == "false"
 
 
 async def test_management_channel_only_needed_with_review(store) -> None:
@@ -271,9 +294,11 @@ async def test_management_channel_only_needed_with_review(store) -> None:
     assert resp.status == 303  # review off, no management channel needed
     assert store.config[settings_mod.ENABLED_KEY] == "true"
     assert store.config[settings_mod.REVIEW_KEY] == "false"
+    store.config[settings_mod.ENABLED_KEY] = "false"
     resp, text = await _post(DjaService(), {"enabled": "on", "review": "on",
                                            "channel": str(CHANNEL_ID)})
     assert resp.status == 400 and "management channel" in text
+    assert store.config[settings_mod.ENABLED_KEY] == "false"
 
 
 async def test_turning_on_with_everything_set_saves_and_syncs(store) -> None:
@@ -398,6 +423,27 @@ def test_tile_states() -> None:
     assert tile.status == "on, review required, 2 open" and tile.href == "/dj-applications"
     assert _tile(dj_apply_on=False, dj_apply_open=1).status == "off, 1 open"
     assert _tile().status == ""
+
+
+def test_tile_warns_when_on_with_missing_settings() -> None:
+    tile = _tile(dj_apply_on=True, dj_apply_missing=["the DJ role", "the application channel"])
+    assert tile.status == "on, missing: the DJ role, the application channel"
+    assert tile.dot == "warn"
+    tile = _tile(dj_apply_on=True, dj_apply_missing=["the DJ role"], dj_apply_open=2)
+    assert tile.status == "on, missing: the DJ role, 2 open" and tile.dot == "warn"
+    assert _tile(dj_apply_on=False, dj_apply_missing=["the DJ role"]).dot == "off"
+    assert _tile(dj_apply_on=True).dot == "on"
+
+
+async def test_gather_facts_lists_missing_settings_only_while_on(store) -> None:
+    store.dj_role = None
+    ctx = SimpleNamespace(db=object(), poster_intent=False)
+    assert (await gather_facts(ctx, _bot(), 1)).dj_apply_missing == []
+    store.config[settings_mod.ENABLED_KEY] = "true"
+    facts = await gather_facts(ctx, _bot(), 1)
+    assert facts.dj_apply_missing == [
+        "the DJ role", "the application channel", "the DJ management channel"
+    ]
 
 
 async def test_gather_facts_reads_the_application_state(store) -> None:

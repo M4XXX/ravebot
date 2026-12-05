@@ -7,11 +7,14 @@ the claim until it exits. Check and set happen without an await in between, so a
 plain module flag is enough for the single event loop (and process) the bot runs.
 """
 import contextlib
+import logging
 from collections.abc import Iterator
 
-__all__ = ["running", "try_claim"]
+__all__ = ["resync_dj_applications", "running", "try_claim"]
 
 _running: str | None = None
+
+logger = logging.getLogger(__name__)
 
 
 def running() -> str | None:
@@ -35,3 +38,15 @@ def _release() -> Iterator[None]:
         yield
     finally:
         _running = None
+
+
+async def resync_dj_applications(ctx: object) -> None:
+    """After maintenance lifts: refresh the Apply message and the reviews (best effort)."""
+    service = getattr(ctx, "dj_application_service", None)
+    if service is None:
+        return
+    for step in (service.sync_apply_message, service.reconcile):
+        try:
+            await step()
+        except Exception:
+            logger.exception("DJ applications: %s failed after maintenance", step.__name__)

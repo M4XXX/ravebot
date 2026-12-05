@@ -10,11 +10,12 @@ from bot.db.admin_rights import (
     save_defaults,
 )
 from bot.db.web_admins import add_web_admin, remove_web_admin
+from bot.services.admin_rights import RIGHTS
 
 
 async def test_defaults_are_seeded_and_replaced(pool) -> None:
     defaults = await load_defaults(pool)
-    assert len(defaults) == 35 and all(defaults.values())
+    assert len(defaults) == len(RIGHTS) and all(defaults.values())
     await save_defaults(pool, {"setup": False, "dj add": True})
     assert await load_defaults(pool) == {"setup": False, "dj add": True}
 

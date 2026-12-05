@@ -406,6 +406,8 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
             pass
         else:
             ctx.maintenance, ctx.sync_problem = previous
+    if written:
+        await maintenance.resync_dj_applications(ctx)
     # A bot paused by a failed upgrade import has no mirror yet: start it and queue all.
     await ensure_mirror(ctx, "the backup import")
     return result

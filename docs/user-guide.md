@@ -530,7 +530,7 @@ A small web page to manage admins, DJs, the schedule, booking rules, announcemen
 
 **Notion sync** (`/sync`, always reachable): an explanation of the sync, when the last sync ran, how many changes wait for Notion and since when, the last error, and the open conflicts and warnings. Per conflict choose **Keep Postgres** or **Keep Notion**; per warning choose **Resync Postgres to Notion** (see 2.9). **Resync all to Notion** and **Rebuild from Notion** are at the bottom (see 2.11). **Retry the import from Notion** appears when the import after an update failed, also while the Notion databases cannot be reached. The result of each action is shown on the page where you pressed it.
 
-**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11), **Poster** (7.12) and **Discord events** (7.13) have their own pages. **Log out** clears the cookie in your browser only. Every sub page has a back link at the top left and a **← Back** button at the bottom left; both go to the same place (the overview, or the parent page such as the DJ list or Announcements).
+**Schedule** (see 7.8), **Booking rules** (7.10), **Announcements** (7.11), **Poster** (7.12), **Discord events** (7.13) and **DJ applications** (7.14) have their own pages. **Log out** clears the cookie in your browser only. Every sub page has a back link at the top left and a **← Back** button at the bottom left; both go to the same place (the overview, or the parent page such as the DJ list or Announcements).
 
 **Event overview** (`/events`): all upcoming events as a table, one row per event with date, event, status (`Full` or `n open`), genre, location, one column per slot and the note.
 - **Scheduled events** come first, in one table: the slot columns carry the slot times in their header and the DJ names in the cells.
@@ -749,6 +749,8 @@ Members can apply for the DJ role with a button. It is off by default.
 **Needs.** The DJ role (setup step 4, Roles), an application channel and, while review is on, the DJ management channel (setup step 7). Without them the switch stays off and the setup step and the admin page say what is missing. The bot also needs to send messages in the application channel.
 
 **Switch.** Turn it on in the optional **DJ applications** step of `/setup` or on the **DJ applications** page of the [admin page](#77-the-admin-page) (`/dj-applications`, tile **DJ applications**): the switch, the application channel, **Require admin review**, the number of open applications and the list of declined applicants, each with a **Clear** button.
+
+**Saving.** If you turn the switch on while a required setting is missing, the page still saves the channel and the review switch, keeps the feature off and names what is missing. If the feature is already on and a setting went missing later (for example the DJ role was deleted), the page saves your values and shows a warning that names what is missing; the landing tile then shows a warning dot and "on, missing: ...".
 
 **Apply message.** The bot posts one message with an **Apply as DJ** button in the application channel. It removes the message when the feature is switched off, the channel changes or the bot is idle, and posts it again when the feature is available and the bot is active. A member who already has the DJ role is told so.
 

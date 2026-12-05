@@ -23,3 +23,17 @@ def test_claim_is_released_on_error() -> None:
     with pytest.raises(RuntimeError), claim:
         raise RuntimeError("boom")
     assert maintenance.running() is None
+
+
+async def test_resync_dj_applications_runs_both_steps_and_never_raises() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    service = SimpleNamespace(
+        sync_apply_message=AsyncMock(side_effect=RuntimeError("boom")), reconcile=AsyncMock()
+    )
+    await maintenance.resync_dj_applications(SimpleNamespace(dj_application_service=service))
+    service.sync_apply_message.assert_awaited_once()
+    service.reconcile.assert_awaited_once()
+    await maintenance.resync_dj_applications(SimpleNamespace(dj_application_service=None))
+    await maintenance.resync_dj_applications(SimpleNamespace())

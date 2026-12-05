@@ -33,7 +33,7 @@ from bot.web.pages import (
     id_row,
     labeled_input_parts,
 )
-from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus
+from bot.web.service import ActionResult, AdminRow, ServerInfo, SyncStatus, dj_apply_missing
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +88,7 @@ class OverviewFacts:
     dj_apply_on: bool | None = None
     dj_apply_review: bool = True
     dj_apply_open: int = 0
+    dj_apply_missing: list[str] = field(default_factory=list)
     permissions: list[Permission] = field(default_factory=list)
 
 
@@ -179,6 +180,14 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
     except Exception:
         logger.warning("Could not count the open DJ applications", exc_info=True)
         dj_apply_open = 0
+    dj_apply_lacks: list[str] = []
+    if dj_apply.enabled:
+        try:
+            dj_apply_lacks = await dj_apply_missing(
+                db, guild, dj_apply.channel_id, dj_apply.review
+            )
+        except Exception:
+            logger.warning("Could not check the DJ application settings", exc_info=True)
     intents = getattr(bot, "intents", None)
     settings = ChannelSettings(
         dj_channel=dj_channel,
@@ -198,6 +207,7 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
         dj_apply_on=dj_apply.enabled,
         dj_apply_review=dj_apply.review,
         dj_apply_open=dj_apply_open,
+        dj_apply_missing=dj_apply_lacks,
         permissions=[*check_permissions(guild, settings), discord_events_permission(guild)],
     )
 
@@ -268,10 +278,16 @@ def _dj_apply_tile(facts: OverviewFacts) -> Tile:
     on = facts.dj_apply_on
     if on is None:
         return Tile("DJ applications", "/dj-applications", "", None)
-    status = ("on, review required" if facts.dj_apply_review else "on, instant") if on else "off"
+    dot = "on" if on else "off"
+    if not on:
+        status = "off"
+    elif facts.dj_apply_missing:
+        status, dot = "on, missing: " + ", ".join(facts.dj_apply_missing), "warn"
+    else:
+        status = "on, review required" if facts.dj_apply_review else "on, instant"
     if facts.dj_apply_open > 0:
         status += f", {facts.dj_apply_open} open"
-    return Tile("DJ applications", "/dj-applications", status, "on" if on else "off")
+    return Tile("DJ applications", "/dj-applications", status, dot)
 
 
 def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None) -> list[Tile]:
