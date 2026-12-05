@@ -416,6 +416,28 @@ Part 1 (engine, review and announcement attachment) and part 2 (admin page with 
 - Stream link contract (`bot/services/dj_validation.py`): `check_link(raw, label)` and `check_optional_link(raw)` return `LinkCheck(value, error, warnings)`. Only an empty link and one over `MAX_LINK_LENGTH` (500) set `error` (`value` is `None`); a link without a scheme gets `https://` and is otherwise saved as typed, with a warning in `warnings` (`HOST_WARNING` for a host that is not Twitch, YouTube or VRCDN, `SHAPE_WARNING` for spaces or nothing after the scheme). `DjAdminService` (admin page and `/dj`; the reply lists the warnings) and the Notion intake (`bot/sync/intake.py`) use it. The DJ DM conversation keeps its own `Use it as it is` flow.
 - Security measures: login throttle (`LoginThrottle`, also closes the parallel attempt bypass) plus a fixed delay on a wrong password; stateless signed session cookies (the signing key is random per process, so sessions end at restart; logout clears the cookie only); CSRF token on every POST; security headers on every response (CSP, `X-Frame-Options`, `nosniff`, no-store); all user-controlled text is HTML-escaped. There is no HTTPS, so the page is for the local network only.
 
+### Admin rights
+
+**Standing rule.** Every new command, every new button and every change to a command must check whether the admin rights list (`bot/services/admin_rights.py`) needs a change (new right, group, default, owner-only, rename) and whether every existing right still applies and works. `tests/test_admin_rights_coverage.py` and the guard tests in `tests/test_security_guard.py` must pass.
+
+How a check works:
+- `bot/services/admin_rights.py` holds `RIGHTS` (built from `GROUPS`), `OWNER_ONLY_COMMANDS`, `BUTTON_RIGHTS`, the pure `resolve(...)` and `rights_version()`. A right is a `Right(key, label, group, kind, sensitive, includes)`; a command right's key is the qualified command name (`schedule rule add`), a button right starts with `button:`.
+- Storage (migration `0029`): `admin_right_defaults` (one on/off per right) and `admin_rights` (the full explicit set of one admin, foreign key to `web_admins` with cascade). No stored set means the admin follows the defaults live; a right with no stored value counts as off for admins. Owners are never restricted.
+- `AdminRegistry.can(user_id, key)` and `BotContext.can(user_id, key)` answer the question. Rights have their own loaded flag; a failed load keeps the old cache and retries on the next admin check.
+- Slash commands: the shared command check (`admin_command_check` in `bot/cogs/admin.py`) resolves the leaf command from the interaction (top-level name plus sub-command group and sub-command) and refuses before any callback runs. Order: server only, home server, admin membership, rights, idle rule. `OWNER_ONLY_COMMANDS` (`admins add|remove|list`) are not rights.
+- Buttons, views and modals call `require_right(ctx, inter, key)` from `bot/ui/gates.py` (`key` may be a tuple that must all be on). It gives a blocked admin the `RIGHT_DENIED` text and logs the denial at INFO. Only the allowlisted places may call `is_admin(` directly (guard test).
+
+Adding a command or button:
+1. Add a `Right` to the matching group in `RIGHTS`/`GROUPS` with a plain label. Set `sensitive=True` when it changes things beyond its own area, and `includes="also ..."` to say what else it does. A new group needs a heading in `GROUPS`.
+2. Map every admin-gated view or modal in `BUTTON_RIGHTS` (`"module.Class": "right key"`) and call `require_right` in it.
+3. A command that only owners may run goes in `OWNER_ONLY_COMMANDS` instead.
+4. An autocomplete runs no cog check: pass the leaf key explicitly (`key="edit event"`) and return nothing for a blocked admin.
+5. No migration is needed. A right with no stored default counts as off for admins and shows as "new" on the admin page until the owner switches it on; the bot posts one admin-log notice at start that lists such rights.
+
+Renaming a right: add a migration that updates `right_key` in both `admin_right_defaults` and `admin_rights`. Without it the old key is a stale row and the renamed right starts off.
+
+Restoring a backup made before migration `0029` resets the rights to all on; the bot then writes an attention entry to the admin log.
+
 ## 5. Manual Docker Build & Release
 
 Releases are built by GitHub Actions (see [section 7](#7-automated-releases)). Build by hand only for a fork or a quick test.
