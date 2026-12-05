@@ -8,7 +8,7 @@ Today every admin can run every admin command, including `/setup`, schedule rule
 
 ## Behaviour
 
-1. **Per-command switches.** Every slash command or sub-command that is admin-only has one right (one switch). Rights are grouped under headings (Setup, Schedule, Events, DJs, Posters, Announcements, Admins, and further groups as needed). Each group has "all on" and "all off" shortcuts.
+1. **Per-command switches.** Every admin-only slash command or sub-command has one right (one switch), except the owner-only commands `/admins add`, `/admins remove` and `/admins list`: those stay owner-only (as today), are not rights and are not shown on the page. Rights are grouped under headings (Setup, Schedule, Events, DJs, Posters, Announcements). Each group has "all on" and "all off" shortcuts.
 2. **Buttons follow their command.** Buttons and views in Discord that perform an admin action (poster review vote, lineup post, setup wizard steps, log reply and similar) are covered by the right of the command they belong to or that opened them. A button never grants more than its command.
 3. **Owners can do everything.** Owners (the environment list) are never restricted and have no rights page.
 4. **Defaults tile.** A tile at the bottom of the admin page holds the default rights, with the same groups and switches. An admin without custom settings follows the current defaults live, including admins added earlier. A later change to the defaults applies to them at once.
@@ -45,6 +45,23 @@ Table layout and migration, the right keys and their grouping and labels, how th
 
 1. Saving an admin's rights page stores the full explicit set for that admin (every right on or off); no stored set means "follow the defaults". A right missing from a stored set counts as off.
 2. A missing value is off for admins (anti-goal above), so the defaults store explicit on/off per right.
-3. `/admins add` and `/admins remove` are rights in the Admins group like any other (default on at rollout); a new admin follows the defaults.
-4. The poster review vote counts only when the voter's poster right is on (provisional, the builder confirms against `bot/poster/rules.py`).
+3. `/admins add`, `/admins remove` and `/admins list` stay owner-only and are not rights (review finding: an admin able to add admins would escalate). The coverage test requires every command leaf to be either a right or in the owner-only list.
+4. The poster right is checked when the button is pressed (vote, new background). Stored votes keep counting by current admin membership as today, so switching a right off never removes a block or an approval after the fact (review finding: it could publish a blocked poster).
 5. Refusals are ephemeral and not logged.
+
+## Rulings after the plan review (2026-12-05, change on request)
+
+A review of the first plan against the code found these; each is decided here and carried into the plan.
+
+1. **One choke point.** One helper `require_right(ctx, inter, key)` (in `bot/ui/gates.py`) is used by every view, modal and button; slash commands are checked once in the shared command check. A guard test allows `is_admin(` only in a named allowlist, so a new gate must use the helper.
+2. **Leaf resolution.** The command check resolves the leaf command (top-level name plus sub-command group and sub-command names from the interaction) at the first check level and denies before any callback runs. Order: server only, home server, admin membership (with a retry load), rights, then the idle rule. The rights check comes before the idle exemption, so `/setup` and `/config show` are covered. `/setup` uses the shared check and the same refusal text.
+3. **Autocompletes** run no cog check and see only the top-level command. Each autocomplete wrapper passes its leaf key explicitly and returns nothing for a blocked admin, including the `post lineup update` autocomplete. A test calls every autocomplete of every leaf with a blocked and an allowed admin.
+4. **Loading.** Rights have their own loaded flag; a failed load keeps the previous cache and retries on the next check by an admin. The existing bug that a failed reload leaves added admins locked out until restart is fixed with it.
+5. **Restoring an older backup** brings the rights back to "all on" through the migration. After such a restore the bot posts an admin-log attention entry that rights were reset and should be reviewed; documented in the user guide. (Copying the rights back from the safety export is a possible improvement, not required.)
+6. **Overlapping rights.** Each right can carry `sensitive` (shown with a marker) and `includes` (a hint such as "also applies rules to events"). `setup`, `schedule default/apply/rule *`, `announcements channel/publish`, `poster channel`, `cancel event` and `dj remove` are sensitive. No dependency engine.
+7. **Apply view.** The Apply buttons after a schedule change need the right of the command that opened them and `schedule apply`. `setup` includes applying.
+8. **Form safety.** The edit form sends right keys (not positions) and a version hash of the ordered keys; a stale form is refused with "The page is out of date, reload it". `admin_rights` has a foreign key to `web_admins` with cascade, and saving checks in the same transaction that the admin still exists.
+9. **Upgrades.** New rights need no migration (missing means off); renames need a migration or a rename map for both tables (developer guide). On start the bot posts one admin-log attention entry listing rights that have no stored default, and the page tags them "new".
+10. **Admin DM** "Run /setup" goes only to owners and admins with the `setup` right.
+11. **Denials** are logged at INFO (user id, key), not in the admin log. A blocked admin's refusal says an owner can switch the command on.
+12. **Out of scope:** things admins do through Discord channel permissions (for example posting background images), and rights changes made while the bot is idle are logged only to the process log.
