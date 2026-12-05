@@ -40,9 +40,10 @@ import sys
 
 import disnake
 import httpx
-from disnake.ext import commands
+from disnake.ext import commands, tasks
 from dotenv import load_dotenv
 
+from bot.cogs.loop_support import run_cycle
 from bot.config import Config
 from bot.context import BotContext
 from bot.db.config import GLOBAL_GUILD_ID, set_value
@@ -230,6 +231,32 @@ async def post_new_rights_notice(ctx: BotContext) -> None:
             )
     except Exception:
         logger.warning("Could not post the new admin rights notice", exc_info=True)
+
+
+def start_history_sweep(ctx: BotContext) -> "tasks.Loop | None":
+    """Start the admin history retention sweep: once now, then every hour.
+
+    The sweep deletes entries older than the retention, so the hourly check has a daily
+    effect and running it twice is harmless. Never raises: a failed start or cycle is
+    logged and the bot starts anyway.
+    """
+    service = ctx.history_service
+    if service is None:
+        return None
+
+    async def cycle() -> None:
+        await service.sweep()
+
+    @tasks.loop(hours=1)
+    async def sweep_loop() -> None:
+        await run_cycle("history sweep", cycle)
+
+    try:
+        sweep_loop.start()  # the first cycle runs right away: the sweep at start
+    except Exception:
+        logger.exception("History: could not start the retention sweep")
+        return None
+    return sweep_loop
 
 
 async def _start_mirror(ctx: BotContext, bot: commands.Bot) -> None:
@@ -504,6 +531,11 @@ async def main() -> None:
     from bot.services.event_cancel import EventCancelService
     ctx.event_cancel_service = EventCancelService(ctx, bot)
 
+    # Admin history: the recorder and its retention sweep (at start, then hourly)
+    from bot.services.history import HistoryService
+    ctx.history_service = HistoryService(ctx.db, lambda: home_guild_id(bot))
+    history_sweep = start_history_sweep(ctx)
+
     _add_cog(bot, OnboardingCog(ctx))
     _add_cog(bot, BookingCog(ctx))
     _add_cog(bot, OutreachCog(ctx))
@@ -576,6 +608,8 @@ async def main() -> None:
             except Exception:
                 logger.warning("Could not close the Discord connection", exc_info=True)
         await stop_admin_page(runner)
+        if history_sweep is not None:
+            history_sweep.cancel()
         if ctx.mirror is not None:
             await ctx.mirror.stop()
             logger.info("Notion mirror worker stopped.")
