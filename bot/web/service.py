@@ -35,6 +35,7 @@ from bot.services import announcement_settings as ann_settings
 from bot.services import discord_event_settings as de_settings
 from bot.services.admin_management import AdminManagementService, clean_name
 from bot.services.admin_registry import AdminRegistry
+from bot.services.admin_rights import RIGHTS, rights_version
 from bot.services.announcement_settings import AnnouncementSettings
 from bot.services.announcement_template import (
     DEFAULT_TEMPLATES,
@@ -93,6 +94,7 @@ RETRY_NO_NOTION = "Notion is not set up, so there is nothing to import."
 RETRY_DONE = "The import from Notion worked. Booking and the Notion sync run again."
 RETRY_FAILED = "The import from Notion failed again: {problem}"
 RETRY_ERROR = "The import from Notion failed. Check the bot log."
+RIGHTS_STALE = "The page is out of date, reload it."
 ANN_KINDS = (GENERAL, START)
 ANN_MAX_DAYS = 365
 ANN_SETTINGS_SAVED = "The announcement settings are saved."
@@ -153,6 +155,7 @@ class ServerInfo:
 class AdminRow:
     info: UserInfo
     is_owner: bool
+    custom: bool = False  # an added admin with their own rights set (else the defaults)
 
 
 @dataclass(frozen=True)
@@ -906,7 +909,11 @@ class AdminPageService:
         registry = self._registry
         await registry.ensure_loaded()
         return [
-            AdminRow(await self.describe(uid), registry.is_owner(uid))
+            AdminRow(
+                await self.describe(uid),
+                registry.is_owner(uid),
+                registry.custom(uid) is not None,
+            )
             for uid in self._ctx.admin_ids()
         ]
 
@@ -921,7 +928,8 @@ class AdminPageService:
             is_owner = registry.is_owner(user_id)
             if not is_owner and user_id not in registry.added:
                 return None
-            return AdminRow(await self.describe(user_id), is_owner)
+            custom = registry.custom(user_id) is not None
+            return AdminRow(await self.describe(user_id), is_owner, custom)
         except Exception:
             logger.warning("Could not look up an admin for the admin page", exc_info=True)
             return None
@@ -941,3 +949,46 @@ class AdminPageService:
             return ActionResult(False, FORMAT_MESSAGE)
         change = await self._management.remove(user_id, ACTOR)
         return ActionResult(change.ok, change.message)
+
+    # --- admin rights ---
+
+    async def default_rights(self) -> dict[str, bool] | None:
+        """The stored default rights, or None while they cannot be read."""
+        registry = self._registry
+        await registry.ensure_loaded()
+        return registry.defaults() if registry.rights_loaded else None
+
+    def custom_rights(self, user_id: int) -> dict[str, bool] | None:
+        """The custom set of an added admin, or None when they follow the defaults."""
+        return self._registry.custom(user_id)
+
+    async def save_admin_rights(
+        self, raw_id: str, keys: list[str], version: str
+    ) -> ActionResult:
+        """Store the full set from the edit form: the given right keys on, all others off."""
+        user_id = _parse_id(raw_id)
+        if user_id is None:
+            return ActionResult(False, FORMAT_MESSAGE)
+        if version != rights_version():
+            return ActionResult(False, RIGHTS_STALE)
+        change = await self._management.save_rights(user_id, full_rights(keys), ACTOR)
+        return ActionResult(change.ok, change.message)
+
+    async def use_default_rights(self, raw_id: str) -> ActionResult:
+        user_id = _parse_id(raw_id)
+        if user_id is None:
+            return ActionResult(False, FORMAT_MESSAGE)
+        change = await self._management.clear_rights(user_id, ACTOR)
+        return ActionResult(change.ok, change.message)
+
+    async def save_default_rights(self, keys: list[str], version: str) -> ActionResult:
+        if version != rights_version():
+            return ActionResult(False, RIGHTS_STALE)
+        change = await self._management.save_default_rights(full_rights(keys), ACTOR)
+        return ActionResult(change.ok, change.message)
+
+
+def full_rights(keys: list[str]) -> dict[str, bool]:
+    """Every right: on when its key was sent, off otherwise. Unknown keys are ignored."""
+    sent = set(keys)
+    return {right.key: right.key in sent for right in RIGHTS}

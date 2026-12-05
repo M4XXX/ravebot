@@ -298,6 +298,12 @@ font-size:12.5px}
 .ev-pop h4{margin:0 0 8px;font-size:15px}
 .ev-status{border:0;font:inherit;font-size:11px;color:inherit;cursor:pointer}
 .ev-status:hover,.ev-status:focus-visible{outline:1px solid #9d8cff;outline-offset:1px}
+.rtags{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px}.rtags .tag{margin-left:0}
+.rgrp{border:0;margin:14px 0 0;padding:0;min-width:0}
+.rgrp legend{padding:0;font-size:13px;font-weight:600;color:#e8eaff}
+.rbtns{display:flex;gap:6px;justify-content:flex-end;margin:-20px 0 2px}
+.rbtns:not(:has(button:not([hidden]))){display:none}
+.rgrp .who{flex:1 1 12em}.rgrp .who small{display:block}
 """
 
 
@@ -342,11 +348,14 @@ TOGGLE_CSS = (
 )
 
 
-def toggle(name: str, label: str, checked: bool, *, attrs: str = "") -> str:
+def toggle(
+    name: str, label: str, checked: bool, *, attrs: str = "", value: str = "on"
+) -> str:
     """An on/off switch: a native checkbox (keyboard, form value) drawn as a track."""
     extra = f" {attrs}" if attrs else ""
     return (
-        f'<label class="tgl"><input type="checkbox" role="switch" name="{name}" value="on" '
+        f'<label class="tgl"><input type="checkbox" role="switch" name="{name}" '
+        f'value="{_e(value)}" '
         f'aria-label="{_e(label)}"{" checked" if checked else ""}{extra}>'
         '<span class="tgl-track" aria-hidden="true"></span>'
         '<span class="tgl-on" aria-hidden="true">On</span>'
@@ -400,9 +409,17 @@ def _admin_row(row: AdminRow, index: int, with_remove: bool = True) -> str:
     if row.is_owner:
         tail = '<span class="tag">Owner (environment key)</span>'
     else:
-        tail = '<span class="tag">Added here</span>'
+        rights = "Custom" if row.custom else "Uses defaults"
+        tail = (
+            '<span class="rtags"><span class="tag">Added here</span>'
+            f'<span class="tag g">{rights}</span></span>'
+        )
         if with_remove:
-            tail += f'<a class="btn red" href="/admins/remove?id={_e(info.user_id)}">Remove</a>'
+            uid = _e(info.user_id)
+            tail += (
+                f'<a class="btn g" href="/admins/rights?id={uid}">Edit</a>'
+                f'<a class="btn red" href="/admins/remove?id={uid}">Remove</a>'
+            )
 
     variant = _AVATAR_VARIANTS[index % len(_AVATAR_VARIANTS)]
     return (

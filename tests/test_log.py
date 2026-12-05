@@ -195,6 +195,16 @@ GREEN, GOLD, RED, BLUE = 0x2E7D32, 0xFFD700, 0xED4245, 0x5865F2
          "Nova (ID 123456789012345678) was removed as an admin.", GOLD),
         (lambda s: s.log_admin_removed("Nova", 123456789012345678, "Max"), "Admin removed",
          "Nova (ID 123456789012345678) was removed as an admin by Max.", GOLD),
+        (lambda s: s.log_admin_rights_saved("Nova", 123456789012345678, 3, 39, "Max"),
+         "Admin rights changed",
+         "Nova (ID 123456789012345678) now has custom rights by Max: 3 of 39 admin commands "
+         "on.", GOLD),
+        (lambda s: s.log_admin_rights_reset("Nova", 123456789012345678, "Max"),
+         "Admin rights changed",
+         "Nova (ID 123456789012345678) was set back to the default rights by Max.", GOLD),
+        (lambda s: s.log_default_rights_saved(38, 39, "Max"), "Default admin rights changed",
+         "The default rights were changed by Max: 38 of 39 admin commands on. Admins without "
+         "custom rights follow them at once.", GOLD),
     ],
 )
 async def test_typed_entries(call, title, body, color) -> None:
@@ -218,6 +228,8 @@ async def test_admin_entries_escape_names_and_actor() -> None:
     service, channel = _service()
     await service.log_admin_added("@everyone *x*", 1, "<@2> _y_")
     await service.log_admin_removed("@everyone *x*", 1, "<@2> _y_")
+    await service.log_admin_rights_saved("@everyone *x*", 1, 2, 3, "<@2> _y_")
+    await service.log_admin_rights_reset("@everyone *x*", 1, "<@2> _y_")
     for call in channel.send.call_args_list:
         embed = call.kwargs["embed"]
         assert "@everyone" not in embed.description

@@ -281,6 +281,46 @@ class AdminLogService:
             )
         )
 
+    async def log_admin_rights_saved(
+        self, name: str, user_id: int, on: int, total: int, actor: str | None = None
+    ) -> None:
+        await self._post_built(
+            lambda: LogEntryEmbed(
+                texts.LOG_ADMIN_RIGHTS_TITLE,
+                texts.log_admin_rights_text(
+                    _safe_dj_name(name), user_id, on, total,
+                    _safe_dj_name(actor) if actor else None,
+                ),
+                EmbedColors.MISSION_GOLD,
+            )
+        )
+
+    async def log_admin_rights_reset(
+        self, name: str, user_id: int, actor: str | None = None
+    ) -> None:
+        await self._post_built(
+            lambda: LogEntryEmbed(
+                texts.LOG_ADMIN_RIGHTS_TITLE,
+                texts.log_admin_rights_reset_text(
+                    _safe_dj_name(name), user_id, _safe_dj_name(actor) if actor else None
+                ),
+                EmbedColors.MISSION_GOLD,
+            )
+        )
+
+    async def log_default_rights_saved(
+        self, on: int, total: int, actor: str | None = None
+    ) -> None:
+        await self._post_built(
+            lambda: LogEntryEmbed(
+                texts.LOG_DEFAULT_RIGHTS_TITLE,
+                texts.log_default_rights_text(
+                    on, total, _safe_dj_name(actor) if actor else None
+                ),
+                EmbedColors.MISSION_GOLD,
+            )
+        )
+
     async def log_dj_list_change(self, admin_name: str, action: str, dj_name: str) -> None:
         """An organizer added, edited or removed a DJ (action: "added", "edited", "removed")."""
         await self._post_built(

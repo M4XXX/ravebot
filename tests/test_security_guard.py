@@ -216,6 +216,10 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             ("POST", "/discord-events/settings"),
             ("POST", "/discord-events/template/check"),
             ("POST", "/discord-events/template/save"),
+            ("GET", "/admins/rights"),
+            ("POST", "/admins/rights"),
+            ("POST", "/admins/rights/reset"),
+            ("POST", "/admins/rights/defaults"),
         }
         assert wanted <= found
         for method, path in sorted(wanted):

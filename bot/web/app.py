@@ -24,15 +24,18 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlencode
 
 from aiohttp import web
 from multidict import MultiDictProxy
 
 from bot.services import schedule_settings
+from bot.services.admin_management import RIGHTS_UNREADABLE
 from bot.services.announcement_template import GENERAL, START
 from bot.services.dj_admin import BOTH_TEXT, parse_discord_id
 from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.ui import texts
+from bot.web.admin_rights_page import render_admin_rights
 from bot.web.auth import (
     COOKIE_NAME,
     SESSION_LIFETIME_SECONDS,
@@ -180,6 +183,11 @@ CSRF_MESSAGE = "This form has expired. Go back, reload the page and try again."
 NO_BACKUP_FILE = "Choose a backup file to restore."
 EXPORT_FAILED = "The backup could not be made. Try again or check the bot log."
 NO_ISSUE_MESSAGE = "This conflict or warning is no longer open."
+_ADMINS_DONE = {"defaults-saved": "The default rights are saved."}
+_RIGHTS_DONE = {
+    "saved": "The rights are saved.",
+    "reset": "This admin uses the default rights again.",
+}
 WRONG_CHOICE_MESSAGE = "This choice does not fit this entry."
 
 SECURITY_HEADERS = {
@@ -343,6 +351,24 @@ async def _upload_bytes(form: MultiDictProxy[Any], name: str) -> bytes | None:
     finally:
         await asyncio.to_thread(file.close)
     return data or None
+
+
+def _right_keys(form: MultiDictProxy[Any]) -> list[str]:
+    """The right keys of the switched on switches (the service ignores unknown keys)."""
+    return [value for value in form.getall("right", []) if isinstance(value, str)]
+
+
+async def _default_rights(service: Any) -> tuple[dict[str, bool] | None, bool]:
+    """(the default rights, unreadable) for the Admins page tile; test fakes may lack it."""
+    getter = getattr(service, "default_rights", None)
+    if not callable(getter):
+        return None, False
+    try:
+        defaults = await cast(Any, getter)()
+    except Exception:
+        logger.warning("Could not read the default rights for the admin page", exc_info=True)
+        return None, True
+    return defaults, defaults is None
 
 
 def _maintenance(service: Any) -> ActionResult | None:
@@ -518,10 +544,13 @@ def create_app(
         request: web.Request, message: ActionResult | None = None, status: int = 200
     ) -> web.Response:
         rows = await service.list_admins()
-        return _html(render_admins(rows, request["session"].csrf, message), status)
+        defaults, unreadable = await _default_rights(service)
+        page = render_admins(rows, request["session"].csrf, message, defaults, unreadable)
+        return _html(page, status)
 
     async def get_admins(request: web.Request) -> web.Response:
-        return await admins_page(request)
+        done = _ADMINS_DONE.get(request.query.get("done", ""))
+        return await admins_page(request, ActionResult(True, done) if done else None)
 
     async def data_page(
         request: web.Request, message: ActionResult | None = None, status: int = 200
@@ -566,6 +595,74 @@ def create_app(
 
     async def post_remove(request: web.Request) -> web.Response:
         return await post_action(request, service.remove_admin)
+
+    # --- admin rights ---
+
+    async def rights_page(
+        request: web.Request, raw: str, message: ActionResult | None = None, status: int = 200
+    ) -> web.Response:
+        """The edit page of an added admin; the Admins page with a message otherwise."""
+        row = await service.admin_row(raw)
+        if row is None:
+            fallback = message or ActionResult(False, NOT_ADDED_MESSAGE)
+            return await admins_page(request, fallback, 400)
+        if row.is_owner:
+            return await admins_page(request, message or ActionResult(False, OWNER_MESSAGE), 400)
+        defaults = await service.default_rights()
+        if defaults is None:
+            unreadable = message or ActionResult(False, RIGHTS_UNREADABLE)
+            return await admins_page(request, unreadable, 503)
+        custom = service.custom_rights(row.info.user_id)
+        page = render_admin_rights(row, custom, defaults, request["session"].csrf, message)
+        return _html(page, status)
+
+    async def get_rights(request: web.Request) -> web.Response:
+        done = _RIGHTS_DONE.get(request.query.get("done", ""))
+        message = ActionResult(True, done) if done else None
+        return await rights_page(request, request.query.get("id", ""), message)
+
+    async def rights_action(
+        request: web.Request,
+        action: Callable[[str, MultiDictProxy[Any]], Awaitable[ActionResult]],
+        done: str,
+    ) -> web.Response:
+        form = await _read_form(request)
+        raw = (_field(form, "id") or "").strip()
+        if refused := _maintenance(service):
+            return await rights_page(request, raw, refused, 503)
+        result = await action(raw, form)
+        if result.ok:
+            return _redirect("/admins/rights?" + urlencode({"id": raw, "done": done}))
+        return await rights_page(request, raw, result, 400)
+
+    async def post_rights(request: web.Request) -> web.Response:
+        async def save(raw: str, form: MultiDictProxy[Any]) -> ActionResult:
+            return cast(
+                ActionResult,
+                await service.save_admin_rights(
+                    raw, _right_keys(form), _field(form, "version") or ""
+                ),
+            )
+
+        return await rights_action(request, save, "saved")
+
+    async def post_rights_reset(request: web.Request) -> web.Response:
+        async def reset(raw: str, form: MultiDictProxy[Any]) -> ActionResult:
+            return cast(ActionResult, await service.use_default_rights(raw))
+
+        return await rights_action(request, reset, "reset")
+
+    async def post_default_rights(request: web.Request) -> web.Response:
+        form = await _read_form(request)
+        if refused := _maintenance(service):
+            return await admins_page(request, refused, 503)
+        result = await service.save_default_rights(
+            _right_keys(form), _field(form, "version") or ""
+        )
+        if result.ok:
+            return _redirect("/admins?done=defaults-saved#defaults")
+        status = 503 if result.message == RIGHTS_UNREADABLE else 400
+        return await admins_page(request, result, status)
 
     # --- DJ list ---
 
@@ -1320,6 +1417,10 @@ def create_app(
     app.router.add_get("/admins/remove", get_remove)
     app.router.add_post("/admins/remove", post_remove)
     app.router.add_post("/admins/add", post_add)
+    app.router.add_get("/admins/rights", get_rights)
+    app.router.add_post("/admins/rights", post_rights)
+    app.router.add_post("/admins/rights/reset", post_rights_reset)
+    app.router.add_post("/admins/rights/defaults", post_default_rights)
     app.router.add_get("/notion/recreate", get_notion_recreate)
     app.router.add_post("/notion/recreate", post_notion_recreate)
     app.router.add_get("/djs", get_djs)

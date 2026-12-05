@@ -57,7 +57,7 @@ class FakeService:
     def _row(self, uid: int) -> AdminRow:
         owner = uid in self.owners
         name = self.owners[uid] if owner else self.added[uid]
-        return AdminRow(UserInfo(uid, name, None, True), owner)
+        return AdminRow(UserInfo(uid, name, None, True), owner, uid in (self.rights_custom or {}))
 
     async def list_admins(self):
         self.calls.append(("list_admins",))
@@ -94,6 +94,70 @@ class FakeService:
 
     def mutating_calls(self) -> list[tuple]:
         return [c for c in self.calls if c[0] in ("add_admin", "remove_admin")]
+
+    # --- admin rights (in memory; the real rules are tested in test_admin_rights_routes) ---
+
+    rights_defaults: dict[str, bool] | None = None
+    rights_custom: dict[int, dict[str, bool]] | None = None
+
+    def _rights(self) -> tuple[dict[str, bool], dict[int, dict[str, bool]]]:
+        from bot.services.admin_rights import RIGHT_KEYS
+
+        if self.rights_defaults is None:
+            self.rights_defaults = dict.fromkeys(RIGHT_KEYS, True)
+        if self.rights_custom is None:
+            self.rights_custom = {}
+        return self.rights_defaults, self.rights_custom
+
+    async def default_rights(self):
+        return dict(self._rights()[0])
+
+    def custom_rights(self, user_id: int):
+        custom = self._rights()[1].get(user_id)
+        return None if custom is None else dict(custom)
+
+    def _rights_target(self, raw_id: str, version: str | None) -> int | ActionResult:
+        from bot.services.admin_rights import rights_version
+
+        try:
+            uid = int(raw_id.strip())
+        except ValueError:
+            return ActionResult(False, "Please enter a Discord user ID (17 to 20 digits).")
+        if version is not None and version != rights_version():
+            return ActionResult(False, "The page is out of date, reload it.")
+        if uid in self.owners:
+            return ActionResult(False, "Owners can only be changed with ADMIN_USER_IDS.")
+        if uid not in self.added:
+            return ActionResult(False, "That admin was removed.")
+        return uid
+
+    async def save_admin_rights(self, raw_id: str, keys: list[str], version: str):
+        from bot.web.service import full_rights
+
+        self.calls.append(("save_admin_rights", raw_id))
+        target = self._rights_target(raw_id, version)
+        if isinstance(target, ActionResult):
+            return target
+        self._rights()[1][target] = full_rights(keys)
+        return ActionResult(True, "Saved.")
+
+    async def use_default_rights(self, raw_id: str):
+        self.calls.append(("use_default_rights", raw_id))
+        target = self._rights_target(raw_id, None)
+        if isinstance(target, ActionResult):
+            return target
+        self._rights()[1].pop(target, None)
+        return ActionResult(True, "Reset.")
+
+    async def save_default_rights(self, keys: list[str], version: str):
+        from bot.services.admin_rights import rights_version
+        from bot.web.service import full_rights
+
+        self.calls.append(("save_default_rights",))
+        if version != rights_version():
+            return ActionResult(False, "The page is out of date, reload it.")
+        self.rights_defaults = full_rights(keys)
+        return ActionResult(True, "Saved.")
 
 
 @asynccontextmanager
