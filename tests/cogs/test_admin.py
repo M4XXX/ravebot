@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from disnake.ext import commands
 
+from tests.conftest import allow_all, command_data
 from tests.fake_events import fake_events
 
 
@@ -15,17 +16,21 @@ def make_mock_ctx(admin_ids: frozenset[int]) -> MagicMock:
     ctx = MagicMock()
     ctx.config.admin_user_ids = admin_ids
     ctx.is_admin = lambda user_id: user_id in admin_ids
+    ctx.can = lambda user_id, key: user_id in admin_ids
     ctx.db = MagicMock()
     ctx.maintenance = None
     return ctx
 
 
-def make_mock_inter(user_id: int, guild_id: int = 111) -> MagicMock:
-    """Build a minimal mock ApplicationCommandInteraction.
+def make_mock_inter(
+    user_id: int, guild_id: int = 111, command: str = "list all djs"
+) -> MagicMock:
+    """Build a minimal mock ApplicationCommandInteraction for the leaf `command`.
 
     ``inter.order`` records "defer", "followup" and "send_message" in call order.
     """
     inter = MagicMock()
+    inter.data = command_data(command)
     inter.author.id = user_id
     inter.guild_id = guild_id
     inter.response = AsyncMock()
@@ -80,6 +85,7 @@ async def _registry_ctx(added: int):
     ctx.admins = AdminRegistry(frozenset({123}), ctx.db)
     with patch("bot.services.admin_registry.add_web_admin", AsyncMock(return_value=True)):
         await ctx.admins.add(added)
+    allow_all(ctx.admins)
     return ctx
 
 
@@ -121,6 +127,7 @@ async def test_event_autocomplete_accepts_an_added_admin(monkeypatch) -> None:
     cog, _ = _lineup_cog(monkeypatch, [_lineup_event("E1", 3)])
     registry_ctx = await _registry_ctx(777)
     cog.ctx.is_admin = registry_ctx.is_admin
+    cog.ctx.can = registry_ctx.can
     monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=True))
     assert await cog.post_event_autocomplete(make_mock_inter(user_id=777), "") == ["E1"]
     assert await cog.post_event_autocomplete(make_mock_inter(user_id=999), "") == []
@@ -1189,6 +1196,7 @@ async def _run_chain(chain: list[str], user_id: int, active: bool, monkeypatch) 
     monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=active))
     cmds = _real_commands()
     inter = _can_run_inter(user_id)
+    inter.data = command_data(chain[-1])
     for name in chain:
         try:
             ok = await cmds[name].can_run(inter)
@@ -1614,9 +1622,9 @@ async def test_dj_name_autocomplete_is_admin_only_and_filters() -> None:
     cog, ctx = _dj_cog()
     inter = make_mock_inter(user_id=1)
     with patch("bot.cogs.admin.activation.is_active", new=AsyncMock(return_value=True)):
-        assert await cog.dj_name_autocomplete(inter, "moon") == ["Moonbeat"]
-        assert await cog.dj_name_autocomplete(inter, "zzz") == []
-        assert await cog.dj_name_autocomplete(make_mock_inter(user_id=2), "") == []
+        assert await cog.dj_name_autocomplete(inter, "moon", key="dj edit") == ["Moonbeat"]
+        assert await cog.dj_name_autocomplete(inter, "zzz", key="dj edit") == []
+        assert await cog.dj_name_autocomplete(make_mock_inter(user_id=2), "", key="dj edit") == []
 
 
 
@@ -2057,3 +2065,178 @@ async def test_cog_check_refuses_commands_from_another_server() -> None:
     inter = make_mock_inter(user_id=1, guild_id=111)
     assert await cog.cog_slash_command_check(inter) is False
     inter.response.send_message.assert_awaited_once_with(NOT_HOME_TEXT, ephemeral=True)
+
+
+# --- admin rights: the leaf decides at the first level ------------------------------------
+
+RIGHTS_OWNER = 1
+RIGHTS_ADMIN = 777
+
+
+def _rights_ctx(off: tuple[str, ...] = ()):
+    from bot.context import BotContext
+    from bot.services.admin_registry import AdminRegistry
+
+    ctx = BotContext(config=MagicMock(admin_user_ids=frozenset({RIGHTS_OWNER})))
+    ctx.db = MagicMock()
+    registry = AdminRegistry(frozenset({RIGHTS_OWNER}), ctx.db)
+    registry._added = [RIGHTS_ADMIN]
+    registry._loaded = True
+    allow_all(registry)
+    for key in off:
+        registry._defaults[key] = False
+    ctx.admins = registry
+    return ctx
+
+
+def _invoke_inter(user_id: int, command: str) -> MagicMock:
+    """An interaction that a real InvokableSlashCommand.invoke chain can run."""
+    inter = make_mock_inter(user_id=user_id, command=command)
+    done = {"v": False}
+
+    def _mark(*a, **k):
+        done["v"] = True
+
+    inter.response.send_message.side_effect = _mark
+    inter.response.is_done = MagicMock(side_effect=lambda: done["v"])
+    inter.bot.application_command_can_run = AsyncMock(return_value=True)
+    inter.bot._before_slash_command_invoke = None
+    inter.bot._after_slash_command_invoke = None
+    return inter
+
+
+async def _invoke(ctx, command: str, inter: MagicMock) -> bool:
+    """Run the real disnake chain of the top-level command; the cog error handler on failure."""
+    from bot.cogs.admin import AdminCog
+
+    cog = AdminCog(ctx)
+    top = next(c for c in cog.get_slash_commands() if c.name == command.split()[0])
+
+    def bind(cmd) -> None:
+        cmd.cog = cog  # normally set when the cog is added to the bot
+        for child in (getattr(cmd, "children", None) or {}).values():
+            bind(child)
+
+    bind(top)
+    try:
+        await top.invoke(inter)
+    except commands.CommandError as error:
+        await cog.cog_slash_command_error(inter, error)
+        return False
+    return True
+
+
+@pytest.mark.asyncio
+async def test_real_chain_refuses_a_blocked_admin_before_any_callback(monkeypatch) -> None:
+    from bot.ui import texts
+
+    active = AsyncMock(return_value=True)
+    monkeypatch.setattr("bot.services.activation.is_active", active)
+    djs = AsyncMock(return_value=[])
+    monkeypatch.setattr("bot.cogs.admin.get_all_djs", djs)
+    inter = _invoke_inter(RIGHTS_ADMIN, "list all djs")
+    assert await _invoke(_rights_ctx(off=("list all djs",)), "list all djs", inter) is False
+    inter.response.send_message.assert_called_once_with(texts.RIGHT_DENIED, ephemeral=True)
+    djs.assert_not_awaited()
+    active.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", [RIGHTS_ADMIN, RIGHTS_OWNER])
+async def test_real_chain_runs_the_leaf_and_checks_once(monkeypatch, user_id) -> None:
+    active = AsyncMock(return_value=True)
+    monkeypatch.setattr("bot.services.activation.is_active", active)
+    djs = AsyncMock(return_value=[])
+    monkeypatch.setattr("bot.cogs.admin.get_all_djs", djs)
+    from bot.services.admin_rights import RIGHT_KEYS
+
+    # The admin holds only this right; the owner holds none and passes anyway
+    off = RIGHT_KEYS if user_id == RIGHTS_OWNER else RIGHT_KEYS - {"list all djs"}
+    inter = _invoke_inter(user_id, "list all djs")
+    assert await _invoke(_rights_ctx(off=tuple(off)), "list all djs", inter) is True
+    djs.assert_awaited_once()
+    inter.response.send_message.assert_called_once_with(
+        "No DJs registered yet.", ephemeral=True
+    )
+    active.assert_awaited_once()  # three nesting levels, one check
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["config show", "setup"])
+async def test_exempt_commands_on_an_idle_bot_still_need_the_right(monkeypatch, key) -> None:
+    from bot.cogs.admin import admin_command_check
+    from bot.ui import texts
+    from bot.ui.gates import ADMIN_IDLE_REPLY
+
+    monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=False))
+    inter = make_mock_inter(user_id=RIGHTS_ADMIN, command=key)
+    assert await admin_command_check(_rights_ctx(off=(key,)), inter) is False
+    inter.response.send_message.assert_awaited_once_with(texts.RIGHT_DENIED, ephemeral=True)
+    inter = make_mock_inter(user_id=RIGHTS_ADMIN, command=key)
+    assert await admin_command_check(_rights_ctx(), inter) is True
+    inter.response.send_message.assert_not_awaited()
+    inter = make_mock_inter(user_id=RIGHTS_ADMIN, command="create event")
+    assert await admin_command_check(_rights_ctx(), inter) is False
+    inter.response.send_message.assert_awaited_once_with(ADMIN_IDLE_REPLY, ephemeral=True)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rights_load_is_retried_on_the_next_command(monkeypatch) -> None:
+    from bot.cogs.admin import admin_command_check
+    from bot.context import BotContext
+    from bot.services.admin_registry import AdminRegistry
+    from bot.services.admin_rights import RIGHTS
+    from bot.ui import texts
+
+    monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=True))
+    defaults = {r.key: True for r in RIGHTS}
+    load_defaults = AsyncMock(side_effect=[OSError("db down"), defaults])
+    monkeypatch.setattr(
+        "bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[RIGHTS_ADMIN])
+    )
+    monkeypatch.setattr("bot.services.admin_registry.load_defaults", load_defaults)
+    monkeypatch.setattr("bot.services.admin_registry.load_custom", AsyncMock(return_value={}))
+    ctx = BotContext(config=MagicMock(admin_user_ids=frozenset({RIGHTS_OWNER})))
+    ctx.db = MagicMock()
+    ctx.admins = AdminRegistry(frozenset({RIGHTS_OWNER}), ctx.db)
+
+    first = make_mock_inter(user_id=RIGHTS_ADMIN, command="create event")
+    assert await admin_command_check(ctx, first) is False
+    first.response.send_message.assert_awaited_once_with(texts.RIGHT_DENIED, ephemeral=True)
+    assert ctx.admins.loaded and not ctx.admins.rights_loaded
+
+    second = make_mock_inter(user_id=RIGHTS_ADMIN, command="create event")
+    assert await admin_command_check(ctx, second) is True
+    assert load_defaults.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_leaf_lets_only_owners_pass(monkeypatch) -> None:
+    from bot.cogs.admin import admin_command_check
+    from bot.ui import texts
+
+    monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=True))
+    inter = make_mock_inter(user_id=RIGHTS_ADMIN)
+    inter.data = MagicMock()  # no readable command name
+    assert await admin_command_check(_rights_ctx(), inter) is False
+    inter.response.send_message.assert_awaited_once_with(texts.RIGHT_DENIED, ephemeral=True)
+    owner = make_mock_inter(user_id=RIGHTS_OWNER)
+    owner.data = MagicMock()
+    assert await admin_command_check(_rights_ctx(), owner) is True
+
+
+def test_leaf_command_name_reads_groups_and_sub_commands() -> None:
+    from bot.cogs.admin import leaf_command_name
+
+    for name in ("setup", "config show", "book dj slot", "schedule rule add"):
+        inter = MagicMock()
+        inter.data = command_data(name, event="E1")
+        assert leaf_command_name(inter) == name
+
+
+def test_the_refusal_text() -> None:
+    from bot.ui import texts
+
+    assert texts.RIGHT_DENIED == (
+        "You don't have permission to use this command. Ask an owner to switch it on."
+    )

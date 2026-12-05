@@ -39,6 +39,26 @@ def allow_all(registry: object) -> None:
     registry._rights_loaded = True  # type: ignore[attr-defined]
 
 
+def command_data(qualified_name: str, **values: object) -> object:
+    """Real disnake interaction data for a slash command leaf, e.g. "book dj slot".
+
+    The words after the first are sub-command groups and the sub-command; `values` are the
+    leaf's filled options (strings).
+    """
+    import disnake
+
+    parts = qualified_name.split()
+    options: list[dict] = [{"name": k, "type": 3, "value": v} for k, v in values.items()]
+    for depth in range(len(parts) - 1, 0, -1):
+        kind = 1 if depth == len(parts) - 1 else 2  # sub command, sub command group
+        options = [{"name": parts[depth], "type": kind, "options": options}]
+    payload = {"id": "1", "name": parts[0], "type": 1, "options": options}
+    return disnake.ApplicationCommandInteractionData(
+        data=payload,  # type: ignore[arg-type]
+        parent=MagicMock(),
+    )
+
+
 def make_real_ctx(db: object = None) -> object:
     """Return a real BotContext so get_user_lock() works correctly.
 

@@ -164,8 +164,7 @@ async def test_admin_check_idle(idle, name, allowed) -> None:
     from bot.cogs.admin import AdminCog
 
     cog = AdminCog(make_mock_ctx(frozenset({1})))
-    inter = make_mock_inter(user_id=1)
-    inter.application_command.qualified_name = name
+    inter = make_mock_inter(user_id=1, command=name)
     assert await cog.cog_slash_command_check(inter) is allowed
     if allowed:
         inter.response.send_message.assert_not_called()
@@ -178,8 +177,7 @@ async def test_admin_check_idle_non_admin_gets_no_idle_text(idle) -> None:
     from bot.cogs.admin import AdminCog
 
     cog = AdminCog(make_mock_ctx(frozenset({1})))
-    inter = make_mock_inter(user_id=2)
-    inter.application_command.qualified_name = "setup"
+    inter = make_mock_inter(user_id=2, command="setup")
     assert await cog.cog_slash_command_check(inter) is False
     inter.response.send_message.assert_not_called()
 
@@ -189,8 +187,7 @@ async def test_admin_check_active_allows_everything() -> None:
     from bot.cogs.admin import AdminCog
 
     cog = AdminCog(make_mock_ctx(frozenset({1})))
-    inter = make_mock_inter(user_id=1)
-    inter.application_command.qualified_name = "create event"
+    inter = make_mock_inter(user_id=1, command="create event")
     assert await cog.cog_slash_command_check(inter) is True
     inter.response.send_message.assert_not_called()
 

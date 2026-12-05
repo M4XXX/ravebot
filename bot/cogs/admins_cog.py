@@ -1,7 +1,7 @@
 """Admins cog: /admins add, remove and list (bot owners only).
 
-The gate is the shared admin gate of AdminCog (server only, admin, idle rule) plus an owner
-check that runs for every sub command before any callback.
+The gate is the shared admin gate of AdminCog (server only, admin, owner-only leaves from
+OWNER_ONLY_COMMANDS, idle rule); it runs for every sub command before any callback.
 """
 import logging
 
@@ -9,7 +9,7 @@ import disnake
 from disnake.ext import commands
 
 from bot.cogs import SERVER_ONLY
-from bot.cogs.admin import admin_command_check
+from bot.cogs.admin import NotOwner, admin_command_check
 from bot.context import BotContext
 from bot.services.admin_management import AdminChange, AdminManagementService, clean_name
 from bot.ui.embeds import _safe_dj_name
@@ -34,10 +34,6 @@ def _answer(change: AdminChange, verb: str) -> str:
     return change.message
 
 
-class NotOwner(commands.CheckFailure):
-    """An admin who is not an owner tried to manage the admin list."""
-
-
 def chunk_lines(lines: list[str], limit: int = MAX_MESSAGE) -> list[str]:
     """Join lines into messages of at most `limit` characters, never splitting a line."""
     messages: list[str] = []
@@ -60,6 +56,11 @@ class AdminsCog(commands.Cog):
         self.service = service
 
     async def cog_slash_command_check(self, inter: disnake.ApplicationCommandInteraction) -> bool:
+        """The shared admin gate refuses non-owners for every OWNER_ONLY_COMMANDS leaf.
+
+        Every /admins leaf is owner-only (the coverage test checks it); the owner check below
+        also holds if the leaf cannot be read from the interaction.
+        """
         if not await admin_command_check(self.ctx, inter):
             return False
         admins = getattr(self.ctx, "admins", None)

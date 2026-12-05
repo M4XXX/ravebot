@@ -15,6 +15,7 @@ Command tree (disnake nesting, spaces are levels):
 [Source: architecture.md#Admin Whitelist: disnake Check Decorator]
 """
 import logging
+import weakref
 from datetime import date
 from datetime import time as time_of_day
 
@@ -30,6 +31,7 @@ from bot.db.manual_events import mark_manual
 from bot.guild import NOT_HOME_TEXT, is_home
 from bot.policy import load_rules, rules_summary
 from bot.services import activation, announcement_settings, poster_settings
+from bot.services.admin_rights import OWNER_ONLY_COMMANDS
 from bot.services.dj_admin import UNKNOWN_DJ, is_guest
 from bot.services.event_defaults import (
     DEFAULT_SLOT_COUNT,
@@ -49,14 +51,14 @@ from bot.services.schedule import UNSET, clean_value
 from bot.timezone import DEFAULT_TIMEZONE, local_today
 from bot.ui import texts
 from bot.ui.embeds import EmbedColors
-from bot.ui.gates import ADMIN_IDLE_REPLY, refuse_in_maintenance
+from bot.ui.gates import ADMIN_IDLE_REPLY, has_right, refuse_in_maintenance, require_right
 from bot.ui.setup_options import FIELD_LABELS, LIMITS, parse_hhmm
 
 logger = logging.getLogger(__name__)
 
 # Server only: Discord hides the command in private messages
 
-# Commands that work while the bot is idle (identified by qualified name)
+# Leaf commands that work while the bot is idle (identified by qualified name)
 IDLE_EXEMPT_COMMANDS = frozenset({"setup", "config show"})
 
 
@@ -69,18 +71,61 @@ def _today() -> date:
     return local_today()
 
 
+class NotOwner(commands.CheckFailure):
+    """A non-owner tried an owner-only command (OWNER_ONLY_COMMANDS)."""
+
+
+# Interactions that passed admin_command_check: disnake runs the cog check at every
+# nesting level of one command, and the levels below the first skip the work.
+_PASSED: "weakref.WeakSet[disnake.ApplicationCommandInteraction]" = weakref.WeakSet()
+
+_NESTING = (disnake.OptionType.sub_command_group, disnake.OptionType.sub_command)
+
+
+def leaf_command_name(inter: disnake.ApplicationCommandInteraction) -> str | None:
+    """The invoked leaf ("book dj slot") from the interaction data, None if unreadable.
+
+    The data holds the top-level name; a sub-command group and a sub-command are nested
+    options of type sub_command_group / sub_command. inter.application_command is the level
+    being checked (a parent at the first level), so it is not used.
+    """
+    data = getattr(inter, "data", None)
+    name = getattr(data, "name", None)
+    if not isinstance(name, str):
+        return None
+    parts = [name]
+    options = getattr(data, "options", None)
+    while isinstance(options, list):
+        nested = next((o for o in options if getattr(o, "type", None) in _NESTING), None)
+        if nested is None:
+            break
+        parts.append(nested.name)
+        options = nested.options
+    return " ".join(parts)
+
+
+def _is_owner(ctx: BotContext, user_id: int) -> bool:
+    """Owners from the registry; without a registry nobody (owner-only fails closed)."""
+    admins = getattr(ctx, "admins", None)
+    return admins is not None and admins.is_owner(user_id)
+
+
 async def admin_command_check(
     ctx: BotContext, inter: disnake.ApplicationCommandInteraction
 ) -> bool:
-    """The gate of every admin slash command (AdminCog and the cogs that share it).
+    """The gate of every admin slash command (AdminCog, SetupCog and the cogs that share it).
 
-    Server only, the home server (GUILD_ID), the admin list, then the idle rule.
-    Uses ctx.is_admin (owners from ADMIN_USER_IDS plus admins added at runtime).
-    Returning False raises CheckFailure — handled in cog_slash_command_error.
-    Note: disnake 2.12.0 defines cog_slash_command_check as a synchronous method.
+    In this order: server only, the home server (GUILD_ID), the admin list (with a retry
+    load), the admin right of the invoked leaf (owner-only leaves refuse non-owners), then
+    the idle rule. The leaf comes from the interaction data, so the first nesting level
+    already decides for the leaf and no group callback runs before a refusal.
+    Returning False raises CheckFailure, handled in cog_slash_command_error; a refusal that
+    answered here leaves the response done.
     [Source: architecture.md#Admin Whitelist: disnake Check Decorator]
     [Source: epics.md#FR41, NFR6]
     """
+    if inter in _PASSED:
+        return True
     if inter.guild_id is None:
         # Private message: the same answer for everyone (no information leak)
         await inter.response.send_message(texts.ADMIN_SERVER_ONLY, ephemeral=True)
@@ -89,28 +134,32 @@ async def admin_command_check(
         # Another server (GUILD_ID, bot/guild.py): nothing is read or changed there
         await inter.response.send_message(NOT_HOME_TEXT, ephemeral=True)
         return False
+    user_id = inter.author.id
     admins = getattr(ctx, "admins", None)
-    if admins is not None and not admins.is_admin(inter.author.id):
-        # The added admins may not be loaded yet (database hiccup at start)
+    if admins is not None and (not admins.is_admin(user_id) or not admins.rights_loaded):
+        # The added admins or their rights may not be loaded yet (database hiccup at start)
         try:
             await admins.ensure_loaded()
         except Exception:
             logger.warning("Loading the admin list failed", exc_info=True)
-    if not ctx.is_admin(inter.author.id):
+    if not ctx.is_admin(user_id):
         return False
-    command = inter.application_command
-    name = getattr(command, "qualified_name", None)
-    # disnake checks every nesting level, so a parent of an exempt command passes too
-    if isinstance(name, str) and any(
-        e == name or e.startswith(name + " ") for e in IDLE_EXEMPT_COMMANDS
-    ):
-        return True
-    # Idle: every other command gets the admin idle text (the answer is sent here)
-    active = ctx.db is not None and await activation.is_active(ctx.db, inter.guild_id)
-    if active:
-        return True
-    await inter.response.send_message(ADMIN_IDLE_REPLY, ephemeral=True)
-    return False
+    # An unreadable leaf is a key no admin holds: only owners pass
+    key = leaf_command_name(inter) or ""
+    if key in OWNER_ONLY_COMMANDS:
+        if not _is_owner(ctx, user_id):
+            logger.info("Admin %s was refused the owner-only command %r", user_id, key)
+            raise NotOwner("owner only")
+    elif not await require_right(ctx, inter, key, retry=False):  # loaded above
+        return False
+    if key not in IDLE_EXEMPT_COMMANDS:
+        # Idle: every other command gets the admin idle text (the answer is sent here)
+        active = ctx.db is not None and await activation.is_active(ctx.db, inter.guild_id)
+        if not active:
+            await inter.response.send_message(ADMIN_IDLE_REPLY, ephemeral=True)
+            return False
+    _PASSED.add(inter)
+    return True
 
 
 class AdminCog(commands.Cog):
@@ -457,7 +506,7 @@ class AdminCog(commands.Cog):
     async def edit_event_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.future_event_autocomplete(inter, user_input)
+        return await self.future_event_autocomplete(inter, user_input, key="edit event")
 
     @commands.slash_command(
         name="post", description="Post to the DJ channel (admin only)", contexts=SERVER_ONLY
@@ -536,16 +585,17 @@ class AdminCog(commands.Cog):
     async def post_event_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.future_event_autocomplete(inter, user_input)
+        return await self.future_event_autocomplete(inter, user_input, key="post lineup update")
 
     async def future_event_autocomplete(
-        self, inter: disnake.ApplicationCommandInteraction, user_input: str
+        self, inter: disnake.ApplicationCommandInteraction, user_input: str, *, key: str
     ) -> list[str]:
         """Event IDs of future events matching the typed text (max 25).
 
-        disnake runs no cog check for autocomplete: admins only, and nothing while idle.
+        disnake runs no cog check for autocomplete and passes the top-level command only:
+        the wrapper names its leaf `key`; admins with that right only, nothing while idle.
         """
-        if not self.ctx.is_admin(inter.author.id):
+        if not await has_right(self.ctx, inter.author.id, key):
             return []
         guild_id = inter.guild_id
         if (
@@ -638,13 +688,13 @@ class AdminCog(commands.Cog):
     async def book_guest_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.dj_name_autocomplete(inter, user_input)
+        return await self.dj_name_autocomplete(inter, user_input, key="book dj slot")
 
     @book_dj_slot.autocomplete("event")
     async def book_event_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.future_event_autocomplete(inter, user_input)
+        return await self.future_event_autocomplete(inter, user_input, key="book dj slot")
 
     @cancel_dj_group.sub_command(
         name="slot", description="Force-cancel a DJ's event booking"
@@ -702,13 +752,13 @@ class AdminCog(commands.Cog):
     async def cancel_guest_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.dj_name_autocomplete(inter, user_input)
+        return await self.dj_name_autocomplete(inter, user_input, key="cancel dj slot")
 
     @cancel_dj_slot.autocomplete("event")
     async def cancel_event_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.future_event_autocomplete(inter, user_input)
+        return await self.future_event_autocomplete(inter, user_input, key="cancel dj slot")
 
     @cancel_base.sub_command(
         name="event", description="Cancel an upcoming event and tell its DJs"
@@ -752,7 +802,7 @@ class AdminCog(commands.Cog):
     async def cancel_whole_event_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.future_event_autocomplete(inter, user_input)
+        return await self.future_event_autocomplete(inter, user_input, key="cancel event")
 
     @commands.slash_command(
         name="automatic", description="Automatic bookings (admin only)", contexts=SERVER_ONLY
@@ -875,11 +925,16 @@ class AdminCog(commands.Cog):
     # ------------------------------------------------------------------ /dj
 
     async def dj_name_autocomplete(
-        self, inter: disnake.ApplicationCommandInteraction, user_input: str
+        self, inter: disnake.ApplicationCommandInteraction, user_input: str, *, key: str
     ) -> list[str]:
-        """DJ names from the DJ list matching the typed text (max 25). Admins only."""
+        """DJ names from the DJ list matching the typed text (max 25).
+
+        Admins with the right of the wrapper's leaf `key` only (no cog check runs here).
+        """
+        if not await has_right(self.ctx, inter.author.id, key):
+            return []
         service = self.ctx.dj_admin_service
-        if service is None or not self.ctx.is_admin(inter.author.id):
+        if service is None:
             return []
         if (
             self.ctx.db is None
@@ -1067,13 +1122,13 @@ class AdminCog(commands.Cog):
     async def dj_edit_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.dj_name_autocomplete(inter, user_input)
+        return await self.dj_name_autocomplete(inter, user_input, key="dj edit")
 
     @dj_remove.autocomplete("dj")
     async def dj_remove_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
-        return await self.dj_name_autocomplete(inter, user_input)
+        return await self.dj_name_autocomplete(inter, user_input, key="dj remove")
 
 
 class _ConfirmDelete(disnake.ui.View):

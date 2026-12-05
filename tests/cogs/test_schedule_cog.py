@@ -16,6 +16,7 @@ DAY = datetime.date(2026, 12, 5)
 def _ctx(admins=frozenset({1})) -> MagicMock:
     ctx = MagicMock()
     ctx.is_admin = lambda uid: uid in admins
+    ctx.can = lambda uid, key: uid in admins
     ctx.maintenance = None
     ctx.db = MagicMock()
     service = MagicMock()
@@ -218,17 +219,18 @@ async def test_start_autocomplete_returns_label_to_iso_max_25(
     ]
     ctx.schedule_service.upcoming_dates.return_value = dates
     cog = _cog(ctx)
-    out = await cog.rule_start_autocomplete(_inter(), "")
+    out = await cog.rule_start_autocomplete(_inter(), "", key="schedule rule add")
     assert ctx.schedule_service.upcoming_dates.call_args.args == (111, 25)
     assert out["Rave Night · 05.12.2026"] == "2026-12-05"
-    assert await cog.rule_start_autocomplete(_inter(uid=99), "") == {}
+    assert await cog.rule_start_autocomplete(_inter(uid=99), "", key="schedule rule add") == {}
 
 
 @pytest.mark.asyncio
 async def test_autocomplete_nothing_while_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("bot.services.activation.is_active", AsyncMock(return_value=False))
     cog = _cog(_ctx())
-    assert await cog.rule_start_autocomplete(_inter(), "") == {}
+    assert await cog.rule_start_autocomplete(_inter(), "", key="schedule rule add") == {}
+    assert await cog.rule_add_start_autocomplete(_inter(), "") == {}
 
 
 def test_command_tree() -> None:

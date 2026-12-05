@@ -99,7 +99,10 @@ async def test_a_stranger_fails_every_cog_check() -> None:
 
 
 @pytest.mark.asyncio
-async def test_only_owners_pass_the_admins_command_check() -> None:
+@pytest.mark.parametrize("readable", [True, False])
+async def test_only_owners_pass_the_admins_command_check(readable: bool) -> None:
+    from tests.conftest import command_data
+
     ctx = _ctx()
     ctx.admins = MagicMock()
     ctx.admins.is_admin.return_value = True
@@ -107,8 +110,20 @@ async def test_only_owners_pass_the_admins_command_check() -> None:
     ctx.admins.ensure_loaded = AsyncMock()
     cog = AdminsCog(ctx, MagicMock())
     inter = _inter(ADMIN)
+    if readable:
+        inter.data = command_data("admins list")  # refused by OWNER_ONLY_COMMANDS
     with pytest.raises(commands.CheckFailure):
         await cog.cog_slash_command_check(inter)
+
+
+def test_autocompletes_never_use_the_admin_list_alone() -> None:
+    """An autocomplete sees only the top-level command: it must check its leaf's right."""
+    for rel in ("cogs/admin.py", "cogs/schedule_cog.py"):
+        tree = ast.parse((ROOT / rel).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and "autocomplete" in node.name:
+                source = ast.unparse(node)
+                assert "is_admin" not in source, f"{rel}:{node.name} gates with is_admin"
 
 
 def test_every_slash_command_is_server_only() -> None:

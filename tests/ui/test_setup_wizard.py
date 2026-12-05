@@ -144,6 +144,7 @@ def make_ctx(events=None):
     ctx = MagicMock()
     ctx.config.admin_user_ids = frozenset({ADMIN})
     ctx.is_admin = lambda user_id: user_id == ADMIN
+    ctx.can = lambda user_id, key: user_id == ADMIN
     ctx.db = MagicMock()
     ctx.db.fetchval = AsyncMock(return_value=1)
     ctx.maintenance = None

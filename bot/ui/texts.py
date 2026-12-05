@@ -790,6 +790,8 @@ SETUP_CHANGE_BUTTON = "Change settings"
 SETUP_ERROR = "Something went wrong during the setup. Press the button again."
 ADMIN_SERVER_ONLY = "Use this command on the server."
 SETUP_NO_PERMISSION = "You don't have permission to use this command."
+# An admin whose right for the command (or button) is switched off on the admin page
+RIGHT_DENIED = "You don't have permission to use this command. Ask an owner to switch it on."
 SETUP_SAVED = "Settings saved. To change a setting later, run /setup again."
 SETUP_MISSING_VALUES = "Some steps are not finished yet. Go back and choose a channel."
 SETUP_CHECK_OK = "✓ "

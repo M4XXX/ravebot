@@ -13,7 +13,7 @@ from bot.services import activation
 from bot.services.schedule import RuleConflict, ScheduleService
 from bot.services.schedule_rules import Field, Rule
 from bot.ui import texts
-from bot.ui.gates import refuse_in_maintenance
+from bot.ui.gates import has_right, refuse_in_maintenance
 from bot.ui.schedule_views import ApplyChangesView
 
 logger = logging.getLogger(__name__)
@@ -75,9 +75,12 @@ class ScheduleCog(commands.Cog):
         view.origin = inter
         await inter.followup.send(view.content(text), view=view, ephemeral=True)
 
-    async def _active_admin(self, inter: disnake.ApplicationCommandInteraction) -> bool:
-        """Autocomplete runs no cog check: admins only, nothing while idle."""
-        if not self.ctx.is_admin(inter.author.id):
+    async def _active_admin(self, inter: disnake.ApplicationCommandInteraction, key: str) -> bool:
+        """Autocomplete runs no cog check and sees the top-level command only.
+
+        The wrapper names its leaf `key`: admins with that right only, nothing while idle.
+        """
+        if not await has_right(self.ctx, inter.author.id, key):
             return False
         return (
             self.ctx.db is not None
@@ -190,10 +193,15 @@ class ScheduleCog(commands.Cog):
         )
 
     @rule_add.autocomplete("start")
-    async def rule_start_autocomplete(
+    async def rule_add_start_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> dict[str, str]:
-        if not await self._active_admin(inter):
+        return await self.rule_start_autocomplete(inter, user_input, key="schedule rule add")
+
+    async def rule_start_autocomplete(
+        self, inter: disnake.ApplicationCommandInteraction, user_input: str, *, key: str
+    ) -> dict[str, str]:
+        if not await self._active_admin(inter, key):
             return {}
         assert inter.guild_id is not None
         try:
@@ -280,7 +288,7 @@ class ScheduleCog(commands.Cog):
     async def rule_edit_start_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> dict[str, str]:
-        return await self.rule_start_autocomplete(inter, user_input)
+        return await self.rule_start_autocomplete(inter, user_input, key="schedule rule edit")
 
     @rule_group.sub_command(name="remove", description="Remove a rule")
     async def rule_remove(
@@ -312,18 +320,18 @@ class ScheduleCog(commands.Cog):
     async def rule_edit_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> dict[str, str]:
-        return await self._rule_choices(inter, user_input)
+        return await self._rule_choices(inter, user_input, key="schedule rule edit")
 
     @rule_remove.autocomplete("rule")
     async def rule_remove_autocomplete(
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> dict[str, str]:
-        return await self._rule_choices(inter, user_input)
+        return await self._rule_choices(inter, user_input, key="schedule rule remove")
 
     async def _rule_choices(
-        self, inter: disnake.ApplicationCommandInteraction, user_input: str
+        self, inter: disnake.ApplicationCommandInteraction, user_input: str, *, key: str
     ) -> dict[str, str]:
-        if not await self._active_admin(inter):
+        if not await self._active_admin(inter, key):
             return {}
         assert inter.guild_id is not None
         try:
