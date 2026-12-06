@@ -622,6 +622,13 @@ class DjAdminService:
 
     # --- helpers ---
 
+    async def member_id(self, name: str) -> int | None:
+        """The Discord ID of the home server member with this (normalized) account name,
+        resolved as add_dj resolves a Discord user name; None when there is no such member
+        or the lookup failed (add_dj then saves a guest)."""
+        member, _failed = await self._find_member(name)
+        return int(member.id) if member is not None else None
+
     async def _find_member(self, name: str) -> tuple[Any, bool]:
         """(The member of the home server with this account name or None, lookup failed).
 

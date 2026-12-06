@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - History page: owner entries show only the name Owner, without a second Owner tag
+- DJ import: a guest in the file whose Discord user name belongs to a member who is already a DJ is a collision with that DJ instead of a new DJ that fails on import
 
 ## [1.5.0-rc1] - 2026-12-06
 

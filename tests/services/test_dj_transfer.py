@@ -67,7 +67,12 @@ class _Clock:
         return self.now
 
 
-def _service(rows: list[dict], *, store: PreviewStore | None = None):
+def _service(
+    rows: list[dict], *, store: PreviewStore | None = None,
+    members: dict[str, int] | None = None,
+):
+    """``members``: the server members by Discord user name (read at call time)."""
+    members = members if members is not None else {}
     ctx = make_real_ctx(db=MagicMock())
     ctx.log_service = MagicMock(log_notice=AsyncMock())
     dj_admin = MagicMock()
@@ -77,6 +82,7 @@ def _service(rows: list[dict], *, store: PreviewStore | None = None):
     dj_admin.edit_dj = AsyncMock(
         return_value=DjResult(True, "Saved.", changes=(("name", "a", "b"),))
     )
+    dj_admin.member_id = AsyncMock(side_effect=lambda name: members.get(name))
     db = _Db(rows)
     service = DjTransferService(ctx, dj_admin, store)
     return service, ctx, dj_admin, db
@@ -129,6 +135,36 @@ async def test_collision_on_stored_discord_name(patched) -> None:
     patched(db)
     preview = await service.prepare(_file(_row(-9, "Other Name", discord_name="Luna_DJ")))
     assert [c.matched_on for c in preview.collisions] == [("Discord user name",)]
+
+
+async def test_file_guest_with_the_name_of_a_member_dj_is_a_collision(patched) -> None:
+    service, _, dj_admin, db = _service(
+        [_row(MEMBER, "Luna")], members={"luna_dj": MEMBER}
+    )
+    patched(db)
+    preview = await service.prepare(_file(_row(-9, "Luna Nova", discord_name="luna_dj")))
+    assert preview.new == []
+    collision = preview.collisions[0]
+    assert collision.matched_on == ("Discord user name",)
+    assert collision.can_overwrite and collision.existing[0]["discord_user_id"] == MEMBER
+    dj_admin.member_id.assert_awaited_once_with("luna_dj")
+
+
+async def test_file_guest_with_the_name_of_a_member_who_is_no_dj_is_new(patched) -> None:
+    service, _, _, db = _service(
+        [_row(OTHER_MEMBER, "Mira")], members={"luna_dj": MEMBER}
+    )
+    patched(db)
+    preview = await service.prepare(_file(_row(-9, "Luna", discord_name="luna_dj")))
+    assert [d.name for d in preview.new] == ["Luna"] and preview.collisions == []
+
+
+async def test_no_member_lookup_without_member_djs(patched) -> None:
+    service, _, dj_admin, db = _service([_row(-1, "Mira")], members={"luna_dj": MEMBER})
+    patched(db)
+    preview = await service.prepare(_file(_row(-9, "Luna", discord_name="luna_dj")))
+    assert [d.name for d in preview.new] == ["Luna"]
+    dj_admin.member_id.assert_not_awaited()
 
 
 async def test_file_dj_matching_two_existing_djs_cannot_be_overwritten(patched) -> None:
@@ -292,8 +328,10 @@ def test_third_preview_evicts_the_oldest() -> None:
 # --- apply ---
 
 
-async def _prepared(rows: list[dict], file_rows: list[dict], patched, logos=None, safety=None):
-    service, ctx, dj_admin, db = _service(rows)
+async def _prepared(
+    rows: list[dict], file_rows: list[dict], patched, logos=None, safety=None, members=None
+):
+    service, ctx, dj_admin, db = _service(rows, members=members)
     safety_mock = patched(db, safety)
     preview = await service.prepare(_file(*file_rows, logos=logos))
     return service, ctx, dj_admin, db, preview, safety_mock
@@ -407,6 +445,32 @@ async def test_new_dj_taken_meanwhile_is_reported(patched) -> None:
     result = await service.apply(preview.token, {}, admin_name="A")
     dj_admin.add_dj.assert_not_called()
     assert result.changed == ["Nova"] and result.added == []
+
+
+async def test_use_new_on_a_member_matched_by_user_name_keeps_the_identity(patched) -> None:
+    service, _, dj_admin, _, preview, _ = await _prepared(
+        [_row(MEMBER, "Luna")], [_row(-9, "Luna Nova", discord_name="luna_dj")], patched,
+        members={"luna_dj": MEMBER},
+    )
+    result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.overwritten == ["Luna Nova"]
+    dj_admin.add_dj.assert_not_called()
+    kwargs = dj_admin.edit_dj.call_args.kwargs
+    assert kwargs["dj_id"] == MEMBER and "discord_name" not in kwargs["fields"]
+
+
+async def test_file_guest_whose_member_became_a_dj_meanwhile_is_reported(patched) -> None:
+    members: dict[str, int] = {}
+    service, _, dj_admin, db, preview, _ = await _prepared(
+        [_row(OTHER_MEMBER, "Mira")], [_row(-9, "Luna", discord_name="luna_dj")], patched,
+        members=members,
+    )
+    assert [d.name for d in preview.new] == ["Luna"]
+    members["luna_dj"] = MEMBER
+    db.rows.append(_row(MEMBER, "Luna Member"))
+    result = await service.apply(preview.token, {}, admin_name="A")
+    dj_admin.add_dj.assert_not_called()
+    assert result.changed == ["Luna"] and result.added == []
 
 
 async def test_one_failure_does_not_stop_the_others(patched) -> None:

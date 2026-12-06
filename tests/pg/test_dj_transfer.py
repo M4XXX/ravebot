@@ -198,3 +198,35 @@ async def test_rename_onto_a_name_taken_after_the_preview_fails_and_others_go_on
     assert await pool.fetchval(
         "SELECT dj_name FROM djs WHERE discord_user_id = $1", MIRA
     ) == "Mira Old"
+
+
+async def test_file_guest_with_the_name_of_a_member_dj_overwrites_that_member(pool) -> None:
+    from bot.services.dj_transfer_file import build_export
+
+    await _dj(pool, MIRA, "Mira")
+    data = build_export(
+        [{
+            "discord_user_id": -7, "dj_name": "Mira New", "vrchat_name": "Mira VR",
+            "stream_url_primary": "https://twitch.tv/mira", "stream_url_backup": None,
+            "discord_name": "mira_dj",
+        }],
+        {},
+    )
+    service = _service(pool)
+    with (
+        patch.object(admin_mod, "home_guild", new=MagicMock(return_value=object())),
+        patch.object(
+            admin_mod, "find_member_by_username",
+            new=AsyncMock(return_value=MagicMock(id=MIRA)),
+        ),
+    ):
+        preview = await service.prepare(data)
+        assert preview.new == []
+        assert [c.matched_on for c in preview.collisions] == [("Discord user name",)]
+        result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.overwritten == ["Mira New"] and result.failed == [], result
+    rows = await pool.fetch("SELECT discord_user_id, dj_name, vrchat_name, discord_name FROM djs")
+    assert [dict(r) for r in rows] == [{
+        "discord_user_id": MIRA, "dj_name": "Mira New", "vrchat_name": "Mira VR",
+        "discord_name": None,
+    }]

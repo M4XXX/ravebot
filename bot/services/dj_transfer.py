@@ -13,7 +13,9 @@ changed since the preview, and a new DJ whose name or Discord identity was taken
 meanwhile, are not applied and are reported.
 
 A collision is a match on any one of: the Discord ID, the stored Discord user name (case
-ignored) or the DJ name (spacing and case ignored, as dj_name_exists). An overwrite never
+ignored) or the DJ name (spacing and case ignored, as dj_name_exists). A file guest's
+Discord user name also matches a member DJ when it is that server member's account name
+(resolved as add_dj resolves it, which would refuse the duplicate). An overwrite never
 changes a DJ's identity; only a guest overwritten by a guest gets the file's stored
 Discord user name.
 """
@@ -162,8 +164,11 @@ def _norm_name(name: str | None) -> str:
     return clean_text(name or "").lower()
 
 
-def _matches(dj: FileDj, rows: Sequence[dict]) -> tuple[list[dict], tuple[str, ...]]:
-    """The existing rows this file DJ collides with, and on what."""
+def _matches(
+    dj: FileDj, rows: Sequence[dict], member_id: int | None = None
+) -> tuple[list[dict], tuple[str, ...]]:
+    """The existing rows this file DJ collides with, and on what. ``member_id``: the
+    server member a file guest's Discord user name belongs to (see _member_id)."""
     found: list[dict] = []
     reasons: set[str] = set()
     name = _norm_name(dj.name)
@@ -172,7 +177,10 @@ def _matches(dj: FileDj, rows: Sequence[dict]) -> tuple[list[dict], tuple[str, .
         if dj.discord_id is not None and int(row["discord_user_id"]) == dj.discord_id:
             why.append(BY_ID)
         stored = row.get("discord_name")
-        if dj.discord_name is not None and stored and stored.lower() == dj.discord_name.lower():
+        if dj.discord_name is not None and (
+            (stored and stored.lower() == dj.discord_name.lower())
+            or (member_id is not None and int(row["discord_user_id"]) == member_id)
+        ):
             why.append(BY_DISCORD_NAME)
         if _norm_name(row["dj_name"]) == name:
             why.append(BY_NAME)
@@ -263,6 +271,16 @@ class DjTransferService:
         self._djs = dj_admin
         self.store = store if store is not None else PreviewStore()
 
+    async def _member_id(self, dj: FileDj, rows: Sequence[dict]) -> int | None:
+        """The member a file guest's Discord user name belongs to, when a member DJ could
+        be that member (add_dj would add the guest as that member and refuse a member
+        who is already a DJ). No lookup without a member DJ."""
+        if dj.discord_id is not None or dj.discord_name is None:
+            return None
+        if not any(int(r["discord_user_id"]) > 0 for r in rows):
+            return None
+        return await self._djs.member_id(dj.discord_name)
+
     # --- export ---
 
     async def export(self, ids: Sequence[int] | None) -> bytes:
@@ -296,7 +314,7 @@ class DjTransferService:
         collisions: list[Collision] = []
         identical: list[Identical] = []
         for dj in parsed.djs:
-            existing, matched_on = _matches(dj, rows)
+            existing, matched_on = _matches(dj, rows, await self._member_id(dj, rows))
             if not existing:
                 new.append(dj)
                 continue
@@ -418,7 +436,7 @@ class DjTransferService:
     async def _add(
         self, dj: FileDj, current: Sequence[dict], admin_name: str
     ) -> tuple[str, str, list[str]]:
-        existing, _ = _matches(dj, current)
+        existing, _ = _matches(dj, current, await self._member_id(dj, current))
         if existing:
             return "changed", "", []
         result = await self._djs.add_dj(

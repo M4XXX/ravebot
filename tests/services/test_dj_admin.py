@@ -855,3 +855,26 @@ async def test_edit_dj_logo_and_clear_logo_together_is_refused() -> None:
         )
     assert not result.ok and "logo" in result.message.lower()
     update.assert_not_awaited()
+
+
+# --- member_id: a Discord user name resolved like add_dj does ---
+
+
+async def test_member_id_is_the_id_of_the_member_with_the_name() -> None:
+    service, _ = _service()
+    with _home(), _lookup(MagicMock(id=UID)) as lookup:
+        assert await service.member_id("luna_dj") == UID
+    assert lookup.await_args.args[1] == "luna_dj"
+
+
+@pytest.mark.parametrize("lookup", [_lookup(None), _lookup(exc=RuntimeError("down"))])
+async def test_member_id_is_none_without_a_member_or_on_a_failed_lookup(lookup) -> None:
+    service, _ = _service()
+    with _home(), lookup:
+        assert await service.member_id("luna_dj") is None
+
+
+async def test_member_id_is_none_without_a_home_server() -> None:
+    service, _ = _service()
+    with _home(None):
+        assert await service.member_id("luna_dj") is None
