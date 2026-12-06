@@ -441,6 +441,27 @@ async def test_changed_since_preview_is_not_applied(patched) -> None:
     assert result.changed == ["Mira 2"] and result.overwritten == []
 
 
+async def test_overwrite_passes_the_preview_fingerprint_to_edit_dj(patched) -> None:
+    service, _, dj_admin, _, preview, _ = await _prepared(
+        [_row(MEMBER, "Mira")], [_row(MEMBER, "Mira 2")], patched
+    )
+    await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    kwargs = dj_admin.edit_dj.call_args.kwargs
+    assert kwargs["expected_fingerprint"] == preview.collisions[0].fingerprint
+
+
+async def test_edit_refused_as_changed_inside_the_lock_is_changed_since_the_preview(
+    patched,
+) -> None:
+    service, _, dj_admin, _, preview, _ = await _prepared(
+        [_row(MEMBER, "Mira")], [_row(MEMBER, "Mira 2")], patched
+    )
+    dj_admin.edit_dj.return_value = DjResult(False, mod.DJ_CHANGED_TEXT)
+    result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.changed == ["Mira 2"]
+    assert result.failed == [] and result.overwritten == []
+
+
 async def test_new_dj_taken_meanwhile_is_reported(patched) -> None:
     service, _, dj_admin, db, preview, _ = await _prepared([], [_row(-3, "Nova")], patched)
     db.rows.append(_row(-1, "nova"))

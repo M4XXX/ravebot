@@ -6,7 +6,7 @@ All queries are ownership-scoped via WHERE discord_user_id = $1.
 [Source: architecture.md#Repository Pattern]
 [Source: architecture.md#DJ Data Isolation: Ownership-Scoped Queries]
 """
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import asyncpg
 
@@ -165,17 +165,10 @@ _UPDATABLE_FIELDS = frozenset(
 )
 
 
-async def update_dj_fields(pool: asyncpg.Pool, user_id: int, **fields: object) -> bool:
-    """Update allowlisted djs columns. Returns True if the row was updated.
-
-    Changing logo_image also clears logo_url and marks the logo unsynced unless
-    the caller passes logo_synced explicitly. Unknown keys raise ValueError.
-    """
+def _update_sql(user_id: int, fields: dict[str, object]) -> tuple[str, list[object]]:
     unknown = set(fields) - _UPDATABLE_FIELDS
     if unknown:
         raise ValueError(f"Unknown dj fields: {sorted(unknown)}")
-    if not fields:
-        return False
     assignments: list[str] = []
     params: list[object] = []
     for name, value in fields.items():
@@ -187,10 +180,51 @@ async def update_dj_fields(pool: asyncpg.Pool, user_id: int, **fields: object) -
         if "logo_synced" not in fields:
             assignments.append("logo_synced = false")
     params.append(user_id)
-    result = await pool.execute(
-        f"UPDATE djs SET {', '.join(assignments)} WHERE discord_user_id = ${len(params)}",
-        *params,
-    )
+    sql = f"UPDATE djs SET {', '.join(assignments)} WHERE discord_user_id = ${len(params)}"
+    return sql, params
+
+
+async def update_dj_fields(pool: asyncpg.Pool, user_id: int, **fields: object) -> bool:
+    """Update allowlisted djs columns. Returns True if the row was updated.
+
+    Changing logo_image also clears logo_url and marks the logo unsynced unless
+    the caller passes logo_synced explicitly. Unknown keys raise ValueError.
+    """
+    sql, params = _update_sql(user_id, fields)  # unknown keys raise
+    if not fields:
+        return False
+    result = await pool.execute(sql, *params)
+    return result == "UPDATE 1"
+
+
+class DjChanged(Exception):
+    """update_dj_fields_if: the DJ row failed the caller's check; nothing was written."""
+
+
+async def update_dj_fields_if(
+    pool: asyncpg.Pool, user_id: int, check: Callable[[dict], bool], **fields: object
+) -> bool:
+    """update_dj_fields, but only when ``check`` passes for the current row.
+
+    In one transaction the row is locked (FOR UPDATE) and read with the columns of
+    get_dj_match_row, ``check`` gets it, and the update follows only when it returns
+    True; otherwise DjChanged is raised. A write by anyone else cannot land between
+    the check and the update. False when there is no such DJ.
+    """
+    sql, params = _update_sql(user_id, fields)  # unknown keys raise
+    if not fields:
+        return False
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            f"SELECT {_MATCH_COLUMNS} FROM djs WHERE discord_user_id = $1"  # noqa: S608
+            " FOR UPDATE",
+            user_id,
+        )
+        if row is None:
+            return False
+        if not check(dict(row)):
+            raise DjChanged
+        result = await conn.execute(sql, *params)
     return result == "UPDATE 1"
 
 

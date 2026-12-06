@@ -878,3 +878,71 @@ async def test_member_id_is_none_without_a_home_server() -> None:
     service, _ = _service()
     with _home(None):
         assert await service.member_id("luna_dj") is None
+
+
+# --- edit with an expected fingerprint (the DJ import's overwrite) ---
+
+
+def _checked(current: dict):
+    """A fake update_dj_fields_if: runs the check on ``current`` like the real one does
+    inside its transaction."""
+    async def update(db, dj_id, check, **fields):  # noqa: ANN001, ANN202
+        if not check(current):
+            raise mod.DjChanged
+        return True
+    return AsyncMock(side_effect=update)
+
+
+MATCH_ROW = {
+    "discord_user_id": -1, "dj_name": "Moonbeat", "vrchat_name": None,
+    "stream_url_primary": "https://twitch.tv/moon", "stream_url_backup": None,
+    "discord_name": None, "has_logo": False, "logo_hash": None,
+}
+
+
+async def test_edit_with_the_expected_fingerprint_writes_inside_the_check() -> None:
+    service, _ = _service()
+    checked = _checked(MATCH_ROW)
+    plain = AsyncMock(return_value=True)
+    with _Patched(
+        get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=plain,
+        update_dj_fields_if=checked,
+    ):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"name": "Moon"},
+            expected_fingerprint=mod.dj_fingerprint([MATCH_ROW]),
+        )
+    assert result.ok, result
+    checked.assert_awaited_once()
+    assert checked.await_args.kwargs == {"dj_name": "Moon"}
+    plain.assert_not_awaited()
+
+
+async def test_edit_of_a_dj_changed_since_the_fingerprint_is_refused() -> None:
+    service, ctx = _service()
+    checked = _checked({**MATCH_ROW, "vrchat_name": "Edited meanwhile"})
+    sync = AsyncMock(return_value=True)
+    with _Patched(
+        get_dj_row=AsyncMock(return_value=ROW), update_dj_fields_if=checked, sync_dj=sync,
+    ):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"name": "Moon"},
+            expected_fingerprint=mod.dj_fingerprint([MATCH_ROW]),
+        )
+    assert not result.ok and result.message == mod.DJ_CHANGED_TEXT
+    sync.assert_not_awaited()
+    ctx.log_service.log_dj_list_change.assert_not_awaited()
+
+
+async def test_edit_without_a_fingerprint_uses_the_plain_update() -> None:
+    service, _ = _service()
+    checked = AsyncMock()
+    plain = AsyncMock(return_value=True)
+    with _Patched(
+        get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=plain,
+        update_dj_fields_if=checked,
+    ):
+        result = await service.edit_dj(admin_name="A", dj_id=-1, fields={"name": "Moon"})
+    assert result.ok
+    plain.assert_awaited_once()
+    checked.assert_not_awaited()

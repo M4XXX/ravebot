@@ -20,6 +20,7 @@ from bot.db import events as db_events
 from bot.db import mirror as db_mirror
 from bot.db.bookings import get_dj_slot_locks
 from bot.db.djs import (
+    DjChanged,
     convert_guest,
     delete_dj,
     dj_name_exists,
@@ -31,9 +32,11 @@ from bot.db.djs import (
     list_named_guests,
     next_guest_id,
     update_dj_fields,
+    update_dj_fields_if,
 )
 from bot.guild import home_guild
 from bot.services.discord_lookup import find_member_by_username, is_person
+from bot.services.dj_fingerprint import dj_fingerprint
 from bot.services.dj_sync import sync_dj
 from bot.services.dj_validation import (
     check_link,
@@ -70,6 +73,7 @@ LOOKUP_FAILED_TEXT = "The Discord user name could not be checked; saved as a gue
 LINK_FAILED_TEXT = "Saved. Linking to the Discord account failed and will be retried."
 GUEST_ONLY_TEXT = "A Discord user name can be stored only for a guest DJ."
 ALREADY_DJ_NOT_LINKED_TEXT = "Saved. @{name} is already a DJ, so the guest was not linked."
+DJ_CHANGED_TEXT = "The DJ was changed meanwhile, so nothing was saved."
 _NAME_PATTERN = re.compile(r"[a-z0-9_.]{2,32}")
 
 
@@ -308,11 +312,14 @@ class DjAdminService:
         logo: bytes | None = None,
         clear_logo: bool = False,
         notify: bool = True,
+        expected_fingerprint: str | None = None,
     ) -> DjResult:
         """Change the given fields. Keys: name, link, alt_link, vrchat, discord_name.
 
         ``clear_logo`` removes the stored logo (not together with ``logo``); ``notify=False``
-        skips the admin log note.
+        skips the admin log note. With ``expected_fingerprint`` (dj_fingerprint of the DJ
+        as the caller saw it) the DJ is checked again in the write transaction, row
+        locked, and a DJ changed since is not written: DjResult(False, DJ_CHANGED_TEXT).
 
         An empty alt_link, vrchat or discord_name clears it; name and link cannot be empty.
         discord_name is only for a guest, and not for a name of a member of the server.
@@ -391,7 +398,16 @@ class DjAdminService:
                         f"{existing['dj_name']}. The guest was not linked.",
                     )
             try:
-                updated = await update_dj_fields(db, dj_id, **updates)
+                if expected_fingerprint is None:
+                    updated = await update_dj_fields(db, dj_id, **updates)
+                else:
+                    wanted_print = expected_fingerprint
+                    updated = await update_dj_fields_if(
+                        db, dj_id, lambda current: dj_fingerprint([current]) == wanted_print,
+                        **updates,
+                    )
+            except DjChanged:
+                return DjResult(False, DJ_CHANGED_TEXT)
             except asyncpg.UniqueViolationError as exc:
                 stored = updates.get("discord_name")
                 taken = stored if isinstance(stored, str) else None

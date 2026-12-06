@@ -230,3 +230,47 @@ async def test_file_guest_with_the_name_of_a_member_dj_overwrites_that_member(po
         "discord_user_id": MIRA, "dj_name": "Mira New", "vrchat_name": "Mira VR",
         "discord_name": None,
     }]
+
+
+async def test_update_if_checks_the_locked_row_and_writes_only_when_it_passes(pool) -> None:
+    await _dj(pool, MIRA, "Mira")
+    seen: list[dict] = []
+
+    def check(row: dict) -> bool:
+        seen.append(row)
+        return row["vrchat_name"] is None
+
+    assert await djs.update_dj_fields_if(pool, MIRA, check, vrchat_name="Mira VR") is True
+    assert seen[0]["dj_name"] == "Mira" and "logo_hash" in seen[0]
+    with pytest.raises(djs.DjChanged):
+        await djs.update_dj_fields_if(pool, MIRA, check, dj_name="Other")
+    assert await pool.fetchval(
+        "SELECT dj_name FROM djs WHERE discord_user_id = $1", MIRA
+    ) == "Mira"
+    assert await djs.update_dj_fields_if(pool, 42, check, dj_name="Ghost") is False
+
+
+async def test_an_edit_between_the_check_and_the_write_is_not_overwritten(pool) -> None:
+    await _dj(pool, MIRA, "Mira")
+    service = _service(pool)
+    data = await service.export(None)
+    await pool.execute("UPDATE djs SET dj_name = 'Mira Old' WHERE discord_user_id = $1", MIRA)
+    preview = await service.prepare(data)
+    assert len(preview.collisions) == 1
+    real = djs.get_dj_match_row
+
+    async def check_then_manual_edit(db, dj_id):  # noqa: ANN001, ANN202
+        row = await real(db, dj_id)  # what _overwrite compares: still the previewed DJ
+        await pool.execute(
+            "UPDATE djs SET vrchat_name = 'Edited by hand' WHERE discord_user_id = $1", dj_id
+        )
+        return row
+
+    with patch.object(mod, "get_dj_match_row", new=check_then_manual_edit):
+        result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.changed == ["Mira"] and result.overwritten == [], result
+    assert result.failed == []
+    row = await pool.fetchrow(
+        "SELECT dj_name, vrchat_name FROM djs WHERE discord_user_id = $1", MIRA
+    )
+    assert (row["dj_name"], row["vrchat_name"]) == ("Mira Old", "Edited by hand")

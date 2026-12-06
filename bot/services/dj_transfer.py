@@ -21,7 +21,6 @@ Discord user name.
 """
 import asyncio
 import hashlib
-import json
 import logging
 import secrets
 import time
@@ -34,7 +33,8 @@ from bot import maintenance
 from bot.backup.export import write_safety_export
 from bot.db.djs import get_all_dj_rows, get_dj_match_row, get_dj_match_rows, get_logo_image
 from bot.results import Change
-from bot.services.dj_admin import NOT_READY
+from bot.services.dj_admin import DJ_CHANGED_TEXT, NOT_READY
+from bot.services.dj_fingerprint import dj_fingerprint
 from bot.services.dj_transfer_file import (
     FileDj,
     FileRefusal,
@@ -244,19 +244,6 @@ def _diffs(dj: FileDj, row: dict) -> list[FieldDiff]:
     return out
 
 
-def _fingerprint(rows: Sequence[dict]) -> str:
-    """What the preview saw of the matched DJs; a changed DJ gives another value."""
-    data = [
-        [
-            int(r["discord_user_id"]), r["dj_name"], r.get("vrchat_name"),
-            r.get("stream_url_primary"), r.get("stream_url_backup"), r.get("discord_name"),
-            r.get("logo_hash"),
-        ]
-        for r in rows
-    ]
-    return hashlib.sha256(json.dumps(data).encode("utf-8")).hexdigest()
-
-
 def _warnings(name: str, result: Any) -> list[str]:
     return [f"{name}: {w}" for w in getattr(result, "warnings", ())]
 
@@ -323,7 +310,7 @@ class DjTransferService:
                 continue
             collisions.append(Collision(
                 ref=dj.ref, dj=dj, existing=existing, matched_on=matched_on, diffs=diffs,
-                can_overwrite=single, fingerprint=_fingerprint(existing),
+                can_overwrite=single, fingerprint=dj_fingerprint(existing),
             ))
         preview = Preview(
             token=secrets.token_urlsafe(16), new=new, collisions=collisions,
@@ -457,7 +444,7 @@ class DjTransferService:
         assert db is not None
         dj_id = int(collision.existing[0]["discord_user_id"])
         row = await get_dj_match_row(db, dj_id)
-        if row is None or _fingerprint([row]) != collision.fingerprint:
+        if row is None or dj_fingerprint([row]) != collision.fingerprint:
             return "changed", "", []
         dj = collision.dj
         fields: dict[str, str | None] = {
@@ -472,7 +459,7 @@ class DjTransferService:
         clear_logo = dj.logo is None and bool(row.get("has_logo"))
         result = await self._djs.edit_dj(
             admin_name=admin_name, dj_id=dj_id, fields=fields, logo=logo,
-            clear_logo=clear_logo, notify=False,
+            clear_logo=clear_logo, notify=False, expected_fingerprint=collision.fingerprint,
         )
         if result.ok:
             if getattr(result, "linked", False):
@@ -480,6 +467,8 @@ class DjTransferService:
             return "overwritten", result.message, _warnings(dj.name, result)
         if result.message == NOTHING_TO_CHANGE:
             return "skipped", result.message, []
+        if result.message == DJ_CHANGED_TEXT:  # changed after the check above
+            return "changed", "", []
         return "failed", result.message, []
 
     async def _log(
