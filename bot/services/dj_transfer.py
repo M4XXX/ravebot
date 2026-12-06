@@ -85,6 +85,8 @@ class Collision:
 class Identical:
     dj: FileDj
     existing_name: str
+    existing_identity: str  # "member, Discord ID n", "guest, Discord user name x", "guest"
+    file_identity: str  # "Discord ID n", "Discord user name x" or "none"
 
 
 @dataclass
@@ -106,6 +108,11 @@ class ImportResult:
     failed: list[tuple[str, str]] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)  # changed since the preview
     change: Change | None = None
+    # skipped DJ name -> "identical", "kept old" or "nothing to change"
+    skip_reasons: dict[str, str] = field(default_factory=dict)
+    # what the DJ service reported beyond a plain save: a guest linked to a member,
+    # warnings ("<DJ name>: <warning>")
+    notes: list[str] = field(default_factory=list)
 
 
 class PreviewStore:
@@ -186,6 +193,21 @@ def _identity(dj_id: int | None, discord_name: str | None) -> str:
     return f"guest @{discord_name}" if discord_name else "guest"
 
 
+def _bot_identity(row: Mapping[str, Any]) -> str:
+    """How an existing DJ is known, for the "Already identical" list."""
+    dj_id = int(row["discord_user_id"])
+    if dj_id > 0:
+        return f"member, Discord ID {dj_id}"
+    stored = row.get("discord_name")
+    return f"guest, Discord user name {stored}" if stored else "guest"
+
+
+def _file_identity(dj: FileDj) -> str:
+    if dj.discord_id is not None:
+        return f"Discord ID {dj.discord_id}"
+    return f"Discord user name {dj.discord_name}" if dj.discord_name else "none"
+
+
 def _both_guests(dj: FileDj, row: dict) -> bool:
     return int(row["discord_user_id"]) < 0 and dj.discord_id is None
 
@@ -226,6 +248,10 @@ def _fingerprint(rows: Sequence[dict]) -> str:
         for r in rows
     ]
     return hashlib.sha256(json.dumps(data).encode("utf-8")).hexdigest()
+
+
+def _warnings(name: str, result: Any) -> list[str]:
+    return [f"{name}: {w}" for w in getattr(result, "warnings", ())]
 
 
 class DjTransferService:
@@ -274,7 +300,9 @@ class DjTransferService:
             diffs = _diffs(dj, existing[0])
             single = len(existing) == 1
             if single and not any(d.differs and not d.info for d in diffs):
-                identical.append(Identical(dj, existing[0]["dj_name"]))
+                identical.append(Identical(
+                    dj, existing[0]["dj_name"], _bot_identity(existing[0]), _file_identity(dj)
+                ))
                 continue
             collisions.append(Collision(
                 ref=dj.ref, dj=dj, existing=existing, matched_on=matched_on, diffs=diffs,
@@ -315,10 +343,16 @@ class DjTransferService:
             c for c in preview.collisions if c.can_overwrite and choices.get(c.ref) == USE_NEW
         ]
         chosen_refs = {c.ref for c in chosen}
+        skip_reasons = {i.dj.name: "identical" for i in preview.identical}
+        skip_reasons.update(
+            (c.dj.name, "kept old") for c in preview.collisions if c.ref not in chosen_refs
+        )
         skipped = [c.dj.name for c in preview.collisions if c.ref not in chosen_refs]
         skipped += [i.dj.name for i in preview.identical]
         if not preview.new and not chosen:
-            return ImportResult(True, texts.DJ_IMPORT_NOTHING, skipped=skipped)
+            return ImportResult(
+                True, texts.DJ_IMPORT_NOTHING, skipped=skipped, skip_reasons=skip_reasons
+            )
         try:
             await write_safety_export(db, SAFETY_REASON)
         except Exception:
@@ -334,24 +368,28 @@ class DjTransferService:
         overwritten: list[str] = []
         failed: list[tuple[str, str]] = []
         changed: list[str] = []
+        notes: list[str] = []
         work: list[tuple[int, FileDj | Collision]] = [(int(d.ref), d) for d in preview.new]
         work += [(int(c.ref), c) for c in chosen]
         for _, item in sorted(work, key=lambda pair: pair[0]):
             dj = item.dj if isinstance(item, Collision) else item
+            extra: list[str] = []
             try:
                 if isinstance(item, Collision):
-                    outcome, message = await self._overwrite(item, admin_name)
+                    outcome, message, extra = await self._overwrite(item, admin_name)
                 else:
-                    outcome, message = await self._add(item, current, admin_name)
+                    outcome, message, extra = await self._add(item, current, admin_name)
             except Exception:
                 logger.exception("Importing DJ entry %s failed", dj.ref)
                 outcome, message = "failed", texts.DJ_IMPORT_DJ_FAILED
+            notes += extra
             if outcome == "added":
                 added.append(dj.name)
             elif outcome == "overwritten":
                 overwritten.append(dj.name)
             elif outcome == "skipped":
                 skipped.append(dj.name)
+                skip_reasons[dj.name] = "nothing to change"
             elif outcome == "changed":
                 changed.append(dj.name)
             else:
@@ -369,14 +407,15 @@ class DjTransferService:
         return ImportResult(
             True, texts.dj_import_done(*counts), added=added, overwritten=overwritten,
             skipped=skipped, failed=failed, changed=changed, change=change,
+            skip_reasons=skip_reasons, notes=notes,
         )
 
     async def _add(
         self, dj: FileDj, current: Sequence[dict], admin_name: str
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, list[str]]:
         existing, _ = _matches(dj, current)
         if existing:
-            return "changed", ""
+            return "changed", "", []
         result = await self._djs.add_dj(
             admin_name=admin_name,
             name=dj.name,
@@ -388,15 +427,19 @@ class DjTransferService:
             discord_name=dj.discord_name,
             notify=False,
         )
-        return ("added", result.message) if result.ok else ("failed", result.message)
+        if not result.ok:
+            return "failed", result.message, []
+        return "added", result.message, _warnings(dj.name, result)
 
-    async def _overwrite(self, collision: Collision, admin_name: str) -> tuple[str, str]:
+    async def _overwrite(
+        self, collision: Collision, admin_name: str
+    ) -> tuple[str, str, list[str]]:
         db = self._ctx.db
         assert db is not None
         dj_id = int(collision.existing[0]["discord_user_id"])
         row = await get_dj_match_row(db, dj_id)
         if row is None or _fingerprint([row]) != collision.fingerprint:
-            return "changed", ""
+            return "changed", "", []
         dj = collision.dj
         fields: dict[str, str | None] = {
             "name": dj.name,
@@ -413,10 +456,11 @@ class DjTransferService:
             clear_logo=clear_logo, notify=False,
         )
         if result.ok:
-            return "overwritten", result.message
+            notes = [] if result.message == f"Saved {result.dj_name}." else [result.message]
+            return "overwritten", result.message, notes + _warnings(dj.name, result)
         if result.message == NOTHING_TO_CHANGE:
-            return "skipped", result.message
-        return "failed", result.message
+            return "skipped", result.message, []
+        return "failed", result.message, []
 
     async def _log(
         self, admin_name: str, added: int, overwritten: int, skipped: int, failed: int,

@@ -527,3 +527,72 @@ async def test_nothing_chosen_writes_no_safety_export(patched) -> None:
     assert result.change is None and result.skipped == ["Mira 2"]
     safety.assert_not_called()
     ctx.log_service.log_notice.assert_not_called()
+
+
+# --- page support: identity of identical DJs, skip reasons, link notes ---
+
+
+async def test_identical_entry_names_both_identities(patched) -> None:
+    service, _, _, db = _service([_row(-1, "Mira", discord_name="mira_guest")])
+    patched(db)
+    preview = await service.prepare(
+        _file(_row(MEMBER, "Mira", stream_url_primary="https://twitch.tv/-1"))
+    )
+    entry = preview.identical[0]
+    assert entry.existing_identity == "guest, Discord user name mira_guest"
+    assert entry.file_identity == f"Discord ID {MEMBER}"
+
+
+async def test_identical_entry_identities_of_a_member_and_a_bare_guest(patched) -> None:
+    service, _, _, db = _service([_row(MEMBER, "Mira"), _row(-2, "Nova")])
+    patched(db)
+    preview = await service.prepare(_file(
+        _row(MEMBER, "Mira"), _row(-9, "Nova", stream_url_primary="https://twitch.tv/-2")
+    ))
+    found = {i.dj.name: (i.existing_identity, i.file_identity) for i in preview.identical}
+    assert found["Mira"] == (f"member, Discord ID {MEMBER}", f"Discord ID {MEMBER}")
+    assert found["Nova"] == ("guest", "none")
+
+
+async def test_skip_reasons_name_identical_kept_old_and_nothing_to_change(patched) -> None:
+    rows = [_row(MEMBER, "Mira"), _row(-2, "Nova"), _row(-3, "Luna")]
+    files = [
+        _row(MEMBER, "Mira"),  # identical
+        _row(-2, "Nova", vrchat_name="New VR"),  # kept old by default
+        _row(-3, "Luna", vrchat_name="Luna VR"),  # Use new, but the service saves nothing
+        _row(-4, "Sol"),  # new
+    ]
+    service, _, dj_admin, _, preview, _ = await _prepared(rows, files, patched)
+    dj_admin.edit_dj.return_value = DjResult(False, "Nothing to change.")
+    luna = next(c.ref for c in preview.collisions if c.dj.name == "Luna")
+    result = await service.apply(preview.token, {luna: "use"}, admin_name="A")
+    assert result.skip_reasons == {
+        "Mira": "identical", "Nova": "kept old", "Luna": "nothing to change",
+    }
+
+
+async def test_a_linked_guest_overwrite_gives_a_note(patched) -> None:
+    service, _, dj_admin, _, preview, _ = await _prepared(
+        [_row(-1, "Mira", discord_name="mira_old")],
+        [_row(-8, "Mira", discord_name="mira_new")],
+        patched,
+    )
+    dj_admin.edit_dj.return_value = DjResult(
+        True, "Saved Mira and linked the guest to @mira_new.", dj_name="Mira",
+        changes=(("discord name", "mira_old", "mira_new"),),
+    )
+    result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.overwritten == ["Mira"]
+    assert result.notes == ["Saved Mira and linked the guest to @mira_new."]
+
+
+async def test_a_plain_overwrite_gives_no_note_but_warnings_are_kept(patched) -> None:
+    service, _, dj_admin, _, preview, _ = await _prepared(
+        [_row(MEMBER, "Mira")], [_row(MEMBER, "Mira 2")], patched
+    )
+    dj_admin.edit_dj.return_value = DjResult(
+        True, "Saved Mira 2.", ("The link has no https.",), dj_name="Mira 2",
+        changes=(("name", "Mira", "Mira 2"),),
+    )
+    result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.notes == ["Mira 2: The link has no https."]

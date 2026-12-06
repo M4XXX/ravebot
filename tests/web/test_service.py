@@ -92,6 +92,14 @@ def test_requires_registry() -> None:
         AdminPageService(ctx, _bot())
 
 
+def test_transfer_is_the_context_service_or_refuses() -> None:
+    ctx = _ctx()
+    with pytest.raises(RuntimeError):
+        _ = _svc(ctx=ctx).transfer
+    ctx.dj_transfer_service = marker = object()
+    assert _svc(ctx=ctx).transfer is marker
+
+
 def test_server_info() -> None:
     info = _svc().server_info()
     assert (info.guild_id, info.name, info.icon_url) == (1, "Rave", "http://i/g.png")

@@ -592,6 +592,13 @@ class AdminPageService:
         return self._ctx.dj_admin_service
 
     @property
+    def transfer(self) -> Any:
+        """The DJ export and import service (bot/services/dj_transfer.py)."""
+        if self._ctx.dj_transfer_service is None:
+            raise RuntimeError("The DJ transfer service is not ready")
+        return self._ctx.dj_transfer_service
+
+    @property
     def schedule(self) -> Any:
         """The schedule page service (defaults, rules, event values, apply)."""
         from bot.web.schedule_page import SchedulePageService

@@ -467,7 +467,16 @@ def render_data(sync: SyncStatus | None, csrf: str, message: ActionResult | None
         '<div class="actions"><a class="btn red" href="/backup/import">Restore a backup'
         "\u2026</a></div></section>"
     )
-    return _sub_page(csrf, message, holds, download, restore)
+    transfer = (
+        '<section class="card"><h3>Transfer DJs</h3>'
+        "<p>Export chosen DJs (profile and logo) to a file, or import such a file from "
+        "another RaveBot. An import adds to the existing DJs and never replaces anything "
+        "like a restore does: for each DJ that matches an existing one you choose to keep "
+        "the old or use the new data.</p>"
+        '<div class="actions"><a class="btn g" href="/djs/export">Export DJs</a>'
+        '<a class="btn" href="/djs/import">Import DJs</a></div></section>'
+    )
+    return _sub_page(csrf, message, holds, download, restore, transfer)
 
 
 _SYNC_EXPLAIN = (

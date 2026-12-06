@@ -118,6 +118,9 @@ _ENTRIES: tuple[Action, ...] = (
     Action("web:POST /djs/delete", DJS),
     Action("web:POST /djs/check", DJS, CHECK_ONLY),
     Action("web:POST /djs/preview/poster", DJS, PREVIEW_ONLY),
+    Action("web:POST /djs/export", DJS, READ_ONLY),
+    Action("web:POST /djs/import", DJS, PREVIEW_ONLY),
+    Action("web:POST /djs/import/apply", DJS),
     # Admin page: booking rules
     Action("web:POST /booking-rules", BOOKING_RULES),
     # Admin page: announcements

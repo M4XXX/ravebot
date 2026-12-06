@@ -54,6 +54,7 @@ logger = logging.getLogger(__name__)
 # whole database stays far below this; uploads are limited to 512 MB packed.
 MAX_UNPACKED = 1024 * 1024 * 1024
 _CHUNK = 1024 * 1024
+DJ_FILE_MAGIC = b"PK\x03\x04"  # the start of a DJ export (a ZIP); never a gzip backup
 
 
 class _Refusal(Exception):
@@ -421,8 +422,11 @@ async def _undo_migration(ctx: Any, safety_file: Any) -> ActionResult:
 async def import_database(ctx: Any, data: bytes) -> ActionResult:
     """Replace the database content with the backup file; see the module docstring.
 
-    Refused at once while another import or rebuild runs (bot/maintenance.py, R20).
+    Refused at once while another import or rebuild runs (bot/maintenance.py, R20). A DJ
+    export (a ZIP, bot/services/dj_transfer_file.py) is refused before anything else.
     """
+    if data[:4] == DJ_FILE_MAGIC:
+        return ActionResult(False, texts.IMPORT_IS_DJ_FILE)
     claim = maintenance.try_claim("import")
     if claim is None:
         return ActionResult(False, texts.OPERATION_BUSY)

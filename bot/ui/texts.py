@@ -604,6 +604,10 @@ SYNC_RESYNCED = "The bot's version is written to Notion again."
 
 IMPORT_UNREADABLE = "The file could not be read as a backup. Nothing was changed."
 IMPORT_NOT_A_BACKUP = "This file is not a bot backup. Nothing was changed."
+IMPORT_IS_DJ_FILE = (
+    "This is a DJ export, not a database backup. Use Import DJs on the Data and backup "
+    "page. Nothing was changed."
+)
 IMPORT_TOO_LARGE = (
     "This file unpacks to more than the bot reads from a backup. Nothing was changed."
 )
