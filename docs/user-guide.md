@@ -557,10 +557,10 @@ A DJ added without a Discord user ID or name is a **guest**. Admins can book gue
 
 Sessions end when the bot restarts; you log in again. Every wrong password is answered after a short delay (0.5 seconds), and after 5 wrong attempts from one address within 5 minutes, that address is blocked for 5 minutes.
 
-**History** (`/history`): a list of what admins and the owner changed, newest first. Each entry shows the time (in the server time zone), who did it, the area, a one-line description and, for a changed setting, the old and the new value. Long values are shortened, and passwords, uploads and backup contents are never stored, only that they changed.
+**History** (`/history`): a list of what admins and the owner changed, newest first. Each entry shows the time (in the server time zone), who did it, the area, a one-line description and, for a changed setting, the old and the new value (only the new one when the old one could not be read). Long values and descriptions are shortened, and passwords, uploads and backup contents are never stored, only that they changed.
 - **Who:** an admin in Discord is shown by the name they had at that time (it stays readable after they are removed or renamed). A change made on the admin page is shown as **Owner**. An owner using a command in Discord appears under their own name. DJs and other members are not recorded, so a DJ's own booking or cancel is not in the list.
-- **What:** every change made with an admin command or button, and every change saved on the admin page. Reading, checks, previews and refused or unchanged saves are not recorded. A bulk change (applying schedule changes to events, restoring a backup) is one entry that says how many things it touched.
-- **Paging:** the page shows the 25 newest entries and loads the next 25 when you scroll to the end, until "No more entries". Without JavaScript use the **Load more** link.
+- **What:** every change made with an admin command or button, and every change saved on the admin page. Reading, checks, previews and refused or unchanged saves are not recorded (pressing the same poster vote again is unchanged). A bulk change (applying schedule changes to events, restoring a backup) is one entry that says how many things it touched.
+- **Paging:** the page shows the 25 newest entries and loads the next 25 when you scroll to the end, until "No more entries". Without JavaScript, or when loading fails (for example after the session expired), use the **Load more** link.
 - **Kept for 3 months.** Older entries are deleted automatically. Nothing can be edited or deleted from the page.
 - **Restore:** restoring a backup keeps the history; the restore itself is one entry.
 

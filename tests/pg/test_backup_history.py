@@ -36,6 +36,10 @@ async def _add(pool, summary: str, actor_kind: str = "admin") -> int:  # noqa: A
     )
 
 
+async def _hold_exists(pool) -> bool:  # noqa: ANN001
+    return await pool.fetchval("SELECT to_regclass('public.admin_history_hold')") is not None
+
+
 async def _history(pool) -> list[dict]:  # noqa: ANN001
     return [dict(r) for r in await pool.fetch("SELECT * FROM admin_history ORDER BY id")]
 
@@ -226,6 +230,68 @@ async def test_an_older_backup_without_the_table_keeps_the_history(  # noqa: ANN
             assert await _history(pool) == before
             assert await pool.fetchval("SELECT dj_name FROM djs") == "Eve"
             assert await _add(pool, "after") > max(r["id"] for r in before)
+            assert await _hold_exists(pool) is False  # dropped in the final transaction
+        finally:
+            await pool.close()
+    finally:
+        run_alembic("upgrade", "head")
+
+
+async def test_a_leftover_hold_table_breaks_neither_export_nor_import(  # noqa: ANN001
+    pool, tmp_path, monkeypatch
+) -> None:
+    """A holding table left by a failed restore is not exported and is dropped by the
+    next import in its final transaction."""
+    monkeypatch.setenv("BACKUP_DIR", str(tmp_path))
+    await _add(pool, "current one")
+    await pool.execute(
+        "CREATE TABLE admin_history_hold AS SELECT * FROM admin_history"
+    )
+    before = await _history(pool)
+    data = await export_database(pool)
+    assert "admin_history_hold" not in _doc(data)["tables"]
+    result = await restore.import_database(_ctx(pool), data)
+    assert result.ok, result.message
+    assert await _history(pool) == before
+    assert await _hold_exists(pool) is False
+
+
+async def test_an_older_backup_whose_final_step_fails_keeps_the_held_rows(  # noqa: ANN001
+    schema, tmp_path, monkeypatch
+) -> None:
+    """The history waits in the holding table, not in memory: when the final transaction
+    fails the rows are still in the database; the next import drops the table."""
+    monkeypatch.setenv("BACKUP_DIR", str(tmp_path))
+    order = db_pool.revision_order()
+    before_table = order[order.index("0031") - 1]
+    try:
+        run_alembic("downgrade", "base")
+        run_alembic("upgrade", before_table)
+        pool = await asyncpg.create_pool(URL, min_size=1, max_size=4)
+        try:
+            data = await export_database(pool)
+        finally:
+            await pool.close()
+        run_alembic("upgrade", "head")
+        pool = await asyncpg.create_pool(URL, min_size=1, max_size=4)
+        try:
+            await _add(pool, "current one")
+            before = await _history(pool)
+
+            async def broken(conn):  # noqa: ANN001, ANN202
+                raise asyncpg.PostgresError("the final step failed")
+
+            monkeypatch.setattr(restore, "_put_back_history", broken)
+            result = await restore.import_database(_ctx(pool), data)
+            assert result == restore.ActionResult(False, texts.IMPORT_DB_ERROR)
+            held = [dict(r) for r in await pool.fetch(
+                "SELECT * FROM admin_history_hold ORDER BY id"
+            )]
+            assert held == before
+            monkeypatch.undo()
+            monkeypatch.setenv("BACKUP_DIR", str(tmp_path))
+            assert (await restore.import_database(_ctx(pool), await export_database(pool))).ok
+            assert await _hold_exists(pool) is False
         finally:
             await pool.close()
     finally:

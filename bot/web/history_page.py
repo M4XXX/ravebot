@@ -26,8 +26,13 @@ def _row(entry: Entry) -> str:
     when = entry.at.astimezone(get_timezone()).strftime("%Y-%m-%d %H:%M")
     owner = f'<span style="{_TAG}">Owner</span>' if entry.actor_kind == "owner" else ""
     detail = ""
-    if entry.old_value is not None and entry.new_value is not None:
-        detail += f' <span class="muted">from {_e(entry.old_value)} to {_e(entry.new_value)}</span>'
+    old, new = entry.old_value, entry.new_value
+    if old is not None and new is not None:
+        detail += f' <span class="muted">from {_e(old)} to {_e(new)}</span>'
+    elif new is not None:  # the old value was not known
+        detail += f' <span class="muted">to {_e(new)}</span>'
+    elif old is not None:
+        detail += f' <span class="muted">from {_e(old)}</span>'
     if entry.count is not None:
         detail += f' <span class="muted">{_e(entry.count)} items</span>'
     return (
@@ -47,9 +52,10 @@ def render_history_rows(data: HistoryPageData) -> str:
     return "".join(_row(e) for e in data.entries) + end
 
 
-def render_history(data: HistoryPageData, csrf: str) -> str:
+def render_history(data: HistoryPageData, csrf: str, *, paged: bool = False) -> str:
+    """The page; ``paged`` (a ``before`` was given) ends an empty page with the end note."""
     if not data.entries:
-        body = f'<p class="muted">{EMPTY_TEXT}</p>'
+        body = f'<p class="muted">{NO_MORE_TEXT if paged else EMPTY_TEXT}</p>'
     else:
         body = f'<div data-hist-list>{render_history_rows(data)}</div>'
         if data.next_before is not None:

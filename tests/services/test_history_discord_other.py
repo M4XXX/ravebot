@@ -779,3 +779,92 @@ async def test_dj_application_apply_press_records_nothing() -> None:
     inter.author.id = 5
     await _by_id(ApplyView(ctx), "djapply:apply").callback(inter)
     ctx.record_history.assert_not_awaited()
+
+
+# --- a failed history-only read never changes the command result ----------------------
+
+
+async def _failing_load(*args, **kwargs):
+    raise RuntimeError("db down")
+
+
+@pytest.mark.parametrize(("command", "args", "key", "summary", "new"), [
+    ("poster_enable", (), "poster enable", "enabled posters", "on"),
+    ("poster_disable", (), "poster disable", "disabled posters", "off"),
+    ("poster_channel", (30,), "poster channel", "changed the poster image channel",
+     "#new-posters"),
+])
+async def test_poster_commands_run_when_the_old_settings_cannot_be_read(
+    monkeypatch, command, args, key, summary, new
+) -> None:
+    """The old value is unknown: the entry has the new value only."""
+    env = PosterEnv(monkeypatch, enabled=False, channel_id=20)
+    loads = iter([_failing_load])
+
+    async def load(db, guild_id, intent):  # only the first (history) read fails
+        failing = next(loads, None)
+        if failing is not None:
+            return await failing()
+        return PosterSettings(env.enabled, env.channel_id, True, True, intent)
+
+    monkeypatch.setattr(poster_settings, "load", load)
+    inter = env.inter()
+    await getattr(env.cog, command).callback(
+        env.cog, inter, *[env.channels[a] for a in args]
+    )
+    if command == "poster_enable":
+        assert env.enabled
+    elif command == "poster_disable":
+        assert not env.enabled
+    else:
+        assert env.channel_id == 30
+    inter.followup.send.assert_awaited_once()
+    env.ctx.record_history.assert_awaited_once_with(ADMIN, key, summary, new=new)
+
+
+async def test_schedule_default_runs_when_the_old_value_cannot_be_read() -> None:
+    ctx = _schedule_ctx()
+    cog = _schedule_cog(ctx)
+    inter = _inter()
+    with patch(
+        "bot.cogs.schedule_cog.db_rules.get_default",
+        AsyncMock(side_effect=[RuntimeError("db down"), "Techno"]),
+    ):
+        await cog.schedule_default.callback(cog, inter, "genre", "Techno")
+    ctx.schedule_service.set_default.assert_awaited_once()
+    inter.followup.send.assert_awaited()
+    ctx.record_history.assert_awaited_once_with(
+        ADMIN, "schedule default", "changed the default genre", new="Techno"
+    )
+
+
+async def test_schedule_rule_remove_runs_when_the_labels_cannot_be_read() -> None:
+    ctx = _schedule_ctx()
+    cog = _schedule_cog(ctx)
+    ctx.schedule_service.upcoming_dates = AsyncMock(side_effect=RuntimeError("db down"))
+    inter = _inter()
+    with _stored(ctx, Rule(4, "location", "Club B", 3, DAY)):
+        await cog.rule_remove.callback(cog, inter, "4")
+    ctx.schedule_service.remove_rule.assert_awaited_once()
+    ctx.record_history.assert_awaited_once_with(
+        ADMIN,
+        "schedule rule remove",
+        'removed rule #4: Location "Club B" every 3rd event from '
+        + texts.schedule_date_label(texts.PROJECTED_EVENT_NAME, DAY),
+    )
+
+
+async def test_announcements_rule_remove_runs_when_the_rules_cannot_be_read() -> None:
+    cog, ctx = _ann_cog()
+    inter = _ann_inter()
+    delete = AsyncMock(return_value=True)
+    with (
+        patch(f"{DB}.list_rules", AsyncMock(side_effect=RuntimeError("db down"))),
+        patch(f"{DB}.delete_rule", delete),
+    ):
+        await cog.rule_remove.callback(cog, inter, 1)
+    delete.assert_awaited_once()
+    inter.followup.send.assert_awaited_once_with(texts.announce_rule_removed(1), ephemeral=True)
+    ctx.record_history.assert_awaited_once_with(
+        ADMIN, "announcements rule remove", "removed announcement rule #1"
+    )

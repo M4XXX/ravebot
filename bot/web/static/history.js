@@ -38,6 +38,13 @@
   function fail() {
     loading = false;
     if (link) {
+      // Page on from the current sentinel: earlier loads may have moved it on.
+      var el = sentinel();
+      var next = el ? el.getAttribute("data-next") : null;
+      var anchor = link.querySelector("a");
+      if (anchor && /^[0-9]{1,18}$/.test(next || "")) {
+        anchor.setAttribute("href", "/history?before=" + next);
+      }
       link.hidden = false;
     }
     observer.disconnect();
@@ -58,7 +65,8 @@
       credentials: "same-origin"
     })
       .then(function (resp) {
-        if (!resp.ok) {
+        // An expired session redirects to /login, which fetch follows: not rows.
+        if (!resp.ok || resp.redirected) {
           throw new Error("failed");
         }
         return resp.text();

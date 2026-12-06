@@ -10,7 +10,7 @@ from bot.cogs.admin import AdminCog
 from bot.context import BotContext, require_db
 from bot.db import schedule_rules as db_rules
 from bot.services import activation
-from bot.services.history import record_for_user
+from bot.services.history import read_quietly, record_for_user
 from bot.services.schedule import RuleConflict, ScheduleService
 from bot.services.schedule_rules import Field, Rule
 from bot.ui import texts
@@ -148,17 +148,23 @@ class ScheduleCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
-        before = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
+        known = True  # False: the old default could not be read (the command still runs)
+        before: str | None = None
+        try:
+            before = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
+        except Exception:
+            known = False
+            logger.warning("schedule default: reading the old value failed", exc_info=True)
         try:
             await self._service.set_default(inter.guild_id, field, value)  # type: ignore[arg-type]
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
         stored = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
-        if stored != before:
+        if not known or stored != before:
             await record_for_user(
                 self.ctx, inter.author, "schedule default", f"changed the default {field}",
-                old=before, new=stored,
+                old=before if known else None, new=stored,
             )
         await self._reply_after_change(
             inter, inter.guild_id, texts.default_set(field, stored), "schedule default"
@@ -345,10 +351,11 @@ class ScheduleCog(commands.Cog):
         if not await self._service.remove_rule(inter.guild_id, stored.id):
             await inter.followup.send(texts.RULE_NOT_FOUND, ephemeral=True)
             return
+        guild_id = inter.guild_id
+        labels = await read_quietly(lambda: self._anchor_labels(guild_id)) or {}
         await record_for_user(
             self.ctx, inter.author, "schedule rule remove",
-            f"removed rule #{stored.id}: "
-            f"{self._rule_text(stored, await self._anchor_labels(inter.guild_id))}",
+            f"removed rule #{stored.id}: {self._rule_text(stored, labels)}",
         )
         await self._reply_after_change(
             inter, inter.guild_id, texts.rule_removed(stored.id), "schedule rule remove"

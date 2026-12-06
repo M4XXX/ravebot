@@ -481,12 +481,19 @@ class AdminPageService:
             return ActionResult(False, IMPORT_FAILED)
 
     async def rebuild_from_notion(self) -> ActionResult:
+        # The counts are read before ``post_rebuild_result`` posts and clears the report;
+        # only a report this call left behind is used and posted (a refusal leaves none).
+        waiting = self._ctx.rebuild_report
         try:
-            result = await rebuild_from_notion(self._ctx)
+            result = await rebuild_from_notion(self._ctx, post_result=False)
         except Exception:
             logger.exception("The rebuild from Notion from the admin page failed")
             return ActionResult(False, REBUILD_ERROR)
-        report = getattr(getattr(self._ctx, "rebuild_report", None), "result", None)
+        own = self._ctx.rebuild_report
+        report = None
+        if own is not None and own is not waiting:
+            report = getattr(own, "result", None)
+            await post_rebuild_result(self._ctx)
         events = getattr(report, "events", None)
         slots = getattr(report, "slots", None)
         djs = getattr(report, "djs", None)

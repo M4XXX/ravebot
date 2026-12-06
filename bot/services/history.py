@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 RETENTION_DAYS = 92
 VALUE_LIMIT = 120
+SUMMARY_LIMIT = 300  # a long or non-text summary must not fail the insert
 _DOTS = "..."
 
 
@@ -136,7 +137,7 @@ class HistoryService:
                 actor_name=actor.name,
                 area=entry.area,
                 action=action,
-                summary=summary,
+                summary=shorten(summary, SUMMARY_LIMIT) or "",
                 old_value=shorten(old),
                 new_value=shorten(new),
                 count=count,

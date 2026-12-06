@@ -14,7 +14,7 @@ from bot.db import announcements as db_ann
 from bot.services import announcement_settings as settings
 from bot.services import poster_settings
 from bot.services.announcement_template import DEFAULT_TEMPLATES, GENERAL, START
-from bot.services.history import channel_text, record_for_user
+from bot.services.history import channel_text, read_quietly, record_for_user
 from bot.ui import texts
 from bot.ui.gates import refuse_in_maintenance
 from bot.ui.setup_options import parse_hhmm
@@ -380,14 +380,10 @@ class AnnouncementsCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
-        stored = next(
-            (
-                r
-                for r in await db_ann.list_rules(require_db(self.ctx), inter.guild_id)
-                if r.id == id
-            ),
-            None,
-        )
+        db, guild_id = require_db(self.ctx), inter.guild_id
+        # Read only for the entry text: a failed read leaves the rule as "#id".
+        rules = await read_quietly(lambda: db_ann.list_rules(db, guild_id)) or []
+        stored = next((r for r in rules if r.id == id), None)
         if not await db_ann.delete_rule(require_db(self.ctx), inter.guild_id, id):
             await inter.followup.send(texts.ANNOUNCE_RULE_NOT_FOUND, ephemeral=True)
             return

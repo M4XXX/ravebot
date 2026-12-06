@@ -39,7 +39,7 @@ def register(app: web.Application, service: Any) -> None:
         data = None if loader is None else await loader(before)
         if data is None:
             return _html(render_notice(NOT_READY), 503)
-        return _html(render_history(data, request["session"].csrf))
+        return _html(render_history(data, request["session"].csrf, paged=before is not None))
 
     async def get_more(request: web.Request) -> web.Response:
         raw = request.query.get("before")

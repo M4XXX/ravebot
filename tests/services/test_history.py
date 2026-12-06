@@ -181,6 +181,15 @@ async def test_record_stores_area_and_shortened_values(repo):
     assert row["count"] is None
 
 
+async def test_record_shortens_a_long_summary_and_takes_a_non_str_one(repo):
+    await _service().record(ADMIN, "dj edit", "changed " + "x" * 500)
+    await _service().record(ADMIN, "dj edit", 12345)  # type: ignore[arg-type]
+    long_row, number_row = repo.rows
+    assert len(long_row["summary"]) == history_mod.SUMMARY_LIMIT == 300
+    assert long_row["summary"].startswith("changed x") and long_row["summary"].endswith("...")
+    assert number_row["summary"] == "12345"
+
+
 async def test_record_owner_with_count(repo):
     await _service().record(OWNER, "web:POST /schedule/apply", "applied changes", count=4)
     row = repo.rows[0]
@@ -306,10 +315,12 @@ async def test_history_sweep_loop_runs_at_start_and_survives_errors():
     from bot.main import start_history_sweep
 
     calls: list[int] = []
+    swept = asyncio.Event()
 
     class Sweeper:
         async def sweep(self):
             calls.append(1)
+            swept.set()
             raise RuntimeError("boom")  # a broken sweep must not stop the loop or startup
 
     ctx = _ctx()
@@ -317,10 +328,9 @@ async def test_history_sweep_loop_runs_at_start_and_survives_errors():
     loop = start_history_sweep(ctx)
     try:
         assert loop is not None
-        for _ in range(50):
-            if calls:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(swept.wait(), timeout=10)
+        for _ in range(5):  # let the loop handle the error of the first cycle
+            await asyncio.sleep(0)
         assert calls == [1]
         assert loop.is_running()
         assert loop.hours == 1

@@ -309,20 +309,51 @@ async def test_data_operations_report_one_entry() -> None:
     ctx.sync_cycle.resolve_issue = AsyncMock(return_value=ActionResult(False, "Gone."))
     assert (await svc.resolve_issue("7", "notion")).change is None
 
-    report = SimpleNamespace(result=SimpleNamespace(events=3, slots=5, djs=2))
-    ctx.rebuild_report = report
-    rebuilt = ActionResult(True, "Rebuilt.")
-    with patch("bot.web.service.rebuild_from_notion", AsyncMock(return_value=rebuilt)):
-        result = await svc.rebuild_from_notion()
-    assert result.change == Change(
-        "rebuilt the data from Notion: 3 events, 5 slots, 2 DJs", count=10
-    )
-
     ctx.notion_problem = "gone"
     ctx.notion_recover = AsyncMock(return_value=None)
     assert (await svc.recreate_notion()).change == Change("created new Notion databases")
     ctx.notion_recover = AsyncMock(return_value="denied")
     assert (await svc.recreate_notion()).change is None
+
+
+def _rebuild_patches(report):
+    return (
+        patch("bot.sync.rebuild.write_safety_export", AsyncMock(return_value="/x.json.gz")),
+        patch("bot.sync.rebuild._import_and_restore_logos", AsyncMock(return_value=report)),
+        patch("bot.sync.rebuild.ensure_mirror", AsyncMock()),
+        patch("bot.sync.rebuild.maintenance.resync_dj_applications", AsyncMock()),
+    )
+
+
+async def test_rebuild_entry_counts_come_from_the_real_rebuild() -> None:
+    """The real rebuild posts (and clears) its report; the entry still has the counts."""
+    from bot.sync.notion_import import ImportResult
+    from bot.sync.rebuild import RebuildReport
+
+    svc = service_tests._svc()
+    ctx = svc._ctx
+    ctx.notion_client = object()
+    ctx.log_service.log_notice = AsyncMock()
+    imported = ImportResult(ok=True, events=3, slots=5, djs=2, problems=[])
+    a, b, c, d = _rebuild_patches(RebuildReport(imported))
+    with a, b, c, d:
+        result = await svc.rebuild_from_notion()
+    assert result.ok
+    assert result.change == Change(
+        "rebuilt the data from Notion: 3 events, 5 slots, 2 DJs", count=10
+    )
+    ctx.log_service.log_notice.assert_awaited_once()  # the summary is still posted
+    assert ctx.rebuild_report is None
+
+
+async def test_refused_rebuild_does_not_post_a_waiting_report() -> None:
+    svc = service_tests._svc()
+    ctx = svc._ctx  # no Notion client: refused
+    waiting = object()
+    ctx.rebuild_report = waiting
+    result = await svc.rebuild_from_notion()
+    assert not result.ok and result.change is None
+    assert ctx.rebuild_report is waiting
 
 
 async def test_retry_import_reports_success_only() -> None:

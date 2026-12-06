@@ -300,7 +300,10 @@ def _dj_apply_tile(facts: OverviewFacts) -> Tile:
 
 def _history_tile(facts: OverviewFacts) -> Tile:
     n = facts.history_count
-    status = "no entries yet" if not n else _plural(n, "entry", "entries")
+    if n is None:  # the count could not be read: unknown, not empty
+        status = ""
+    else:
+        status = "no entries yet" if n == 0 else _plural(n, "entry", "entries")
     return Tile("History", "/history", status, None)
 
 

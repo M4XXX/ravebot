@@ -132,6 +132,23 @@ async def test_empty_history(monkeypatch) -> None:
     assert status == 200 and "No history yet." in text and "Load more" not in text
 
 
+async def test_before_past_the_oldest_entry_says_no_more(monkeypatch) -> None:
+    _fake(monkeypatch, [_entry(i) for i in range(1, 6)])
+    status, text, _ = await _get("/history?before=1")
+    assert status == 200 and "No more entries." in text and "No history yet." not in text
+    assert "Load more" not in text
+
+
+def test_row_shows_a_single_known_value() -> None:
+    data = HistoryPageData(
+        [_entry(2, new_value="<b>#news</b>"), _entry(1, old_value="#old")], None
+    )
+    html = render_history_rows(data)
+    assert "to &lt;b&gt;#news&lt;/b&gt;" in html and "<b>#news" not in html
+    assert "from #old" in html
+    assert "from #old to" not in html and "from  to" not in html
+
+
 async def test_before_pages_on(monkeypatch) -> None:
     fake = _fake(monkeypatch, [_entry(i) for i in range(1, 31)])
     _, text, _ = await _get("/history?before=6")
@@ -262,6 +279,19 @@ async def test_script_is_served_like_the_others(monkeypatch) -> None:
     assert "/history/more?before=" in body and "data-next" in body
 
 
+def test_script_treats_a_redirect_as_a_failure_and_keeps_the_link_current() -> None:
+    """An expired session answers with a redirect to /login that fetch follows: that page
+    must not be inserted as rows. On a failure the link pages on from the current
+    sentinel, not from the first page's next id."""
+    from pathlib import Path
+
+    js = Path("bot/web/static/history.js").read_text(encoding="utf-8")
+    assert "!resp.ok || resp.redirected" in js
+    fail = js.split("function fail()")[1].split("function loadMore")[0]
+    assert "data-next" in fail or "sentinel()" in fail
+    assert '"/history?before=" +' in fail
+
+
 async def test_routes_need_a_login() -> None:
     async with make_client(HService()) as client:
         for path in ("/history", "/history/more?before=3", "/static/history.js"):
@@ -294,8 +324,8 @@ def test_tile_status() -> None:
     assert _tile(OverviewFacts(history_count=3)).status == "3 entries"
     assert _tile(OverviewFacts(history_count=1)).status == "1 entry"
     assert _tile(OverviewFacts(history_count=0)).status == "no entries yet"
-    tile = _tile(OverviewFacts())
-    assert tile.href == "/history" and tile.dot is None and tile.status == "no entries yet"
+    tile = _tile(OverviewFacts())  # the count could not be read: unknown, not empty
+    assert tile.href == "/history" and tile.dot is None and tile.status == ""
 
 
 store = _store  # the config and events fake of the Discord events page tests
