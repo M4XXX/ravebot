@@ -946,3 +946,59 @@ async def test_edit_without_a_fingerprint_uses_the_plain_update() -> None:
     assert result.ok
     plain.assert_awaited_once()
     checked.assert_not_awaited()
+
+
+# --- member_resolver: many names, few Discord queries ---
+
+
+def _guild(members, *, chunked: bool):
+    return MagicMock(
+        members=members, chunked=chunked, query_members=AsyncMock(return_value=[])
+    )
+
+
+def _cached_person(name: str, uid: int, *, bot: bool = False):
+    member = MagicMock(id=uid, bot=bot, discriminator="0")
+    member.name = name  # MagicMock(name=...) would only name the mock
+    return member
+
+
+async def test_resolver_uses_the_member_cache_case_insensitively_without_queries() -> None:
+    service, _ = _service()
+    bot_account = _cached_person("helper", 7, bot=True)
+    guild = _guild([_cached_person("Luna_DJ", UID), bot_account], chunked=True)
+    with _home(guild):
+        resolve = service.member_resolver()
+        assert await resolve("luna_dj") == UID
+        assert await resolve("helper") is None
+        assert await resolve("nobody") is None
+    guild.query_members.assert_not_awaited()
+
+
+async def test_resolver_on_an_uncached_server_caps_the_queries() -> None:
+    service, _ = _service()
+    guild = _guild([_cached_person("luna_dj", UID)], chunked=False)
+    with _home(guild):
+        resolve = service.member_resolver()
+        found = [await resolve(f"guest_{i}") for i in range(500)]
+        assert await resolve("luna_dj") == UID  # the cache still answers
+    assert found == [None] * 500
+    assert guild.query_members.await_count == mod.MAX_MEMBER_QUERIES == 50
+
+
+async def test_resolver_queries_an_uncached_server_and_survives_errors() -> None:
+    service, _ = _service()
+    guild = _guild([], chunked=False)
+    guild.query_members = AsyncMock(
+        side_effect=[[_cached_person("Nova_DJ", UID)], RuntimeError("down")]
+    )
+    with _home(guild):
+        resolve = service.member_resolver()
+        assert await resolve("nova_dj") == UID
+        assert await resolve("sol") is None
+
+
+async def test_resolver_without_a_home_server_finds_nobody() -> None:
+    service, _ = _service()
+    with _home(None):
+        assert await service.member_resolver()("luna_dj") is None

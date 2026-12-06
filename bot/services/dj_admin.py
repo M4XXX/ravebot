@@ -11,6 +11,7 @@ written to Postgres; the Notion mirror follows in the background (changed()).
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -75,6 +76,8 @@ GUEST_ONLY_TEXT = "A Discord user name can be stored only for a guest DJ."
 ALREADY_DJ_NOT_LINKED_TEXT = "Saved. @{name} is already a DJ, so the guest was not linked."
 DJ_CHANGED_TEXT = "The DJ was changed meanwhile, so nothing was saved."
 _NAME_PATTERN = re.compile(r"[a-z0-9_.]{2,32}")
+# Most Discord member queries one member_resolver makes (a server not fully cached)
+MAX_MEMBER_QUERIES = 50
 
 
 def logo_error_text(exc: LogoError) -> str:
@@ -644,6 +647,36 @@ class DjAdminService:
         or the lookup failed (add_dj then saves a guest)."""
         member, _failed = await self._find_member(name)
         return int(member.id) if member is not None else None
+
+    def member_resolver(self) -> "Callable[[str], Awaitable[int | None]]":
+        """A member_id for many names (the DJ import): the account names of the home
+        server's member cache are read once (persons only, case ignored); a name not in
+        it is asked from Discord only when the member list is not fully cached, and at
+        most MAX_MEMBER_QUERIES times, after which it counts as no member."""
+        guild = home_guild(self._bot)
+        cached: dict[str, int] = {}
+        for member in (getattr(guild, "members", ()) or ()) if guild is not None else ():
+            raw = getattr(member, "name", None)
+            if isinstance(raw, str) and is_person(member):
+                cached.setdefault(raw.lower(), int(member.id))
+        can_query = guild is not None and getattr(guild, "chunked", False) is not True
+        left = MAX_MEMBER_QUERIES
+
+        async def resolve(name: str) -> int | None:
+            nonlocal left
+            if name in cached:
+                return cached[name]
+            if not can_query or left <= 0:
+                return None
+            left -= 1
+            try:
+                member = await find_member_by_username(guild, name)
+            except Exception:
+                logger.warning("Could not look up a Discord user name", exc_info=True)
+                return None
+            return int(member.id) if member is not None else None
+
+        return resolve
 
     async def _find_member(self, name: str) -> tuple[Any, bool]:
         """(The member of the home server with this account name or None, lookup failed).

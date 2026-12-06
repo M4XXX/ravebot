@@ -82,7 +82,9 @@ def _service(
     dj_admin.edit_dj = AsyncMock(
         return_value=DjResult(True, "Saved.", changes=(("name", "a", "b"),))
     )
-    dj_admin.member_id = AsyncMock(side_effect=lambda name: members.get(name))
+    resolver = AsyncMock(side_effect=lambda name: members.get(name))
+    dj_admin.member_resolver = MagicMock(return_value=resolver)
+    dj_admin.resolver = resolver
     db = _Db(rows)
     service = DjTransferService(ctx, dj_admin, store)
     return service, ctx, dj_admin, db
@@ -147,7 +149,8 @@ async def test_file_guest_with_the_name_of_a_member_dj_is_a_collision(patched) -
     collision = preview.collisions[0]
     assert collision.matched_on == ("Discord user name",)
     assert collision.can_overwrite and collision.existing[0]["discord_user_id"] == MEMBER
-    dj_admin.member_id.assert_awaited_once_with("luna_dj")
+    dj_admin.resolver.assert_awaited_once_with("luna_dj")
+    dj_admin.member_resolver.assert_called_once_with()
 
 
 async def test_file_guest_with_the_name_of_a_member_who_is_no_dj_is_new(patched) -> None:
@@ -164,7 +167,7 @@ async def test_no_member_lookup_without_member_djs(patched) -> None:
     patched(db)
     preview = await service.prepare(_file(_row(-9, "Luna", discord_name="luna_dj")))
     assert [d.name for d in preview.new] == ["Luna"]
-    dj_admin.member_id.assert_not_awaited()
+    dj_admin.resolver.assert_not_awaited()
 
 
 async def test_file_dj_matching_two_existing_djs_cannot_be_overwritten(patched) -> None:
@@ -462,6 +465,27 @@ async def test_edit_refused_as_changed_inside_the_lock_is_changed_since_the_prev
     assert result.failed == [] and result.overwritten == []
 
 
+async def test_dj_deleted_before_the_locked_write_is_changed_since_the_preview(
+    patched,
+) -> None:
+    from bot.services.dj_admin import UNKNOWN_DJ
+
+    service, _, dj_admin, _, preview, _ = await _prepared(
+        [_row(MEMBER, "Mira")], [_row(MEMBER, "Mira 2")], patched
+    )
+    dj_admin.edit_dj.return_value = DjResult(False, UNKNOWN_DJ)
+    result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.changed == ["Mira 2"] and result.failed == []
+
+
+async def test_identity_diff_shows_the_stored_name_as_stored(patched) -> None:
+    service, _, _, db = _service([_row(-1, "Mira", discord_name="Mira_Guest")])
+    patched(db)
+    preview = await service.prepare(_file(_row(MEMBER, "Mira", vrchat_name="VR")))
+    identity = {d.label: d for d in preview.collisions[0].diffs}["Discord identity"]
+    assert identity.old == "guest, Discord user name Mira_Guest"
+
+
 async def test_new_dj_taken_meanwhile_is_reported(patched) -> None:
     service, _, dj_admin, db, preview, _ = await _prepared([], [_row(-3, "Nova")], patched)
     db.rows.append(_row(-1, "nova"))
@@ -732,3 +756,33 @@ async def test_a_plain_overwrite_gives_no_note_but_warnings_are_kept(patched) ->
     )
     result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
     assert result.notes == ["Mira 2: The link has no https."]
+
+
+# --- member lookups of a big file: cache first, few Discord queries ---
+
+
+def _real_service(rows: list[dict]):
+    from bot.services import dj_admin as admin_mod
+    from bot.services.dj_admin import DjAdminService
+
+    ctx = make_real_ctx(db=MagicMock())
+    dj_admin = DjAdminService(ctx, MagicMock())
+    return DjTransferService(ctx, dj_admin), _Db(rows), admin_mod
+
+
+@pytest.mark.parametrize("chunked", [True, False])
+async def test_a_500_guest_file_makes_no_discord_query_per_guest(patched, chunked) -> None:
+    service, db, admin_mod = _real_service([_row(MEMBER, "Luna")])
+    patched(db)
+    member = MagicMock(id=MEMBER, bot=False, discriminator="0")
+    member.name = "Luna_DJ"  # MagicMock(name=...) would only name the mock
+    guild = MagicMock(
+        members=[member], chunked=chunked, query_members=AsyncMock(return_value=[])
+    )
+    guests = [_row(-10 - i, f"Guest {i}", discord_name=f"guest_{i}") for i in range(499)]
+    guests.append(_row(-9, "Luna New", discord_name="luna_dj"))
+    with patch.object(admin_mod, "home_guild", new=MagicMock(return_value=guild)):
+        preview = await service.prepare(_file(*guests))
+    assert len(preview.new) == 499
+    assert [c.existing[0]["discord_user_id"] for c in preview.collisions] == [MEMBER]
+    assert guild.query_members.await_count == (0 if chunked else 50)

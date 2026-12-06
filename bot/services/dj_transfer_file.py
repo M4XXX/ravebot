@@ -382,7 +382,7 @@ async def parse_file(data: bytes) -> ParsedFile:
             continue
         logo_bytes += len(image)
         if logo_bytes > MAX_TOTAL_LOGOS:
-            raise FileRefusal(texts.DJ_FILE_TOO_LARGE)
+            raise FileRefusal(texts.DJ_FILE_LOGOS_TOO_LARGE)
         djs.append(FileDj(
             ref=dj.ref, name=dj.name, vrchat=dj.vrchat, link=dj.link, alt_link=dj.alt_link,
             discord_id=dj.discord_id, discord_name=dj.discord_name, logo=image,

@@ -477,7 +477,7 @@ def test_total_logo_limit_is_200_mib():
 async def test_processed_logos_above_the_total_limit_refuse_the_file(monkeypatch):
     data, logos = _logo_file(3)
     monkeypatch.setattr(mod, "MAX_TOTAL_LOGOS", sum(len(x) for x in logos) - 1)
-    assert await _refused(data) == texts.DJ_FILE_TOO_LARGE
+    assert await _refused(data) == texts.DJ_FILE_LOGOS_TOO_LARGE
 
 
 async def test_processed_logos_at_the_total_limit_still_parse(monkeypatch):
@@ -485,3 +485,7 @@ async def test_processed_logos_at_the_total_limit_still_parse(monkeypatch):
     monkeypatch.setattr(mod, "MAX_TOTAL_LOGOS", sum(len(x) for x in logos))
     parsed = await parse_file(data)
     assert [dj.logo for dj in parsed.djs] == logos
+
+
+def test_logos_too_large_text():
+    assert texts.DJ_FILE_LOGOS_TOO_LARGE == "The logos in this file are too large together."

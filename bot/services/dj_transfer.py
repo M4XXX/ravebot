@@ -25,7 +25,7 @@ import logging
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +33,7 @@ from bot import maintenance
 from bot.backup.export import write_safety_export
 from bot.db.djs import get_all_dj_rows, get_dj_match_row, get_dj_match_rows, get_logo_image
 from bot.results import Change
-from bot.services.dj_admin import DJ_CHANGED_TEXT, NOT_READY
+from bot.services.dj_admin import DJ_CHANGED_TEXT, NOT_READY, UNKNOWN_DJ
 from bot.services.dj_fingerprint import dj_fingerprint
 from bot.services.dj_transfer_file import (
     FileDj,
@@ -234,8 +234,7 @@ def _diffs(dj: FileDj, row: dict) -> list[FieldDiff]:
         "Logo", "logo" if old_hash else None, "logo" if dj.logo else None,
         old_hash != _md5(dj.logo),
     ))
-    stored = row.get("discord_name")
-    old_identity = identity_text(int(row["discord_user_id"]), stored.lower() if stored else None)
+    old_identity = _row_identity(row)
     new_identity = _file_identity(dj)
     out.append(FieldDiff(
         "Discord identity", old_identity, new_identity, old_identity != new_identity,
@@ -254,15 +253,19 @@ class DjTransferService:
         self._djs = dj_admin
         self.store = store if store is not None else PreviewStore()
 
-    async def _member_id(self, dj: FileDj, rows: Sequence[dict]) -> int | None:
+    async def _member_id(
+        self, dj: FileDj, rows: Sequence[dict], resolve: Callable[[str], Awaitable[int | None]]
+    ) -> int | None:
         """The member a file guest's Discord user name belongs to, when a member DJ could
         be that member (add_dj would add the guest as that member and refuse a member
-        who is already a DJ). No lookup without a member DJ."""
+        who is already a DJ). No lookup without a member DJ. ``resolve`` is one
+        DjAdminService.member_resolver per preview or apply (member cache first, few
+        Discord queries)."""
         if dj.discord_id is not None or dj.discord_name is None:
             return None
         if not any(int(r["discord_user_id"]) > 0 for r in rows):
             return None
-        return await self._djs.member_id(dj.discord_name)
+        return await resolve(dj.discord_name)
 
     # --- export ---
 
@@ -296,8 +299,9 @@ class DjTransferService:
         new: list[FileDj] = []
         collisions: list[Collision] = []
         identical: list[Identical] = []
+        resolve = self._djs.member_resolver()
         for dj in parsed.djs:
-            existing, matched_on = _matches(dj, rows, await self._member_id(dj, rows))
+            existing, matched_on = _matches(dj, rows, await self._member_id(dj, rows, resolve))
             if not existing:
                 new.append(dj)
                 continue
@@ -373,6 +377,7 @@ class DjTransferService:
         changed: list[str] = []
         notes: list[str] = []
         linked: list[str] = []
+        resolve = self._djs.member_resolver()
         work: list[tuple[int, FileDj | Collision]] = [(int(d.ref), d) for d in preview.new]
         work += [(int(c.ref), c) for c in chosen]
         for _, item in sorted(work, key=lambda pair: pair[0]):
@@ -382,7 +387,9 @@ class DjTransferService:
                 if isinstance(item, Collision):
                     outcome, message, extra = await self._overwrite(item, admin_name)
                 else:
-                    outcome, message, extra = await self._add(item, current, admin_name)
+                    outcome, message, extra = await self._add(
+                        item, current, admin_name, resolve
+                    )
             except Exception:
                 logger.exception("Importing DJ entry %s failed", dj.ref)
                 outcome, message = "failed", texts.DJ_IMPORT_DJ_FAILED
@@ -417,9 +424,10 @@ class DjTransferService:
         )
 
     async def _add(
-        self, dj: FileDj, current: Sequence[dict], admin_name: str
+        self, dj: FileDj, current: Sequence[dict], admin_name: str,
+        resolve: Callable[[str], Awaitable[int | None]],
     ) -> tuple[str, str, list[str]]:
-        existing, _ = _matches(dj, current, await self._member_id(dj, current))
+        existing, _ = _matches(dj, current, await self._member_id(dj, current, resolve))
         if existing:
             return "changed", "", []
         result = await self._djs.add_dj(
@@ -467,7 +475,7 @@ class DjTransferService:
             return "overwritten", result.message, _warnings(dj.name, result)
         if result.message == NOTHING_TO_CHANGE:
             return "skipped", result.message, []
-        if result.message == DJ_CHANGED_TEXT:  # changed after the check above
+        if result.message in (DJ_CHANGED_TEXT, UNKNOWN_DJ):  # changed or deleted since
             return "changed", "", []
         return "failed", result.message, []
 
