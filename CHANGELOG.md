@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - History page: owner entries show only the name Owner, without a second Owner tag
 - DJ import: a guest in the file whose Discord user name belongs to a member who is already a DJ is a collision with that DJ instead of a new DJ that fails on import
 - DJ import: Use new checks the DJ again in the same database transaction as the write, so an edit made a moment before is never overwritten
+- DJ import: a file whose processed logos take more than 200 MB together is refused as too large
 
 ## [1.5.0-rc1] - 2026-12-06
 

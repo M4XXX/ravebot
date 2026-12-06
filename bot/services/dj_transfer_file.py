@@ -13,10 +13,11 @@ The file is a ZIP (deflated) with two kinds of entries:
 
 ``parse_file`` never extracts anything to disk. It reads only ``djs.json`` and the logo
 entries a DJ refers to, refuses a file above ``MAX_DJ_FILE`` bytes, more than
-``MAX_DJS`` DJs, or entries that unpack to more than ``MAX_UNPACKED`` bytes (checked on
-the declared sizes and again while reading). Every DJ passes the same checks as a DJ
-added by hand; a DJ that fails one, or appears twice in the file, is rejected with the
-reason and the others still parse.
+``MAX_DJS`` DJs, entries that unpack to more than ``MAX_UNPACKED`` bytes (checked on the
+declared sizes and again while reading), or processed logos above ``MAX_TOTAL_LOGOS``
+bytes together. Every DJ passes the same checks as a DJ added by hand; a DJ that fails
+one, or appears twice in the file, is rejected with the reason and the others still
+parse.
 """
 import asyncio
 import io
@@ -46,6 +47,9 @@ VERSION = 1
 MAX_DJ_FILE = 100 * 1024 * 1024
 MAX_DJS = 500
 MAX_UNPACKED = 256 * 1024 * 1024
+# Most bytes all processed logos of one file may take together: they stay in memory with
+# the preview (up to MAX_PREVIEWS of them), so a file is refused as a whole beyond this.
+MAX_TOTAL_LOGOS = 200 * 1024 * 1024
 # Most bytes djs.json may unpack to: 500 DJs fit well under 1 MiB, and json.loads of a
 # much larger document would build a huge object graph before MAX_DJS is checked.
 MAX_DJ_JSON = 4 * 1024 * 1024
@@ -366,6 +370,7 @@ async def parse_file(data: bytes) -> ParsedFile:
         del checked[index]
         rejected[index] = Rejected(_label(entries[index], str(index + 1)), reason)
     djs: list[FileDj] = []
+    logo_bytes = 0
     for index, (dj, path) in checked.items():
         if path is None:
             djs.append(dj)
@@ -375,6 +380,9 @@ async def parse_file(data: bytes) -> ParsedFile:
         except _Bad as exc:
             rejected[index] = Rejected(_label(entries[index], dj.ref), str(exc))
             continue
+        logo_bytes += len(image)
+        if logo_bytes > MAX_TOTAL_LOGOS:
+            raise FileRefusal(texts.DJ_FILE_TOO_LARGE)
         djs.append(FileDj(
             ref=dj.ref, name=dj.name, vrchat=dj.vrchat, link=dj.link, alt_link=dj.alt_link,
             discord_id=dj.discord_id, discord_name=dj.discord_name, logo=image,
