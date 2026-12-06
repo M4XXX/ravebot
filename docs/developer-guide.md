@@ -476,6 +476,40 @@ How to add an action:
 3. Add a test that the action writes one entry (and none on a refusal or no-op): for a route, a case in `tests/web/test_history_recording.py`.
 4. Run `tests/test_history_coverage.py`. A missing key, a missing record call or a stale exempt entry fails it.
 
+### DJ transfer
+
+DJ export and import on the admin page (Data and backup card "Transfer DJs"). An import adds and overwrites DJ profiles; it is not a restore and never deletes a DJ or touches events or bookings. Spec: `docs/superpowers/specs/2026-12-06-dj-transfer-design.md`.
+
+File format (`bot/services/dj_transfer_file.py`): a deflated ZIP with `djs.json` (UTF-8, a leading BOM is accepted) and `logos/<n>.png`. `djs.json` is `{"format": "ravebot-djs", "version": 1, "djs": [...]}`; each DJ is `{"name", "vrchat", "link", "alt_link", "discord_id", "discord_name", "logo"}`, where `discord_id` is a member's ID as a string (null for a guest), `discord_name` the stored user name of a guest (null for a member) and `logo` the entry path `logos/<n>.png` (n = position in the list from 1) or null. Internal guest IDs, bookings, onboarding state, the automatic booking switch and Notion data are never written.
+
+Modules:
+- `bot/services/dj_transfer_file.py`: `build_export(rows, logos)` and `parse_file(data)` (async). The parser never extracts to disk and reads only `djs.json` and the logos a DJ refers to. Limits: `MAX_DJ_FILE` (100 MiB upload), `MAX_DJS` (500), `MAX_UNPACKED` (256 MiB, checked on the declared sizes and again while reading), `MAX_DJ_JSON` (4 MiB, so `json.loads` never sees a huge document) and `MAX_ENTRIES`. A file that is not a ZIP, a database backup (gzip), another format or a newer version raises `FileRefusal` for the whole file. Each DJ passes the hand-add checks (`dj_validation`, `parse_discord_id`, `normalize_discord_name`, `process_logo_async`); a failing DJ or a duplicate inside the file (same name ignoring case, Discord ID or user name) becomes a `Rejected(label, reason)`, the others still parse into `FileDj` values (`ref` = position as a string).
+- `bot/services/dj_transfer.py`: `DjTransferService` (`ctx.dj_transfer_service`, built in `bot/main.py` after `dj_admin_service`) with `export(ids)`, `prepare(data)` and `apply(token, choices, admin_name=)`, plus `PreviewStore`.
+- `bot/web/dj_transfer_routes.py` and `bot/web/dj_transfer_page.py` (registered from `create_app`; `AdminPageService.transfer`): `GET/POST /djs/export`, `GET/POST /djs/import`, `POST /djs/import/apply`, `GET /djs/import/logo/{token}/{ref}` (a file logo from the held preview, `peek` does not consume it) and `GET /djs/logo/{dj_id}`. `/djs/import` is in `UPLOAD_PATHS` with the body limit `MAX_DJ_UPLOAD` (`MAX_DJ_FILE` plus 64 KiB); the export and apply forms use `MAX_DJ_FORM` (64 KiB). The export and the logo routes only read and answer during maintenance; upload and apply are refused then. Only `choice_<ref>=use` reaches the service; anything else keeps the old DJ.
+- `bot/backup/restore.py` refuses a file starting with the ZIP magic (`DJ_FILE_MAGIC`) with `texts.IMPORT_IS_DJ_FILE` before claiming maintenance.
+
+Identity and collisions:
+- A file DJ collides with every existing DJ that shares the Discord ID, the stored Discord user name (case ignored) or the DJ name (`clean_text` and case ignored, as `dj_name_exists`). One match is a collision with Keep old (default) or Use new; two matches can only be kept (`can_overwrite=False`), since overwriting either would leave a duplicate. One match with no differing profile field is `Identical` and needs no decision, so a repeated import of the same file changes nothing.
+- An overwrite never changes identity: a member keeps their Discord ID and a guest their guest ID. The Discord identity row of the comparison is informational (`FieldDiff.info`), except when a guest is overwritten by a file guest, where the stored Discord user name is overwritten like the other fields. Empty file values clear the stored value; a missing file logo clears the stored logo.
+- A file Discord ID is used to match and to add new DJs; it is not checked against the server (same as the add path).
+
+Apply:
+- Order: no database, maintenance (its text), `maintenance.try_claim("dj import")` (`OPERATION_BUSY`), then `store.pop(token)` inside the claim, so a busy refusal keeps the preview and a double submit cannot apply it twice. Nothing to apply (no new DJ, no Use new) returns `DJ_IMPORT_NOTHING` without a safety export.
+- Then `write_safety_export(db, "before-dj-import")` (a failure stops the import with `DJ_IMPORT_SAFETY_FAILED`), and every new DJ and chosen collision in file order, each on its own. One failing DJ is reported and the loop goes on.
+- Stale preview: each collision stores a fingerprint (sha256 over the matched rows' profile and logo md5). At apply the row is reloaded with `get_dj_match_row` right before its edit; a different fingerprint reports the DJ as changed since the preview. New DJs are matched again against the rows read after the safety export.
+- Why through `DjAdminService`: adds and overwrites call `add_dj` and `edit_dj`, so validation, the duplicate checks under the service lock, Notion sync and guest linking are the same as a hand add or edit and cannot drift apart. `notify=False` skips their per-call admin log note, so the import writes one summary note (`LOG_DJ_IMPORT_TITLE`) instead of one per DJ. `clear_logo=True` removes a stored logo (and resets its Notion sync state) for a file DJ without a logo; "no new logo" and "clear the logo" are different, and every caller can use it. `DjResult.linked` is set when an edit linked a guest to a server member; the import lists those DJs (`ImportResult.linked`) and the result page explains the link only then.
+- `ImportResult`: `added`, `overwritten`, `skipped` with `skip_reasons` ((name, reason) pairs: identical, kept old, nothing to change), `failed` (name, reason), `changed`, `notes` (link messages and DJ service warnings), `linked` and `change`.
+
+Preview store (`PreviewStore`): in memory only, keyed by a random `secrets.token_urlsafe(16)` token, kept `PREVIEW_TTL_SECONDS` (30 minutes), at most `MAX_PREVIEWS` (2, the oldest evicted), single use (`pop`). A restart drops it; the owner uploads again.
+
+History and rights:
+- History keys (`bot/services/history_actions.py`, area DJs): `web:POST /djs/export` (exempt, read only), `web:POST /djs/import` (exempt, preview only) and `web:POST /djs/import/apply` (recorded). The apply records one entry "imported DJs from a file: A added, O overwritten, S skipped" with count A + O, and none when nothing was added or overwritten. The GET routes are not in the registry.
+- No admin right: the feature exists only on the admin page, which is owner only (one page password with full control, see Admin rights). There is no slash command and no button, so `RIGHTS` and `BUTTON_RIGHTS` stay unchanged and `tests/test_admin_rights_coverage.py` passes as before. A future Discord command or button for it needs a right like any other.
+
+Extending the file: add the field to `build_export` and `parse_file` and bump `VERSION`. `parse_file` accepts only `version == VERSION` today (anything else is refused with `DJ_FILE_BAD_VERSION`, so an older bot refuses a newer file instead of dropping data); with the bump, change that check to keep reading every older version, where a missing new field keeps its old meaning, and add a test with a version 1 file. Keep the limits and the "only the expected entries" rule.
+
+Tests: `tests/services/test_dj_transfer_file.py`, `tests/services/test_dj_transfer.py`, `tests/web/test_dj_transfer_routes.py`, `tests/pg/test_dj_transfer.py` and `tests/pg/test_dj_logo_clear.py`.
+
 ## 5. Manual Docker Build & Release
 
 Releases are built by GitHub Actions (see [section 7](#7-automated-releases)). Build by hand only for a fork or a quick test.
