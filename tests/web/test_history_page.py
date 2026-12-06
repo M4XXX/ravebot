@@ -218,7 +218,7 @@ def test_row_shows_zone_actor_tag_summary_values_and_count() -> None:
     data = HistoryPageData(
         [
             _entry(
-                2, actor_kind="owner", actor_name="Boss", area="Backup",
+                2, actor_kind="owner", actor_name="Owner", area="Backup",
                 old_value="a", new_value="b", count=3,
                 at=datetime.datetime(2026, 7, 1, 22, 30, tzinfo=UTC),
             ),
@@ -229,7 +229,8 @@ def test_row_shows_zone_actor_tag_summary_values_and_count() -> None:
     html = render_history_rows(data)
     assert "2026-07-02 00:30" in html  # summer time, UTC+2
     assert "2026-12-05 11:30" in html  # winter time, UTC+1
-    assert "Boss" in html and html.count("Owner") == 1
+    # the owner is named "Owner"; no extra tag repeats it
+    assert html.count("Owner") == 1 and "<strong>Owner</strong>" in html
     assert "Backup" in html and "Poster" in html
     assert "from a to b" in html and "3 items" in html
     assert "from " not in html.split("Changed thing 1")[1]

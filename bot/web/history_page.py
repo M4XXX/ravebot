@@ -24,7 +24,6 @@ _ROW = "border-bottom:1px solid #ffffff14;padding:8px 0;overflow-wrap:anywhere"
 
 def _row(entry: Entry) -> str:
     when = entry.at.astimezone(get_timezone()).strftime("%Y-%m-%d %H:%M")
-    owner = f'<span style="{_TAG}">Owner</span>' if entry.actor_kind == "owner" else ""
     detail = ""
     old, new = entry.old_value, entry.new_value
     if old is not None and new is not None:
@@ -38,7 +37,7 @@ def _row(entry: Entry) -> str:
     return (
         f'<div class="hrow" style="{_ROW}">'
         f'<span class="muted">{_e(when)}</span> <strong>{_e(entry.actor_name)}</strong> '
-        f'{owner}<span style="{_TAG}">{_e(entry.area)}</span>{_e(entry.summary)}{detail}</div>'
+        f'<span style="{_TAG}">{_e(entry.area)}</span>{_e(entry.summary)}{detail}</div>'
     )
 
 
