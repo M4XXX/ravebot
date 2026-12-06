@@ -795,3 +795,61 @@ async def test_edit_unchanged_name_of_a_guest_whose_member_is_a_dj_saves_unlinke
     fns["convert_guest"].assert_awaited_once_with(ctx.db, -4, UID)
     fns["sync_dj"].assert_awaited_once_with(ctx, -4)
     ctx.log_service.log_attention.assert_awaited_once()  # the note of the event poll
+
+
+async def test_add_dj_notify_false_skips_the_log_note() -> None:
+    service, ctx = _service()
+    with _Patched() as fns:
+        result = await service.add_dj(
+            admin_name="Admin", name="DJ Testa", link="twitch.tv/testa", notify=False
+        )
+    assert result.ok
+    fns["insert_dj"].assert_awaited_once()
+    ctx.log_service.log_dj_list_change.assert_not_awaited()
+
+
+async def test_edit_dj_notify_false_skips_the_log_note() -> None:
+    service, ctx = _service()
+    ctx.management_lineup_service = MagicMock()
+    update = AsyncMock(return_value=True)
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"vrchat": "Mira"}, notify=False
+        )
+    assert result.ok
+    update.assert_awaited_once()
+    ctx.log_service.log_dj_list_change.assert_not_awaited()
+
+
+async def test_edit_dj_clear_logo_removes_the_logo() -> None:
+    service, ctx = _service()
+    ctx.management_lineup_service = MagicMock()
+    update = AsyncMock(return_value=True)
+    row = {**ROW, "has_logo": True}
+    with _Patched(get_dj_row=AsyncMock(return_value=row), update_dj_fields=update) as fns:
+        result = await service.edit_dj(admin_name="A", dj_id=-1, fields={}, clear_logo=True)
+    assert result.ok
+    assert update.call_args.kwargs == {"logo_image": None}
+    assert ("logo", None, None) in result.changes
+    fns["sync_dj"].assert_awaited_once()
+
+
+async def test_edit_dj_clear_logo_without_logo_is_nothing_to_change() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    with _Patched(get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=update):
+        result = await service.edit_dj(admin_name="A", dj_id=-1, fields={}, clear_logo=True)
+    assert not result.ok and result.message == "Nothing to change."
+    update.assert_not_awaited()
+
+
+async def test_edit_dj_logo_and_clear_logo_together_is_refused() -> None:
+    service, _ = _service()
+    update = AsyncMock(return_value=True)
+    row = {**ROW, "has_logo": True}
+    with _Patched(get_dj_row=AsyncMock(return_value=row), update_dj_fields=update):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"vrchat": "Mira"}, logo=_png(), clear_logo=True
+        )
+    assert not result.ok and "logo" in result.message.lower()
+    update.assert_not_awaited()

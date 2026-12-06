@@ -138,7 +138,7 @@ def _changes(row: dict, updates: dict[str, object]) -> tuple[tuple[str, object, 
     for column, label in _FIELD_LABELS.items():
         if column in updates and updates[column] != row.get(column):
             out.append((label, row.get(column), updates[column]))
-    if "logo_image" in updates:
+    if "logo_image" in updates and (updates["logo_image"] is not None or row.get("has_logo")):
         out.append(("logo", None, None))
     return tuple(out)
 
@@ -225,10 +225,12 @@ class DjAdminService:
         discord_id: int | None = None,
         logo: bytes | None = None,
         discord_name: str | None = None,
+        notify: bool = True,
     ) -> DjResult:
         """Add a DJ. With ``discord_name`` (never together with ``discord_id``) a member of
         the server with that name is added with their ID; otherwise the DJ is a guest that
-        keeps the name (linked when the member joins)."""
+        keeps the name (linked when the member joins). ``notify=False`` skips the admin log
+        note."""
         db = self._ctx.db
         if db is None:
             return DjResult(False, NOT_READY)
@@ -288,7 +290,8 @@ class DjAdminService:
             except asyncpg.UniqueViolationError as exc:
                 return DjResult(False, _duplicate_text(exc, clean_name, stored_name))
         await sync_dj(self._ctx, dj_id)
-        await self._log(admin_name, "added", clean_name)
+        if notify:
+            await self._log(admin_name, "added", clean_name)
         what = "guest DJ" if is_guest(dj_id) else "DJ"
         return DjResult(True, f"Added the {what} {clean_name}.", warnings, dj_name=clean_name)
 
@@ -301,8 +304,13 @@ class DjAdminService:
         dj_id: int,
         fields: dict[str, str | None],
         logo: bytes | None = None,
+        clear_logo: bool = False,
+        notify: bool = True,
     ) -> DjResult:
         """Change the given fields. Keys: name, link, alt_link, vrchat, discord_name.
+
+        ``clear_logo`` removes the stored logo (not together with ``logo``); ``notify=False``
+        skips the admin log note.
 
         An empty alt_link, vrchat or discord_name clears it; name and link cannot be empty.
         discord_name is only for a guest, and not for a name of a member of the server.
@@ -313,6 +321,8 @@ class DjAdminService:
         row = await get_dj_row(db, dj_id)
         if row is None:
             return DjResult(False, UNKNOWN_DJ)
+        if clear_logo and logo:
+            return DjResult(False, "Give a new logo or clear it, not both.")
         updates: dict[str, object] = {}
         warnings: tuple[str, ...] = ()
         link_to: Any = None  # the member a guest's new Discord user name belongs to
@@ -358,6 +368,8 @@ class DjAdminService:
             return DjResult(False, err)
         if image is not None:
             updates["logo_image"] = image
+        elif clear_logo and row.get("has_logo"):
+            updates["logo_image"] = None
         if not updates:
             return DjResult(False, "Nothing to change.")
         changes = _changes(row, updates)
@@ -400,7 +412,8 @@ class DjAdminService:
             if relinked:
                 fresh = await get_dj_row(db, int(relink.id))
                 name = fresh["dj_name"] if fresh is not None else row["dj_name"]
-                await self._log(admin_name, "edited", name)
+                if notify:
+                    await self._log(admin_name, "edited", name)
                 return DjResult(
                     True, f"Saved {name} and linked the guest to @{username}.", warnings,
                     dj_name=name, changes=changes,
@@ -408,7 +421,8 @@ class DjAdminService:
         final_id = int(link_to.id) if linked and link_to is not None else dj_id
         fresh = await get_dj_row(db, final_id)
         name = fresh["dj_name"] if fresh is not None else row["dj_name"]
-        await self._log(admin_name, "edited", name)
+        if notify:
+            await self._log(admin_name, "edited", name)
         if linked:
             await self._after_link(dj_id, final_id, name, str(updates["discord_name"]))
             return DjResult(
