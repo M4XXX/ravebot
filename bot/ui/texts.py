@@ -647,6 +647,49 @@ DJ_FILE_TOO_MANY = (
 DJ_FILE_TOO_LARGE = (
     "This file is larger than the bot reads from a DJ export. Nothing was changed."
 )
+DJ_IMPORT_EXPIRED = (
+    "This import preview has expired or was already used. Upload the file again. "
+    "Nothing was changed."
+)
+DJ_IMPORT_SAFETY_FAILED = (
+    "The safety backup could not be written, so the DJ import was not started. "
+    "Nothing was changed."
+)
+DJ_IMPORT_NOTHING = (
+    "There was nothing to import: no new DJs and no collision set to Use new. "
+    "Nothing was changed."
+)
+DJ_IMPORT_FAILED = "The DJ import failed before any DJ was written. Nothing was changed."
+DJ_IMPORT_DJ_FAILED = "The database could not be updated for this DJ."
+LOG_DJ_IMPORT_TITLE = "DJs imported"
+
+
+def _dj_import_counts(added: int, overwritten: int, skipped: int, failed: int, changed: int) -> str:
+    text = f"{added} added, {overwritten} overwritten, {skipped} skipped"
+    if failed:
+        text += f", {failed} failed"
+    if changed:
+        text += f", {changed} changed since the preview"
+    return text
+
+
+DJ_IMPORT_DONE = "The DJ import is done: {counts}."
+
+
+def dj_import_done(added: int, overwritten: int, skipped: int, failed: int, changed: int) -> str:
+    """The result message of a DJ import (DJ_IMPORT_DONE with the counts)."""
+    counts = _dj_import_counts(added, overwritten, skipped, failed, changed)
+    return DJ_IMPORT_DONE.format(counts=counts)
+
+
+def log_dj_import_text(
+    admin: str, added: int, overwritten: int, skipped: int, failed: int, changed: int
+) -> str:
+    """The one admin log note of a DJ import (admin already escaped)."""
+    counts = _dj_import_counts(added, overwritten, skipped, failed, changed)
+    return f"{admin} imported DJs from a file: {counts}."
+
+
 IMPORT_RIGHTS_RESET = (
     "The admin rights were reset to all on by the restore. Review them on the Admins page."
 )

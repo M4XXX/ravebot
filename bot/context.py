@@ -154,6 +154,8 @@ class BotContext:
     reminders_service: "Any | None" = None
     admin_booking_service: "Any | None" = None
     dj_admin_service: "Any | None" = None
+    # DjTransferService: DJ export and import (bot/services/dj_transfer.py).
+    dj_transfer_service: "Any | None" = None
     event_cancel_service: "Any | None" = None
     # ScheduleService: schedule rules, defaults and per-event genre/location/note.
     schedule_service: "Any | None" = None
