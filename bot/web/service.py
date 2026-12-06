@@ -170,6 +170,7 @@ _OPERATIONS = {
     "upgrade": "The import from Notion is running.",
     "rebuild": "A rebuild from Notion is running.",
     "import": "A backup import is running.",
+    "dj import": "A DJ import is running.",
 }
 
 
