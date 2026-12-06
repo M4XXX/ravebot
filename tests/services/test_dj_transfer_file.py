@@ -170,7 +170,41 @@ async def test_version_2_is_refused():
 async def test_version_true_is_refused():
     doc = _doc([_dj()])
     doc["version"] = True
-    assert await _refused(_zip(doc)) == texts.DJ_FILE_BAD_VERSION.format(version=True)
+    assert await _refused(_zip(doc)) == texts.DJ_FILE_BAD_VERSION.format(version="unknown")
+
+
+async def test_version_huge_list_is_not_shown():
+    doc = _doc([_dj()])
+    doc["version"] = list(range(10_000))
+    assert await _refused(_zip(doc)) == texts.DJ_FILE_BAD_VERSION.format(version="unknown")
+
+
+async def test_version_long_text_is_not_shown():
+    doc = _doc([_dj()])
+    doc["version"] = "v" * 500
+    assert await _refused(_zip(doc)) == texts.DJ_FILE_BAD_VERSION.format(version="unknown")
+
+
+async def test_djs_json_larger_than_its_limit_is_refused(monkeypatch):
+    monkeypatch.setattr(mod, "MAX_DJ_JSON", 1000)
+    djs = [{} for _ in range(2000)]  # tiny packed, large unpacked
+    assert await _refused(_zip(_doc(djs))) == texts.DJ_FILE_TOO_LARGE
+
+
+async def test_djs_json_under_its_limit_still_parses(monkeypatch):
+    monkeypatch.setattr(mod, "MAX_DJ_JSON", 1000)
+    parsed = await parse_file(_zip(_doc([_dj()])))
+    assert [dj.name for dj in parsed.djs] == ["Nova"]
+
+
+def test_djs_json_limit_fits_max_djs():
+    assert mod.MAX_DJ_JSON == 4 * 1024 * 1024
+
+
+async def test_djs_json_with_bom_is_accepted():
+    raw = b"\xef\xbb\xbf" + json.dumps(_doc([_dj()])).encode("utf-8")
+    parsed = await parse_file(_zip(raw))
+    assert [dj.name for dj in parsed.djs] == ["Nova"]
 
 
 async def test_djs_not_a_list_is_refused():

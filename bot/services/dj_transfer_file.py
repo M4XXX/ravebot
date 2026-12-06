@@ -2,8 +2,9 @@
 
 The file is a ZIP (deflated) with two kinds of entries:
 
-- ``djs.json`` (UTF-8): ``{"format": "ravebot-djs", "version": 1, "djs": [...]}``. Each
-  DJ is ``{"name", "vrchat", "link", "alt_link", "discord_id", "discord_name", "logo"}``:
+- ``djs.json`` (UTF-8, a leading BOM is accepted, at most ``MAX_DJ_JSON`` bytes):
+  ``{"format": "ravebot-djs", "version": 1, "djs": [...]}``.
+  Each DJ is ``{"name", "vrchat", "link", "alt_link", "discord_id", "discord_name", "logo"}``:
   ``discord_id`` is the member's Discord ID as a string (null for a guest),
   ``discord_name`` the stored Discord user name of a guest (null for a member) and
   ``logo`` the entry path of the DJ's logo (``"logos/<n>.png"``, n = position in the
@@ -45,6 +46,9 @@ VERSION = 1
 MAX_DJ_FILE = 100 * 1024 * 1024
 MAX_DJS = 500
 MAX_UNPACKED = 256 * 1024 * 1024
+# Most bytes djs.json may unpack to: 500 DJs fit well under 1 MiB, and json.loads of a
+# much larger document would build a huge object graph before MAX_DJS is checked.
+MAX_DJ_JSON = 4 * 1024 * 1024
 # Most entries the ZIP directory may list (djs.json, one logo per DJ, some room for
 # entries other tools add); checked before the directory is parsed.
 MAX_ENTRIES = 2 * MAX_DJS + 64
@@ -193,7 +197,12 @@ def _load(document: Any) -> list[Any]:
         raise FileRefusal(texts.DJ_FILE_NOT_DJ_EXPORT)
     version = document.get("version")
     if isinstance(version, bool) or version != VERSION:
-        shown = str(version)[:20]
+        shown = (
+            str(version)
+            if (isinstance(version, int) and not isinstance(version, bool) and abs(version) < 10**9)
+            or (isinstance(version, str) and len(version) <= 20)
+            else "unknown"
+        )
         raise FileRefusal(texts.DJ_FILE_BAD_VERSION.format(version=shown))
     djs = document.get("djs")
     if not isinstance(djs, list):
@@ -223,11 +232,11 @@ def _read(data: bytes) -> tuple[list[Any], dict[str, object]]:
             if JSON_ENTRY not in wanted:
                 raise FileRefusal(texts.DJ_FILE_NOT_DJ_EXPORT)
             reader = _Reader(zf)
-            raw = reader.read(wanted[JSON_ENTRY][0], MAX_UNPACKED)
+            raw = reader.read(wanted[JSON_ENTRY][0], MAX_DJ_JSON)
             if raw is None:
                 raise FileRefusal(texts.DJ_FILE_TOO_LARGE)
             try:
-                document = json.loads(raw.decode("utf-8"))
+                document = json.loads(raw.decode("utf-8-sig"))
             except (ValueError, RecursionError):
                 raise FileRefusal(texts.DJ_FILE_UNREADABLE) from None
             del raw
