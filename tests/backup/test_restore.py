@@ -126,3 +126,24 @@ def test_only_known_older_revisions_count_as_older() -> None:
     assert not restore._is_older(order[-1], order[-1])
     assert not restore._is_older(order[-1], order[0])  # newer than the running one
     assert not restore._is_older("9999_future", order[-1])  # unknown
+
+
+async def test_restore_refuses_a_dj_export_file() -> None:
+    """A DJ export (a ZIP) given to the restore is refused before any other work."""
+    from bot.services.dj_transfer_file import build_export
+
+    row = {
+        "discord_user_id": -1, "dj_name": "DJ Testa", "vrchat_name": None,
+        "stream_url_primary": "https://twitch.tv/testa", "stream_url_backup": None,
+        "discord_name": None, "has_logo": False,
+    }
+    ctx = _ctx()
+    result = await restore.import_database(ctx, build_export([row], {}))
+    assert not result.ok and result.message == texts.IMPORT_IS_DJ_FILE
+    assert result.change is None
+    ctx.db.fetchval.assert_not_awaited()
+    assert ctx.maintenance is None
+    assert texts.IMPORT_IS_DJ_FILE == (
+        "This is a DJ export, not a database backup. Use Import DJs on the Data and backup "
+        "page. Nothing was changed."
+    )

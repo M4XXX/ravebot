@@ -170,6 +170,7 @@ _OPERATIONS = {
     "upgrade": "The import from Notion is running.",
     "rebuild": "A rebuild from Notion is running.",
     "import": "A backup import is running.",
+    "dj import": "A DJ import is running.",
 }
 
 
@@ -590,6 +591,13 @@ class AdminPageService:
         if self._ctx.dj_admin_service is None:
             raise RuntimeError("The DJ list service is not ready")
         return self._ctx.dj_admin_service
+
+    @property
+    def transfer(self) -> Any:
+        """The DJ export and import service (bot/services/dj_transfer.py)."""
+        if self._ctx.dj_transfer_service is None:
+            raise RuntimeError("The DJ transfer service is not ready")
+        return self._ctx.dj_transfer_service
 
     @property
     def schedule(self) -> Any:

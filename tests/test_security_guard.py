@@ -194,7 +194,11 @@ async def test_every_admin_page_route_needs_a_login() -> None:
 async def test_poster_routes_are_registered_and_need_a_login() -> None:
     async with _web_client() as (app, client):
         found = {
-            (route.method, route.resource.get_info().get("path"))
+            (
+                route.method,
+                route.resource.get_info().get("path")
+                or route.resource.get_info().get("formatter"),
+            )
             for route in app.router.routes()
         }
         wanted = {
@@ -226,6 +230,13 @@ async def test_poster_routes_are_registered_and_need_a_login() -> None:
             ("POST", "/admins/rights"),
             ("POST", "/admins/rights/reset"),
             ("POST", "/admins/rights/defaults"),
+            ("GET", "/djs/export"),
+            ("POST", "/djs/export"),
+            ("GET", "/djs/import"),
+            ("POST", "/djs/import"),
+            ("POST", "/djs/import/apply"),
+            ("GET", "/djs/import/logo/{token}/{ref}"),
+            ("GET", "/djs/logo/{dj_id}"),
         }
         assert wanted <= found
         for method, path in sorted(wanted):

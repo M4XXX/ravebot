@@ -151,6 +151,23 @@ class FakeEvents:
         return self._owner.result()
 
 
+class FakeTransfer:
+    """The DJ transfer service: apply answers like the real one (change only when written)."""
+
+    def __init__(self, owner: ChangeService) -> None:
+        from bot.services.dj_transfer import PreviewStore
+
+        self._owner = owner
+        self.store = PreviewStore()
+
+    async def apply(self, token: str, choices: Any, *, admin_name: str) -> Any:
+        from bot.services.dj_transfer import ImportResult
+
+        if not self._owner.ok:
+            return ImportResult(False, "Refused.")
+        return ImportResult(True, "Done.", added=["Mara"], change=self._owner.change)
+
+
 class ChangeService(FakeService, Recorder):
     """Every admin page write of the real service, answering with ``CHANGE``."""
 
@@ -166,6 +183,7 @@ class ChangeService(FakeService, Recorder):
         self.djs = FakeDjs(self)
         self.schedule = FakeSchedule(self)
         self.events = FakeEvents(self)
+        self.transfer = FakeTransfer(self)
 
     def result(self, message: str | None = None) -> ActionResult:
         if not self.ok:
@@ -318,6 +336,7 @@ CASES: list[tuple[str, str, dict[str, Any], bool]] = [
     ("web:POST /schedule/settings/confirm", "/schedule/settings/confirm",
      {"enabled": "on", "interval": "14", "first_date": "", "lookahead": "6", "digest": "d"},
      True),
+    ("web:POST /djs/import/apply", "/djs/import/apply", {"token": "t", "choice_1": "use"}, True),
     ("web:POST /notion/recreate", "/notion/recreate", {}, False),
     ("web:POST /backup/import", "/backup/import",
      _upload("backup", BACKUP_BYTES, "x.ravebot.json.gz"), False),

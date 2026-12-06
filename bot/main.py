@@ -528,6 +528,9 @@ async def main() -> None:
     from bot.services.dj_admin import DjAdminService
     ctx.dj_admin_service = DjAdminService(ctx, bot)
 
+    from bot.services.dj_transfer import DjTransferService
+    ctx.dj_transfer_service = DjTransferService(ctx, ctx.dj_admin_service)
+
     from bot.services.event_cancel import EventCancelService
     ctx.event_cancel_service = EventCancelService(ctx, bot)
 

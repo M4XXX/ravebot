@@ -261,6 +261,31 @@ async def get_dj_row(pool: asyncpg.Pool, user_id: int) -> dict | None:
     return dict(row) if row is not None else None
 
 
+_MATCH_COLUMNS = """
+    discord_user_id, dj_name, vrchat_name, stream_url_primary, stream_url_backup,
+    discord_name, (logo_image IS NOT NULL) AS has_logo, md5(logo_image) AS logo_hash
+"""
+
+
+async def get_dj_match_rows(pool: asyncpg.Pool) -> list[dict]:
+    """Every DJ's profile fields and the md5 hex of the logo (None without one), for the
+    DJ import's collision check. Ordered like get_all_dj_rows."""
+    rows = await pool.fetch(
+        f"SELECT {_MATCH_COLUMNS} FROM djs"  # noqa: S608
+        " ORDER BY lower(dj_name) ASC, discord_user_id ASC"
+    )
+    return [dict(row) for row in rows]
+
+
+async def get_dj_match_row(pool: asyncpg.Pool, user_id: int) -> dict | None:
+    """One DJ with the fields of get_dj_match_rows, or None."""
+    row = await pool.fetchrow(
+        f"SELECT {_MATCH_COLUMNS} FROM djs WHERE discord_user_id = $1",  # noqa: S608
+        user_id,
+    )
+    return dict(row) if row is not None else None
+
+
 async def delete_dj(pool: asyncpg.Pool, user_id: int) -> bool:
     """Delete the DJ and what the bot keeps about them, in one transaction.
 

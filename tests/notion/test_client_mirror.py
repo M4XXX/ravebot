@@ -281,3 +281,13 @@ def test_client_names_no_removed_upsert_dj() -> None:
     from bot.notion import client as client_mod
 
     assert "upsert_dj" not in inspect.getsource(client_mod)
+
+
+async def test_mirror_dj_cleared_logo_empties_the_logo_property(env):
+    fake, client, _ = env
+    page_id = await client.mirror_dj(
+        dj_payload(DJ_ROW), None, logo_image=None, upload_logo=True, logo_url=DJ_ROW["logo_url"])
+    assert fake.pages[page_id]["properties"]["Logo"]["files"]
+    await client.mirror_dj(
+        dj_payload(DJ_ROW), page_id, logo_image=None, upload_logo=True, logo_url=None)
+    assert fake.pages[page_id]["properties"]["Logo"]["files"] == []

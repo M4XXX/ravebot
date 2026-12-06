@@ -7,7 +7,8 @@ Notes:
   a copied token stays valid until it expires.
 - The throttle key is ``request.remote`` only; ``X-Forwarded-For`` is never trusted.
 - The app accepts bodies up to ``MAX_BACKUP`` for the backup upload only; the security
-  middleware lowers every other request to ``MAX_UPLOAD`` (logo forms) or ``MAX_BODY``.
+  middleware lowers every other request to ``MAX_DJ_UPLOAD`` (the DJ import file),
+  ``MAX_UPLOAD`` (logo forms) or ``MAX_BODY``.
 - Backup import, rebuild and the import retry are awaited in the request (aiohttp keeps
   serving other requests and the bot keeps running); the service holds no database
   connection across them.
@@ -34,6 +35,7 @@ from bot.services import schedule_settings
 from bot.services.admin_management import RIGHTS_UNREADABLE
 from bot.services.announcement_template import GENERAL, START
 from bot.services.dj_admin import BOTH_TEXT, DjResult, parse_discord_id
+from bot.services.dj_transfer_file import MAX_DJ_FILE
 from bot.services.history import OWNER
 from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.ui import texts
@@ -123,8 +125,18 @@ APPLY_PATH = "/schedule/apply"
 MAX_APPLY = 64 * 1024  # 104 changes (52 events x 2 fields) as shown and pick fields
 SETTINGS_CONFIRM_PATH = "/schedule/settings/confirm"
 MAX_SETTINGS_CONFIRM = 16 * 1024  # one keep_<n> choice per rule conflict
+DJ_IMPORT_PATH = "/djs/import"
+MAX_DJ_UPLOAD = MAX_DJ_FILE + 64 * 1024  # the DJ export file plus the form fields
+DJ_EXPORT_PATH = "/djs/export"
+DJ_APPLY_PATH = "/djs/import/apply"
+# The DJ export form (one dj=<id> per ticked DJ, about 2900 member IDs fit) and the
+# import apply form (one choice_<ref> per collision, at most MAX_DJS)
+MAX_DJ_FORM = 64 * 1024
 UPLOAD_PATHS = frozenset(
-    {"/djs/add", "/djs/edit", "/djs/preview/poster", "/poster/assets/add", BACKUP_PATH}
+    {
+        "/djs/add", "/djs/edit", "/djs/preview/poster", "/poster/assets/add", BACKUP_PATH,
+        DJ_IMPORT_PATH,
+    }
 )
 # A template of up to 6000 characters, url-encoded: a BMP character of 3 UTF-8 bytes becomes
 # 9 bytes (%XX%XX%XX), so 6000 characters need at most 54000 bytes of the 64 KiB
@@ -274,12 +286,18 @@ async def security_middleware(request: web.Request, handler: Handler) -> web.Str
                 body_max = MAX_SETTINGS_CONFIRM
             elif request.path in TEMPLATE_PATHS:
                 body_max = MAX_TEMPLATE
+            elif request.path in (DJ_EXPORT_PATH, DJ_APPLY_PATH):
+                body_max = MAX_DJ_FORM
             if request.path not in UPLOAD_PATHS and (
                 length > body_max
                 or "chunked" in request.headers.get("Transfer-Encoding", "").lower()
             ):
                 raise web.HTTPRequestEntityTooLarge(max_size=body_max, actual_size=length)
-            limit = MAX_BACKUP if request.path == BACKUP_PATH else MAX_UPLOAD
+            limit = MAX_UPLOAD
+            if request.path == BACKUP_PATH:
+                limit = MAX_BACKUP
+            elif request.path == DJ_IMPORT_PATH:
+                limit = MAX_DJ_UPLOAD
             if length > limit:
                 raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=length)
             if limit != MAX_BACKUP:
@@ -1585,6 +1603,9 @@ def create_app(
     from bot.web import history_routes
 
     history_routes.register(app, service)
+    from bot.web import dj_transfer_routes
+
+    dj_transfer_routes.register(app, service)
     app.router.add_get("/schedule", get_schedule)
     app.router.add_post("/schedule/defaults", post_schedule_defaults)
     app.router.add_post("/schedule/rules/add", post_rule_add)
