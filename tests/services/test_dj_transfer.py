@@ -236,6 +236,8 @@ async def test_discord_identity_diff_is_informational(patched) -> None:
     preview = await service.prepare(_file(_row(MEMBER, "Mira", vrchat_name="VR")))
     identity = {d.label: d for d in preview.collisions[0].diffs}["Discord identity"]
     assert identity.differs is True and identity.info is True
+    assert identity.old == "guest, Discord user name mira_guest"
+    assert identity.new == f"member, Discord ID {MEMBER}"
     # Only the identity differs: nothing would change, so it is identical
     service2, _, _, db2 = _service([_row(-1, "Mira", discord_name="mira_guest")])
     patched(db2)
@@ -604,7 +606,7 @@ async def test_identical_entry_names_both_identities(patched) -> None:
     )
     entry = preview.identical[0]
     assert entry.existing_identity == "guest, Discord user name mira_guest"
-    assert entry.file_identity == f"Discord ID {MEMBER}"
+    assert entry.file_identity == f"member, Discord ID {MEMBER}"
 
 
 async def test_identical_entry_identities_of_a_member_and_a_bare_guest(patched) -> None:
@@ -614,8 +616,20 @@ async def test_identical_entry_identities_of_a_member_and_a_bare_guest(patched) 
         _row(MEMBER, "Mira"), _row(-9, "Nova", stream_url_primary="https://twitch.tv/-2")
     ))
     found = {i.dj.name: (i.existing_identity, i.file_identity) for i in preview.identical}
-    assert found["Mira"] == (f"member, Discord ID {MEMBER}", f"Discord ID {MEMBER}")
-    assert found["Nova"] == ("guest", "none")
+    member = f"member, Discord ID {MEMBER}"
+    assert found["Mira"] == (member, member)
+    assert found["Nova"] == ("guest", "guest")
+
+
+@pytest.mark.parametrize(("dj_id", "name", "text"), [
+    (MEMBER, None, f"member, Discord ID {MEMBER}"),
+    (None, "luna_dj", "guest, Discord user name luna_dj"),
+    (-3, "luna_dj", "guest, Discord user name luna_dj"),
+    (-3, None, "guest"),
+    (None, None, "guest"),
+])
+def test_identity_text_is_the_one_wording(dj_id, name, text) -> None:
+    assert mod.identity_text(dj_id, name) == text
 
 
 async def test_skip_reasons_name_identical_kept_old_and_nothing_to_change(patched) -> None:

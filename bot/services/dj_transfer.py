@@ -87,8 +87,8 @@ class Collision:
 class Identical:
     dj: FileDj
     existing_name: str
-    existing_identity: str  # "member, Discord ID n", "guest, Discord user name x", "guest"
-    file_identity: str  # "Discord ID n", "Discord user name x" or "none"
+    existing_identity: str  # identity_text of the DJ in the bot
+    file_identity: str  # identity_text of the file DJ
 
 
 @dataclass
@@ -198,25 +198,21 @@ def _shown(value: object) -> str | None:
     return None if value is None or value == "" else str(value)
 
 
-def _identity(dj_id: int | None, discord_name: str | None) -> str:
+def identity_text(dj_id: int | None, discord_name: str | None) -> str:
+    """How a DJ is known, in one wording for the DJ transfer service and pages: a member
+    (positive Discord ID) or a guest (no ID or a negative guest ID) with or without a
+    stored Discord user name."""
     if dj_id is not None and dj_id > 0:
-        return f"Discord ID {dj_id}"
-    return f"guest @{discord_name}" if discord_name else "guest"
-
-
-def _bot_identity(row: Mapping[str, Any]) -> str:
-    """How an existing DJ is known, for the "Already identical" list."""
-    dj_id = int(row["discord_user_id"])
-    if dj_id > 0:
         return f"member, Discord ID {dj_id}"
-    stored = row.get("discord_name")
-    return f"guest, Discord user name {stored}" if stored else "guest"
+    return f"guest, Discord user name {discord_name}" if discord_name else "guest"
+
+
+def _row_identity(row: Mapping[str, Any]) -> str:
+    return identity_text(int(row["discord_user_id"]), row.get("discord_name"))
 
 
 def _file_identity(dj: FileDj) -> str:
-    if dj.discord_id is not None:
-        return f"Discord ID {dj.discord_id}"
-    return f"Discord user name {dj.discord_name}" if dj.discord_name else "none"
+    return identity_text(dj.discord_id, dj.discord_name)
 
 
 def _both_guests(dj: FileDj, row: dict) -> bool:
@@ -239,8 +235,8 @@ def _diffs(dj: FileDj, row: dict) -> list[FieldDiff]:
         old_hash != _md5(dj.logo),
     ))
     stored = row.get("discord_name")
-    old_identity = _identity(int(row["discord_user_id"]), stored.lower() if stored else None)
-    new_identity = _identity(dj.discord_id, dj.discord_name)
+    old_identity = identity_text(int(row["discord_user_id"]), stored.lower() if stored else None)
+    new_identity = _file_identity(dj)
     out.append(FieldDiff(
         "Discord identity", old_identity, new_identity, old_identity != new_identity,
         info=not _both_guests(dj, row),
@@ -322,7 +318,7 @@ class DjTransferService:
             single = len(existing) == 1
             if single and not any(d.differs and not d.info for d in diffs):
                 identical.append(Identical(
-                    dj, existing[0]["dj_name"], _bot_identity(existing[0]), _file_identity(dj)
+                    dj, existing[0]["dj_name"], _row_identity(existing[0]), _file_identity(dj)
                 ))
                 continue
             collisions.append(Collision(

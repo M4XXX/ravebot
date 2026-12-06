@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- DJ export and import pages: a DJ's Discord identity reads the same everywhere (member, Discord ID; guest, Discord user name; guest)
+
 ### Fixed
 
 - History page: owner entries show only the name Owner, without a second Owner tag

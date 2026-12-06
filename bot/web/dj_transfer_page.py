@@ -10,7 +10,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from bot.results import ActionResult
-from bot.services.dj_transfer import Collision, FieldDiff, ImportResult, Preview
+from bot.services.dj_transfer import (
+    Collision,
+    FieldDiff,
+    ImportResult,
+    Preview,
+    identity_text,
+)
 from bot.services.dj_transfer_file import FileDj
 from bot.web.pages import _csrf_field, _e, _labeled, _message, _page, _sub_head
 
@@ -34,24 +40,12 @@ _CSS = (
 )
 
 
-def _identity(dj_id: int, discord_name: str | None) -> str:
-    if dj_id > 0:
-        return f"Discord ID {dj_id}"
-    return f"guest @{discord_name}" if discord_name else "guest"
-
-
-def _file_identity(dj: FileDj) -> str:
-    if dj.discord_id is not None:
-        return f"Discord ID {dj.discord_id}"
-    return f"guest @{dj.discord_name}" if dj.discord_name else "guest"
-
-
 # --- export ---
 
 
 def _export_row(row: Mapping[str, Any]) -> str:
     dj_id = int(row["discord_user_id"])
-    details = [_identity(dj_id, row.get("discord_name")), row.get("stream_url_primary") or ""]
+    details = [identity_text(dj_id, row.get("discord_name")), row.get("stream_url_primary") or ""]
     if row.get("stream_url_backup"):
         details.append(f"backup {row['stream_url_backup']}")
     details.append("logo" if row.get("has_logo") else "no logo")
@@ -134,7 +128,7 @@ def _value(value: str | None) -> str:
 
 
 def _new_row(dj: FileDj, token: str) -> str:
-    details = [_file_identity(dj), dj.link]
+    details = [identity_text(dj.discord_id, dj.discord_name), dj.link]
     if dj.vrchat:
         details.append(f"VRChat {dj.vrchat}")
     if dj.alt_link:
@@ -195,7 +189,7 @@ def _collision(collision: Collision, token: str) -> str:
     else:
         listed = "".join(
             f"<li>{_e(r['dj_name'])} "
-            f"({_e(_identity(int(r['discord_user_id']), r.get('discord_name')))})</li>"
+            f"({_e(identity_text(int(r['discord_user_id']), r.get('discord_name')))})</li>"
             for r in collision.existing
         )
         locked = (
