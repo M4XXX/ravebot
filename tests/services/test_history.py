@@ -145,20 +145,6 @@ def test_web_checks_and_previews_are_exempt():
             assert ACTIONS[key].exempt, key
 
 
-def test_web_keys_match_the_router():
-    """Every non-GET admin page route has a registry key, and no key is stale."""
-    from bot.web.app import create_app
-
-    app = create_app(object(), "x")
-    routes = {
-        f"web:{r.method} {r.resource.canonical}"
-        for r in app.router.routes()
-        if r.method not in ("GET", "HEAD") and r.resource is not None
-    }
-    keys = {k for k in ACTIONS if k.startswith("web:")}
-    assert routes == keys
-
-
 def test_registry_module_is_light():
     """The registry imports without the web app, disnake or the database driver."""
     import subprocess

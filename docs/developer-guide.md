@@ -431,7 +431,7 @@ Part 1 (engine, review and announcement attachment) and part 2 (admin page with 
 
 ### Admin rights
 
-**Standing rule.** Every new command, every new button and every change to a command must check whether the admin rights list (`bot/services/admin_rights.py`) needs a change (new right, group, default, owner-only, rename) and whether every existing right still applies and works. `tests/test_admin_rights_coverage.py` and the guard tests in `tests/test_security_guard.py` must pass.
+**Standing rule.** Every new command, every new button and every change to a command must check whether the admin rights list (`bot/services/admin_rights.py`) needs a change (new right, group, default, owner-only, rename) and whether every existing right still applies and works. `tests/test_admin_rights_coverage.py` and the guard tests in `tests/test_security_guard.py` must pass. The same change must also be handled in the admin history (see "Admin history" below): a registry entry in `bot/services/history_actions.py` and a recorded entry, or an exempt entry with a reason; `tests/test_history_coverage.py` must pass.
 
 How a check works:
 - `bot/services/admin_rights.py` holds `RIGHTS` (built from `GROUPS`), `OWNER_ONLY_COMMANDS`, `BUTTON_RIGHTS`, the pure `resolve(...)` and `rights_version()`. A right is a `Right(key, label, group, kind, sensitive, includes)`; a command right's key is the qualified command name (`schedule rule add`), a button right starts with `button:`.
@@ -452,6 +452,29 @@ Renaming a right: add a migration that updates `right_key` in both `admin_right_
 The DJ applications buttons are button rights: `button:dj-application-review` and `button:dj-application-clear` (5 button rights in total: `button:poster-review`, `button:lineup-info`, `button:log-reply` and these two).
 
 Restoring a backup made before migration `0029` resets the rights to all on; the bot then writes an attention entry to the admin log.
+
+### Admin history
+
+**Standing rule.** Every new command, every new button, every change to a command and every new or changed admin page change must also be added to `bot/services/history_actions.py` (`ACTIONS`) and record a history entry, or be exempt there with a reason (read-only, check, preview, sign in or out). `tests/test_history_coverage.py` must pass. This extends the admin rights rule above.
+
+- Table `admin_history` (migration `0031`, `bot/db/history.py`): `at`, `actor_kind` (`admin` or `owner`), `actor_id`, `actor_name` (stored at the time), `area`, `action` (the registry key), `summary`, `old_value`, `new_value`, `count`. Entries are only added; the page has no edit or delete.
+- Recorder (`HistoryService` in `bot/services/history.py`): `record(actor, action, summary, old=, new=, count=)` looks the area up in the registry, shortens long values and never raises (a failed write is logged, the action goes on). Callers record after the change succeeded, never for a refusal or a save that changed nothing. `ctx.record_history` forwards to it; Discord code calls `record_for_user(ctx, inter.author, key, summary, ...)`. The admin page records through `record_change` (`bot/web/app.py`): a route returns a `Change` on its `ActionResult`, and the key is the route (`history_key`: `web:<METHOD> <canonical route path>`), with the actor `Owner`.
+- Registry (`bot/services/history_actions.py`): `ACTIONS` maps a key to an `Action(key, area, exempt)`. Discord keys are the right keys (`dj add`, `button:poster-review`) and the owner-only commands (`admins add`); admin page keys start with `web:`. `exempt` holds the reason an action is not recorded; `None` means it is recorded. The module imports nothing heavy.
+- Page: `GET /history` and `GET /history/more` (`bot/web/history_routes.py`, `history_page.py`, `/static/history.js`). Keyset paging on the entry id, 25 per page, one page per query.
+- Sweep: `HistoryService.sweep()` deletes entries older than `RETENTION_DAYS` (92); `start_history_sweep` in `bot/main.py` runs it at start and then hourly. Safe to run twice.
+- Backup: the history is part of the backup and is kept by a restore (`tests/backup/test_history_restore.py`).
+
+How the coverage test works (`tests/test_history_coverage.py`):
+- Every right in `RIGHTS` and every `OWNER_ONLY_COMMANDS` entry is an `ACTIONS` key, and every non-`web:` key is one of them.
+- Every `web:` key matches a registered non-GET route of `create_app`, and every such route has a key. The route handlers are proved per route by `tests/web/test_history_recording.py` (`CASES`; `test_every_recorded_web_key_has_a_case` keeps the list complete).
+- For Discord keys an AST scan of `bot/` reads the key of each `record_for_user` (third argument) and `record_history` (second argument) call. Supported shapes: a string literal, the f-string patterns in `DYNAMIC_KEYS` and `record[0]` with tuple literals at the callers. Any other shape fails the test; add the shape to the scan on purpose.
+- A non-exempt key that no code records fails; an exempt key that some code records fails; every exempt key needs a reason.
+
+How to add an action:
+1. New command or button: first add its right (see Admin rights above). Add the same key to `ACTIONS` with an area from `AREAS`, or with `exempt` and a reason. A new admin page route: add `web:<METHOD> <path>` (the path as aiohttp's `resource.canonical` shows it, e.g. `/schedule/rules/{id}/edit`).
+2. Call `record_for_user(ctx, inter.author, "<key>", "<one-line summary>", old=..., new=..., count=...)` after the change succeeded. For a route, return a `Change(summary, old, new, count)` (`bot/results.py`) on the `ActionResult`; the summary is plain English and never holds a secret or file content.
+3. Add a test that the action writes one entry (and none on a refusal or no-op): for a route, a case in `tests/web/test_history_recording.py`.
+4. Run `tests/test_history_coverage.py`. A missing key, a missing record call or a stale exempt entry fails it.
 
 ## 5. Manual Docker Build & Release
 

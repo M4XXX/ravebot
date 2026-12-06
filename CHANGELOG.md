@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Admin history: a **History** tile and page list what admins and the owner changed (who, when, old and new value), newest first, 25 per page loading as you scroll. Kept for 3 months and through a backup restore. Migration `0031`
 - DJ applications: members apply with an **Apply as DJ** button; an admin accepts or declines in the DJ management channel, or the role is given at once with review off. A decline is silent until cleared. New setup step and **DJ applications** admin page tile, two new button rights (off for admins until switched on). Migration `0030`
 
 ## [1.4.0] - 2026-12-05
