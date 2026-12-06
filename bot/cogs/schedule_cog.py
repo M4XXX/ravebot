@@ -210,7 +210,8 @@ class ScheduleCog(commands.Cog):
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
-        labels = await self._anchor_labels(guild_id)
+        # The rule is saved: a failed label read falls back to the projected labels.
+        labels = await read_quietly(lambda: self._anchor_labels(guild_id)) or {}
         await record_for_user(
             self.ctx, inter.author, "schedule rule add",
             f"added rule #{added.id}: {self._rule_text(added, labels)}",
@@ -306,7 +307,8 @@ class ScheduleCog(commands.Cog):
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
-        labels = await self._anchor_labels(guild_id)
+        # The rule is saved: a failed label read falls back to the projected labels.
+        labels = await read_quietly(lambda: self._anchor_labels(guild_id)) or {}
         changed = [
             (name, old, new)
             for name, old, new in (

@@ -242,17 +242,20 @@ class AnnouncementsCog(commands.Cog):
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
         on = state == "on"
-        current = await settings.load_settings(require_db(self.ctx), inter.guild_id)
-        await settings.set_publish(require_db(self.ctx), inter.guild_id, on)
-        if current.publish != on:
+        db, guild_id = require_db(self.ctx), inter.guild_id
+        # None: the old state could not be read; the switch is still set.
+        current = await read_quietly(lambda: settings.load_settings(db, guild_id))
+        await settings.set_publish(db, guild_id, on)
+        was_on = None if current is None else current.publish
+        if was_on != on:
             await record_for_user(
                 self.ctx, inter.author, "announcements publish",
                 f"switched publishing announcements to following servers {state}",
-                old="on" if current.publish else "off", new=state,
+                old=None if was_on is None else ("on" if was_on else "off"), new=state,
             )
         channel = (
             inter.guild.get_channel(current.channel_id)  # type: ignore[union-attr]
-            if current.channel_id
+            if current is not None and current.channel_id
             else None
         )
         is_news = getattr(channel, "type", None) == disnake.ChannelType.news

@@ -868,3 +868,55 @@ async def test_announcements_rule_remove_runs_when_the_rules_cannot_be_read() ->
     ctx.record_history.assert_awaited_once_with(
         ADMIN, "announcements rule remove", "removed announcement rule #1"
     )
+
+
+PROJECTED = texts.schedule_date_label(texts.PROJECTED_EVENT_NAME, DAY)
+
+
+async def test_schedule_rule_add_runs_when_the_labels_cannot_be_read() -> None:
+    ctx = _schedule_ctx()
+    cog = _schedule_cog(ctx)
+    ctx.schedule_service.upcoming_dates = AsyncMock(side_effect=RuntimeError("db down"))
+    inter = _inter()
+    await cog.rule_add.callback(cog, inter, "location", "Club B", 2, DAY.isoformat())
+    ctx.schedule_service.add_rule.assert_awaited_once()
+    inter.followup.send.assert_awaited_once()
+    ctx.record_history.assert_awaited_once_with(
+        ADMIN, "schedule rule add",
+        f'added rule #4: Location "Club B" every 2nd event from {PROJECTED}',
+    )
+
+
+async def test_schedule_rule_edit_runs_when_the_labels_cannot_be_read() -> None:
+    ctx = _schedule_ctx()
+    cog = _schedule_cog(ctx)
+    ctx.schedule_service.upcoming_dates = AsyncMock(side_effect=RuntimeError("db down"))
+    inter = _inter()
+    with _stored(ctx, Rule(4, "genre", "House", 2, DAY)):
+        await cog.rule_edit.callback(cog, inter, "4", "Techno", None, None)
+    ctx.schedule_service.edit_rule.assert_awaited_once()
+    inter.followup.send.assert_awaited_once()
+    ctx.record_history.assert_awaited_once_with(
+        ADMIN, "schedule rule edit",
+        f'changed value of rule #4: Genre "Techno" every 2nd event from {PROJECTED}',
+        old="House", new="Techno",
+    )
+
+
+async def test_announcements_publish_runs_when_the_settings_cannot_be_read() -> None:
+    cog, ctx = _ann_cog()
+    inter = _ann_inter()
+    set_publish = AsyncMock()
+    with (
+        patch(f"{SET}.load_settings", AsyncMock(side_effect=RuntimeError("db down"))),
+        patch(f"{SET}.set_publish", set_publish),
+    ):
+        await cog.ann_publish.callback(cog, inter, "on")
+    set_publish.assert_awaited_once()
+    inter.followup.send.assert_awaited_once_with(
+        texts.announce_publish_changed(True, False), ephemeral=True
+    )
+    ctx.record_history.assert_awaited_once_with(
+        ADMIN, "announcements publish",
+        "switched publishing announcements to following servers on", new="on",
+    )
