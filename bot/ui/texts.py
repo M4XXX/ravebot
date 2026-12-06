@@ -630,6 +630,23 @@ IMPORT_SCHEMA_MISMATCH = (
 IMPORT_SAFETY_FAILED = "The safety backup could not be written, so the import was not started."
 IMPORT_DB_ERROR = "The import failed in the database and was rolled back. Nothing was changed."
 IMPORT_DONE = "The backup was restored."
+
+DJ_FILE_UNREADABLE = "The file could not be read as a DJ export. Nothing was changed."
+DJ_FILE_IS_BACKUP = (
+    "This is a database backup, not a DJ export. Use Restore a backup on the Data and "
+    "backup page."
+)
+DJ_FILE_NOT_DJ_EXPORT = "This file is not a DJ export. Nothing was changed."
+DJ_FILE_BAD_VERSION = (
+    "This DJ export has an unsupported version ({version}). Nothing was changed."
+)
+DJ_FILE_TOO_MANY = (
+    "This file has more DJs than the bot imports at once (at most {max_djs}). "
+    "Nothing was changed."
+)
+DJ_FILE_TOO_LARGE = (
+    "This file is larger than the bot reads from a DJ export. Nothing was changed."
+)
 IMPORT_RIGHTS_RESET = (
     "The admin rights were reset to all on by the restore. Review them on the Admins page."
 )
