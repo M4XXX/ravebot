@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0-rc1] - 2026-12-06
+
 ### Added
 
 - DJ transfer: **Export DJs** and **Import DJs** on the Data and backup page move DJ profiles (name, links, VRChat name, Discord identity, logo) between bots as a ZIP file. The import shows a preview with new DJs, collisions (Keep old or Use new per DJ, side by side) and DJs that cannot be imported, saves a safety backup first and never touches bookings. Not a restore: it only adds and overwrites DJs
