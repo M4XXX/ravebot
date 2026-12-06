@@ -1380,3 +1380,41 @@ async def test_a_final_announcement_does_not_keep_reviews_open_after_the_end(env
     await env.service.reconcile()
     assert env.repo.versions("ev1")[0].review_closed is True
     assert await env.service.vote(env.sent[0].id, ADMIN, "block") == texts.POSTER_REVIEW_CLOSED
+
+
+# --- the subject a view records (admin history) ---------------------------------------
+
+
+async def test_a_stored_vote_and_a_new_background_name_the_event(env) -> None:
+    msg = await _reviewed(env)
+    name = texts.event_name(env.repo.events[0])
+    accepted = await env.service.vote(msg.id, ADMIN, "accept")
+    blocked = await env.service.vote(msg.id, ADMIN, "block")
+    done = await env.service.new_background(msg.id, ADMIN)
+    assert [getattr(r, "subject", None) for r in (accepted, blocked, done)] == [name] * 3
+
+
+async def test_a_refused_vote_or_new_background_has_no_subject(env) -> None:
+    msg = await _reviewed(env)
+    for reply in (
+        await env.service.vote(msg.id + 1000, ADMIN, "accept"),  # unknown review
+        await env.service.vote(msg.id, STRANGER, "accept"),
+        await env.service.new_background(msg.id + 1000, ADMIN),
+        await env.service.new_background(msg.id, STRANGER),
+    ):
+        assert getattr(reply, "subject", None) is None
+
+
+async def test_pressing_the_same_vote_again_has_no_subject(env) -> None:
+    """A repeated Accept or Block changes nothing: the view records no second entry."""
+    msg = await _reviewed(env)
+    first = await env.service.vote(msg.id, ADMIN, "block")
+    again = await env.service.vote(msg.id, ADMIN, "block")
+    assert getattr(first, "subject", None) is not None
+    assert getattr(again, "subject", None) is None
+    assert again == texts.POSTER_VOTE_BLOCKED
+    switched = await env.service.vote(msg.id, ADMIN, "accept")
+    assert getattr(switched, "subject", None) is not None
+    repeated = await env.service.vote(msg.id, ADMIN, "accept")
+    assert getattr(repeated, "subject", None) is None
+    assert env.repo.versions("ev1")[0].votes == {ADMIN: "accept"}

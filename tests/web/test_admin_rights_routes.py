@@ -26,7 +26,7 @@ STALE = "The page is out of date, reload it"
 GONE = "That admin was removed"
 STATIC = Path(__file__).resolve().parents[2] / "bot" / "web" / "static"
 SCRIPTS = {
-    "admin-forms.js", "discord-events.js", "dj-form.js", "events.js", "login.js",
+    "admin-forms.js", "discord-events.js", "dj-form.js", "events.js", "history.js", "login.js",
     "poster-editor.js",
 }
 

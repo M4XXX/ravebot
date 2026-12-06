@@ -10,6 +10,7 @@ from bot.cogs.admin import AdminCog
 from bot.context import BotContext, require_db
 from bot.db import schedule_rules as db_rules
 from bot.services import activation
+from bot.services.history import read_quietly, record_for_user
 from bot.services.schedule import RuleConflict, ScheduleService
 from bot.services.schedule_rules import Field, Rule
 from bot.ui import texts
@@ -61,6 +62,13 @@ class ScheduleCog(commands.Cog):
     def _line(self, rule: Rule, labels: dict[datetime.date, str]) -> str:
         return texts.rule_line(
             rule.id, rule.field, rule.value, rule.every, self._label(labels, rule.anchor)
+        )
+
+    def _rule_text(self, rule: Rule, labels: dict[datetime.date, str]) -> str:
+        """What a rule sets, its value and which n-th event: `Genre "House" every 2nd event
+        from Rave Night · 05.12.2026`."""
+        return texts.rule_history_text(
+            rule.field, rule.value, rule.every, self._label(labels, rule.anchor)
         )
 
     async def _reply_after_change(
@@ -140,12 +148,24 @@ class ScheduleCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
+        known = True  # False: the old default could not be read (the command still runs)
+        before: str | None = None
+        try:
+            before = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
+        except Exception:
+            known = False
+            logger.warning("schedule default: reading the old value failed", exc_info=True)
         try:
             await self._service.set_default(inter.guild_id, field, value)  # type: ignore[arg-type]
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
         stored = await db_rules.get_default(self.ctx.db, inter.guild_id, field)  # type: ignore[arg-type]
+        if not known or stored != before:
+            await record_for_user(
+                self.ctx, inter.author, "schedule default", f"changed the default {field}",
+                old=before if known else None, new=stored,
+            )
         await self._reply_after_change(
             inter, inter.guild_id, texts.default_set(field, stored), "schedule default"
         )
@@ -190,7 +210,12 @@ class ScheduleCog(commands.Cog):
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
-        labels = await self._anchor_labels(guild_id)
+        # The rule is saved: a failed label read falls back to the projected labels.
+        labels = await read_quietly(lambda: self._anchor_labels(guild_id)) or {}
+        await record_for_user(
+            self.ctx, inter.author, "schedule rule add",
+            f"added rule #{added.id}: {self._rule_text(added, labels)}",
+        )
         await self._reply_after_change(
             inter, guild_id, texts.rule_added(self._line(added, labels)), "schedule rule add"
         )
@@ -282,7 +307,25 @@ class ScheduleCog(commands.Cog):
         except ValueError as exc:
             await inter.followup.send(str(exc), ephemeral=True)
             return
-        labels = await self._anchor_labels(guild_id)
+        # The rule is saved: a failed label read falls back to the projected labels.
+        labels = await read_quietly(lambda: self._anchor_labels(guild_id)) or {}
+        changed = [
+            (name, old, new)
+            for name, old, new in (
+                ("value", stored.value, saved.value),
+                ("every", str(stored.every), str(saved.every)),
+                ("start", stored.anchor.isoformat(), saved.anchor.isoformat()),
+            )
+            if old != new
+        ]
+        if changed:
+            await record_for_user(
+                self.ctx, inter.author, "schedule rule edit",
+                f"changed {', '.join(c[0] for c in changed)} of rule #{saved.id}: "
+                f"{self._rule_text(saved, labels)}",
+                old=changed[0][1] if len(changed) == 1 else None,
+                new=changed[0][2] if len(changed) == 1 else None,
+            )
         await self._reply_after_change(
             inter, guild_id, texts.rule_edited(self._line(saved, labels)), "schedule rule edit"
         )
@@ -310,6 +353,12 @@ class ScheduleCog(commands.Cog):
         if not await self._service.remove_rule(inter.guild_id, stored.id):
             await inter.followup.send(texts.RULE_NOT_FOUND, ephemeral=True)
             return
+        guild_id = inter.guild_id
+        labels = await read_quietly(lambda: self._anchor_labels(guild_id)) or {}
+        await record_for_user(
+            self.ctx, inter.author, "schedule rule remove",
+            f"removed rule #{stored.id}: {self._rule_text(stored, labels)}",
+        )
         await self._reply_after_change(
             inter, inter.guild_id, texts.rule_removed(stored.id), "schedule rule remove"
         )

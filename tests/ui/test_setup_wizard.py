@@ -3396,3 +3396,79 @@ async def test_save_syncs_and_a_failing_sync_does_not_fail_the_save(store):
     ctx.dj_application_service.sync_apply_message.assert_awaited_once()
     ctx.dj_application_service.reconcile.assert_awaited_once()
     assert last_content(inter) == texts.SETUP_SAVED
+
+
+# --- admin history (task 5) ---------------------------------------------------------
+
+
+def _recorded(ctx):
+    ctx.record_history = AsyncMock()
+    return ctx.record_history
+
+
+async def _saved_once(store):
+    """A stored state equal to the draft FULL, so the next save starts from it."""
+    ctx = make_ctx()
+    store.config[(GUILD, "bot_active")] = "true"
+    await _save(store, ctx, {})
+    return ctx
+
+
+@pytest.mark.asyncio
+async def test_save_records_one_entry_with_the_changed_settings(store):
+    await _saved_once(store)
+    ctx = make_ctx()
+    rec = _recorded(ctx)
+    await _save(store, ctx, {"slots_per_event": 4, MGMT_KEY: 901, "timezone": "America/New_York"})
+    rec.assert_awaited_once()
+    actor, action, summary = rec.await_args.args
+    assert (actor.kind, actor.user_id, action) == ("admin", ADMIN, "setup")
+    assert summary == (
+        "changed 3 setting(s) in the setup wizard: slots per event, time zone, management channel"
+    )
+    assert rec.await_args.kwargs == {"count": 3}
+
+
+@pytest.mark.asyncio
+async def test_save_without_changes_records_nothing(store):
+    await _saved_once(store)
+    ctx = make_ctx()
+    rec = _recorded(ctx)
+    await _save(store, ctx, {})
+    rec.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_that_fails_or_is_refused_records_nothing(store):
+    await _saved_once(store)
+    ctx = make_ctx()
+    rec = _recorded(ctx)
+    with patch("bot.ui.setup_wizard._write_all", AsyncMock(side_effect=RuntimeError("db"))):
+        await _save(store, ctx, {"slots_per_event": 5})
+    ctx.maintenance = "restoring"
+    await _save(store, ctx, {"slots_per_event": 5})
+    rec.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_activation_records_one_entry_naming_what_was_set(store):
+    ctx = make_ctx()
+    rec = _recorded(ctx)
+    await _activate(store, ctx, {**FULL, MGMT_KEY: MGMT_CH})
+    rec.assert_awaited_once()
+    actor, action, summary = rec.await_args.args
+    assert (actor.user_id, action) == (ADMIN, "setup")
+    count = rec.await_args.kwargs["count"]
+    assert count >= 5
+    assert summary.startswith(f"changed {count} setting(s) in the setup wizard: ")
+    assert "DJ channel" in summary and "management channel" in summary
+
+
+@pytest.mark.asyncio
+async def test_activation_refused_records_nothing(store):
+    ctx = make_ctx()
+    rec = _recorded(ctx)
+    await _activate(store, ctx, {"dj_channel": 100})  # a required value is missing
+    rec.assert_not_awaited()
+
+

@@ -13,6 +13,16 @@ With Notion it also sets the post-restore flag: the next sync cycle moves Notion
 the restored mirror does not know (made after the backup) to the Notion trash with a
 warning instead of applying them.
 
+The admin history is not rolled back (spec call 10): the current rows stay and the file's
+rows are taken only when the current history is empty, in the same transaction. A file
+without the table leaves the history alone. A file older than the table (before revision
+0031) takes the schema below it: the current rows wait in the holding table
+``admin_history_hold`` (which alembic and the export leave alone) and come back in the
+final transaction, which drops it. When that transaction fails the rows stay in the
+holding table and the safety export (both are logged); the next import drops a leftover
+holding table first. The restore adds no entry itself; the web route records "restored a
+backup" after it succeeded.
+
 The file is unpacked in chunks and refused above ``MAX_UNPACKED`` bytes.
 """
 import asyncio
@@ -33,7 +43,7 @@ from bot import maintenance
 from bot.backup.export import FORMAT, VERSION, _quote, write_safety_export
 from bot.db import pool as db_pool
 from bot.db.config import set_value
-from bot.results import ActionResult
+from bot.results import ActionResult, Change
 from bot.sync.mirror_start import ensure_mirror
 from bot.sync.notion_import import CONFIG_GUILD_ID, PG_TRUTH_IMPORTED_KEY, POST_RESTORE_KEY
 from bot.ui import texts
@@ -199,11 +209,102 @@ async def _insert_order(conn: asyncpg.Connection, names: list[str]) -> list[str]
     return ordered
 
 
+# The admin history is not rolled back by a restore (spec call 10): the current rows stay,
+# and only an empty history takes the backup's rows.
+HISTORY_TABLE = "admin_history"
+HISTORY_SEQUENCE = "admin_history_id_seq"
+# Holds the current history rows while an older backup's schema lacks the history table;
+# bot/backup/export.py leaves it out of every export.
+HOLD_TABLE = "admin_history_hold"
+
+
+async def _keeps_history(
+    conn: asyncpg.Connection, converted: dict[str, tuple[list[str], list[list[object]]]]
+) -> bool:
+    """True when the restore leaves the current admin history as it is.
+
+    A file without the table (made before revision 0031) never touches it. Otherwise the
+    table is locked against new entries until the restore commits, then checked.
+    """
+    if HISTORY_TABLE not in converted:
+        return True
+    await conn.execute(f"LOCK TABLE public.{HISTORY_TABLE} IN EXCLUSIVE MODE")
+    return bool(await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM public.{HISTORY_TABLE})"))
+
+
+async def _drop_hold_quietly(pool: Any) -> None:
+    try:
+        async with pool.acquire() as conn:
+            await _drop_hold(conn)
+    except Exception:
+        logger.warning("Dropping table %s failed", HOLD_TABLE, exc_info=True)
+
+
+async def _history_ids_after_rows(conn: asyncpg.Connection) -> None:
+    """Move the history id sequence past the highest row, so new entries do not collide."""
+    await conn.execute(
+        f"SELECT setval('public.{HISTORY_SEQUENCE}'::regclass, top) "
+        f"FROM (SELECT max(id) AS top FROM public.{HISTORY_TABLE}) AS rows_max "
+        "WHERE top IS NOT NULL AND top >= (SELECT CASE WHEN is_called THEN last_value + 1 "
+        f"ELSE last_value END FROM public.{HISTORY_SEQUENCE})"
+    )
+
+
+async def _drop_hold(conn: Any) -> None:
+    """Drop the holding table; a leftover of an earlier failed restore is dropped too."""
+    await conn.execute(f"DROP TABLE IF EXISTS public.{HOLD_TABLE}")
+
+
+async def _hold_history(pool: Any) -> bool:
+    """Copy the current history rows into the holding table before the schema goes down.
+
+    Going below revision 0031 drops ``admin_history``; alembic never touches the holding
+    table, so the rows survive in the database (not only in memory) until the final
+    transaction puts them back and drops it. False when there is no history table.
+    """
+    async with pool.acquire() as conn, conn.transaction():
+        await _drop_hold(conn)
+        if await conn.fetchval("SELECT to_regclass($1)", f"public.{HISTORY_TABLE}") is None:
+            return False
+        await conn.execute(
+            f"CREATE TABLE public.{HOLD_TABLE} AS SELECT * FROM public.{HISTORY_TABLE}"
+        )
+    return True
+
+
+async def _put_back_history(conn: asyncpg.Connection) -> None:
+    """In the final transaction: write the held rows back when the migrated restore left
+    the history empty, then drop the holding table. Nothing to do without one."""
+    if await conn.fetchval("SELECT to_regclass($1)", f"public.{HOLD_TABLE}") is None:
+        return
+    if not await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM public.{HISTORY_TABLE})"):
+        names = [
+            r["column_name"]
+            for r in await conn.fetch(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position",
+                HOLD_TABLE,
+            )
+        ]
+        cols = ", ".join(_quote(c) for c in names)
+        await conn.execute(
+            f"INSERT INTO public.{HISTORY_TABLE} ({cols}) OVERRIDING SYSTEM VALUE "
+            f"SELECT {cols} FROM public.{HOLD_TABLE} ORDER BY id"
+        )
+        await _history_ids_after_rows(conn)
+    await _drop_hold(conn)
+
+
 async def _write(
     conn: asyncpg.Connection,
     converted: dict[str, tuple[list[str], list[list[object]]]],
     sequences: dict[str, Any],
 ) -> None:
+    takes_history = not await _keeps_history(conn, converted)
+    if not takes_history:
+        # Neither the rows nor the id sequence of the file: both belong to the kept rows.
+        converted = {n: t for n, t in converted.items() if n != HISTORY_TABLE}
+        sequences = {s: v for s, v in sequences.items() if s != HISTORY_SEQUENCE}
     order = await _insert_order(conn, list(converted))
     if order:
         await conn.execute(
@@ -225,6 +326,8 @@ async def _write(
             "SELECT setval($1::regclass, $2, $3)",
             f"public.{_quote(seq)}", int(state["last_value"]), bool(state["is_called"]),
         )
+    if takes_history:
+        await _history_ids_after_rows(conn)
 
 
 # The first revision with the admin rights tables: going below it drops them, and coming
@@ -364,15 +467,29 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
                 # snapshot with the restored data.
                 await stack.enter_async_context(ctx.sync_cycle.exclusive())
             if migrating:
+                # Going below revision 0031 drops the history table; its rows wait in the
+                # holding table and come back in the final transaction (spec call 10).
+                # A failure writes the safety export back, which holds the history too.
+                await _hold_history(pool)
                 stopped = await _load_old_revision(
                     ctx, converted, document, running, safety_file
                 )
                 if stopped is not None:
                     keep_pause = stopped.message == texts.IMPORT_MIGRATE_STUCK
+                    if not keep_pause:  # the safety export is back, history included
+                        await _drop_hold_quietly(pool)
+                    else:
+                        logger.error(
+                            "The history rows wait in table %s; the safety export %s "
+                            "holds them too", HOLD_TABLE, safety_file,
+                        )
                     return stopped
             try:
                 async with pool.acquire() as conn, conn.transaction():
-                    if not migrating:
+                    if migrating:
+                        await _put_back_history(conn)
+                    else:
+                        await _drop_hold(conn)  # a leftover of an earlier failed restore
                         await _write(conn, converted, document["sequences"])
                     if notion:
                         # After the restored config, so the file cannot drop the mark.
@@ -382,6 +499,11 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
                         await set_value(conn, CONFIG_GUILD_ID, POST_RESTORE_KEY, "1")
             except (asyncpg.PostgresError, asyncpg.InterfaceError):
                 logger.exception("The import from the backup file failed in the database")
+                if migrating:
+                    logger.error(
+                        "The history rows wait in table %s; the safety export %s holds the "
+                        "data from before the restore", HOLD_TABLE, safety_file,
+                    )
                 return ActionResult(False, texts.IMPORT_DB_ERROR)
             written = True
             if ctx.admins is not None:
@@ -389,7 +511,9 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
             done_text = texts.IMPORT_DONE_MIGRATED if migrating else texts.IMPORT_DONE
             rights_reset = migrating and _resets_rights(file_revision)
             warnings = (texts.IMPORT_RIGHTS_RESET,) if rights_reset else ()
-            result = ActionResult(True, done_text, warnings)
+            # The admin history entry: how many tables the file held, never its content
+            restored = Change("restored a backup", count=len(converted))
+            result = ActionResult(True, done_text, warnings, change=restored)
             if rights_reset:
                 await _post_rights_reset(ctx)
             if ctx.sync_cycle is not None:
@@ -397,7 +521,9 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
                     await ctx.sync_cycle.resync_all()
                 except Exception:
                     logger.exception("Writing the restored data to Notion failed")
-                    result = ActionResult(True, texts.IMPORT_DONE_RESYNC_FAILED, warnings)
+                    result = ActionResult(
+                        True, texts.IMPORT_DONE_RESYNC_FAILED, warnings, change=restored
+                    )
     finally:
         if written:
             ctx.maintenance = None

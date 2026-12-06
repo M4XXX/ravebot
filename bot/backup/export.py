@@ -15,7 +15,8 @@ File layout (format "ravebot-backup", version 1)::
       "sequences": {"<sequence>": {"last_value": <int>, "is_called": <bool>}}
     }
 
-Every base table in schema public except alembic_version is exported, as are
+Every base table in schema public except alembic_version and admin_history_hold (a
+restore's holding table, see bot/backup/restore.py) is exported, as are
 all sequences in schema public. Each column's "type" is the Postgres type name
 from ``format_type`` (e.g. "bytea", "timestamp with time zone", "date", "jsonb",
 "bigint", "text[]"), so a restorer can decode values without guessing.
@@ -94,7 +95,8 @@ async def export_database(pool: asyncpg.Pool) -> bytes:
                 for r in await conn.fetch(
                     "SELECT table_name FROM information_schema.tables "
                     "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
-                    "AND table_name <> 'alembic_version' ORDER BY table_name"
+                    "AND table_name NOT IN ('alembic_version', 'admin_history_hold') "
+                    "ORDER BY table_name"
                 )
             ]
             for name in names:

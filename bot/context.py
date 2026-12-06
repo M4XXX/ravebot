@@ -164,6 +164,8 @@ class BotContext:
     poster_service: "Any | None" = None
     # DjApplicationService: the Apply as DJ button and the review of applications.
     dj_application_service: "Any | None" = None
+    # HistoryService: the admin history recorder (None until set in main.py).
+    history_service: "Any | None" = None
     # True when the bot runs with the Message Content Intent (posters need it).
     poster_intent: bool = False
     # Set while the stored Notion databases are gone and no new set was approved yet:
@@ -226,6 +228,18 @@ class BotContext:
         if self.admins is not None:
             return self.admins.can(user_id, key)
         return user_id in self.config.admin_user_ids
+
+    async def record_history(self, actor: Any, action: str, summary: str, **kw: Any) -> None:
+        """Record an admin history entry; nothing happens without a history service.
+
+        Never raises: a history write must not break the action that called it.
+        """
+        if self.history_service is None:
+            return
+        try:
+            await self.history_service.record(actor, action, summary, **kw)
+        except Exception:
+            logger.exception("History: recording %r failed", action)
 
     def admin_ids(self) -> list[int]:
         if self.admins is not None:

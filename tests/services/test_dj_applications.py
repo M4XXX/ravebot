@@ -857,3 +857,30 @@ async def test_raw_delete_listeners_forward_to_on_messages_deleted(env) -> None:
     )
     channel, ids = env.service.on_messages_deleted.await_args.args
     assert channel == 7 and sorted(ids) == [1, 2]
+
+
+# --- the subject a view records (admin history) -------------------------------------------
+
+
+async def test_decisions_and_clears_name_the_applicant(env) -> None:
+    member, review = await _applied(env)
+    declined = await env.service.decide(review.id, ADMIN, False)
+    cleared = await env.service.clear(review.id, ADMIN2)
+    assert getattr(declined, "subject", None) == "Applicant"
+    assert getattr(cleared, "subject", None) == "Applicant"
+    assert await env.service.apply(member) == texts.DJ_APPLY_IN_REVIEW
+    review2 = env.reviews[-1]
+    accepted = await env.service.decide(review2.id, ADMIN, True)
+    assert getattr(accepted, "subject", None) == "Applicant"
+
+
+async def test_refused_decisions_and_clears_have_no_subject(env) -> None:
+    _, review = await _applied(env)
+    replies = [
+        await env.service.clear(review.id, ADMIN),  # not declined
+        await env.service.decide(review.id + 99, ADMIN, True),  # unknown
+        await env.service.decide(review.id, STRANGER, True),
+    ]
+    await env.service.decide(review.id, ADMIN, True)
+    replies.append(await env.service.decide(review.id, ADMIN, False))  # already decided
+    assert [getattr(r, "subject", None) for r in replies] == [None] * 4

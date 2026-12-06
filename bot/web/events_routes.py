@@ -12,7 +12,15 @@ from urllib.parse import urlencode
 from aiohttp import web
 
 from bot.results import ActionResult
-from bot.web.app import _field, _html, _maintenance, _read_form, _redirect, _script_handler
+from bot.web.app import (
+    _field,
+    _html,
+    _maintenance,
+    _read_form,
+    _redirect,
+    _script_handler,
+    record_change,
+)
 from bot.web.events_overview import BAD_SLOT, NO_DJ
 from bot.web.events_page import EVENTS_SCRIPT, render_events
 from bot.web.pages import render_notice
@@ -90,6 +98,7 @@ def register(app: web.Application, service: Any) -> None:
         uid = _field(form, "uid") or ""
         method = events.book if action == "book" else events.cancel
         result: ActionResult = await method(uid, slot, dj_id)
+        await record_change(service, request, result.change)
         if not result.ok:
             return await page(request, past, order, result, 400)
         return _after("booked" if action == "book" else "cancelled", past, order)
@@ -109,6 +118,7 @@ def register(app: web.Application, service: Any) -> None:
         if events is None:
             return _html(render_notice(NOT_READY), 503)
         result: ActionResult = await events.cancel_event(_field(form, "uid") or "")
+        await record_change(service, request, result.change)
         # The result names the DJs who got a DM and those to tell by hand: shown right here
         return await page(request, past, order, result, 200 if result.ok else 400)
 

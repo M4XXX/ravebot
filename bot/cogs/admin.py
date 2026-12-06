@@ -26,7 +26,7 @@ from bot.cogs import SERVER_ONLY
 from bot.context import BotContext
 from bot.db import config as db_config
 from bot.db import events as db_events
-from bot.db.djs import get_all_djs
+from bot.db.djs import get_all_djs, get_dj_by_discord_id
 from bot.db.manual_events import mark_manual
 from bot.guild import NOT_HOME_TEXT, is_home
 from bot.policy import load_rules, rules_summary
@@ -42,6 +42,7 @@ from bot.services.event_defaults import (
     validate_event_draft,
 )
 from bot.services.event_replenish import mirror_new_event, replenish_guard
+from bot.services.history import record_for_user
 from bot.services.lineup import future_events, upcoming_event
 from bot.services.logo import MAX_LOGO_BYTES
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY, notify_management
@@ -424,6 +425,10 @@ class AdminCog(commands.Cog):
                     "create_event: could not record %r as manual", event_id, exc_info=True
                 )
 
+        await record_for_user(
+            self.ctx, inter.author, "create event",
+            f"created event {texts.event_name(event)} on {event_date.isoformat()}",
+        )
         notify_management(self.ctx)
         given_values = {k: v for k, v in values.items() if clean_value(k, v) is not None}
         values_saved = True
@@ -500,6 +505,18 @@ class AdminCog(commands.Cog):
         except LookupError:
             await inter.followup.send(texts.EDIT_EVENT_NOT_FOUND, ephemeral=True)
             return
+        changed = [
+            (label, getattr(found, attr), getattr(updated, attr))
+            for label, attr in (("genre", "genre"), ("location", "location"), ("note", "notes"))
+            if getattr(found, attr) != getattr(updated, attr)
+        ]
+        if changed:
+            await record_for_user(
+                self.ctx, inter.author, "edit event",
+                f"changed {', '.join(c[0] for c in changed)} of {updated.event_id}",
+                old=changed[0][1] if len(changed) == 1 else None,
+                new=changed[0][2] if len(changed) == 1 else None,
+            )
         await inter.followup.send(texts.edit_event_done(updated), ephemeral=True)
 
     @edit_event.autocomplete("event")
@@ -573,6 +590,10 @@ class AdminCog(commands.Cog):
             posted = False
 
         if posted:
+            await record_for_user(
+                self.ctx, inter.author, "post lineup update",
+                f"posted the lineup update for {chosen.event_id}",
+            )
             await inter.followup.send("Lineup posted.", ephemeral=True)
         else:
             await inter.followup.send(
@@ -677,6 +698,10 @@ class AdminCog(commands.Cog):
             slot_num=slot,
         )
         if success:
+            await record_for_user(
+                self.ctx, inter.author, "book dj slot",
+                f"booked {dj_name} into slot {slot} of {event}",
+            )
             await inter.followup.send(
                 f"Done. {dj_mention} is booked into slot {slot} of '{event}'.",
                 ephemeral=True,
@@ -741,6 +766,10 @@ class AdminCog(commands.Cog):
             slot_num=slot,
         )
         if success:
+            await record_for_user(
+                self.ctx, inter.author, "cancel dj slot",
+                f"cancelled {dj_name} from slot {slot} of {event}",
+            )
             await inter.followup.send(
                 f"Done. {dj_mention}'s booking in slot {slot} of '{event}' is cancelled.",
                 ephemeral=True,
@@ -839,12 +868,26 @@ class AdminCog(commands.Cog):
                 "The bot is not ready yet. Please try again in a moment.", ephemeral=True
             )
             return
+        before: bool | None = None  # the booking state before; None when unknown
+        try:
+            row = await get_dj_by_discord_id(self.ctx.db, dj.id) if self.ctx.db else None
+            before = bool(row["active_booking"]) if row is not None else None
+        except Exception:
+            logger.warning("automatic dj booking: reading the old state failed", exc_info=True)
         success, msg = await self.ctx.admin_booking_service.set_dj_active_status(
             inter.guild_id,
             dj.id,
             dj.display_name,
             enabled,
         )
+        if success and before is not enabled:
+            state = "on" if enabled else "off"
+            await record_for_user(
+                self.ctx, inter.author, "automatic dj booking",
+                f"switched automatic booking {state} for {dj.display_name}",
+                old=None if before is None else ("on" if before else "off"),
+                new=state,
+            )
         if success:
             if enabled:
                 reply = f"{dj.mention} is now active in the booking pool."
@@ -1036,6 +1079,10 @@ class AdminCog(commands.Cog):
             discord_id=discord_user.id if discord_user is not None else None,
             logo=image,
         )
+        if result.ok and result.dj_name:
+            await record_for_user(
+                self.ctx, inter.author, "dj add", f"added DJ {result.dj_name}"
+            )
         await inter.followup.send(result.reply_text(), ephemeral=True)
 
     @dj_base.sub_command(name="edit", description="Change a DJ on the DJ list")
@@ -1083,6 +1130,14 @@ class AdminCog(commands.Cog):
             fields=fields,
             logo=image,
         )
+        if result.ok and result.changes:
+            labels = [change[0] for change in result.changes]
+            await record_for_user(
+                self.ctx, inter.author, "dj edit",
+                f"changed {', '.join(labels)} of DJ {result.dj_name}",
+                old=result.changes[0][1] if len(labels) == 1 else None,
+                new=result.changes[0][2] if len(labels) == 1 else None,
+            )
         await inter.followup.send(result.reply_text(), ephemeral=True)
 
     @dj_base.sub_command(name="remove", description="Delete a DJ from the DJ list")
@@ -1159,6 +1214,11 @@ class _ConfirmDelete(disnake.ui.View):
                 admin_name=inter.author.name, dj_id=self._dj_id
             )
             text = result.message
+            if result.ok and result.dj_name:
+                await record_for_user(
+                    self._ctx, inter.author, "dj remove", f"removed DJ {result.dj_name}",
+                    count=result.count or None,
+                )
         except Exception:
             logger.exception("dj remove: delete failed")
             text = texts.GENERIC_ERROR
@@ -1215,6 +1275,11 @@ class _ConfirmCancelEvent(disnake.ui.View):
                 admin_name=inter.author.name, event_name=self._event_name
             )
             text = result.message
+            if result.ok and result.event_id:
+                await record_for_user(
+                    self._ctx, inter.author, "cancel event",
+                    f"cancelled event {result.event_id}", count=result.count or None,
+                )
         except Exception:
             logger.exception("cancel event: the service raised")
             text = texts.GENERIC_ERROR

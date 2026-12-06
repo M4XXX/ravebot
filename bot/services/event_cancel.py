@@ -75,6 +75,9 @@ class CancelResult:
     notified: tuple[str, ...] = ()
     by_hand: tuple[str, ...] = ()
     failed_slots: tuple[int, ...] = ()
+    # For the admin history: the canceled event and how many booked slots were emptied.
+    event_id: str | None = None
+    count: int = 0
 
 
 @dataclass(frozen=True)
@@ -225,6 +228,8 @@ class EventCancelService:
             tuple(notified),
             tuple(by_hand),
             tuple(failed_slots),
+            event_id=event.event_id,
+            count=len(set(bookings.lock_indexes) | set(bookings.row_indexes)) - len(failed_slots),
         )
 
     async def _remove_bookings(self, event: EventInfo, bookings: _Bookings) -> list[int]:

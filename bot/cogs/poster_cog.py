@@ -24,6 +24,7 @@ from bot.cogs.loop_support import prepare_loop, run_cycle
 from bot.context import BotContext
 from bot.guild import home_guild, is_home
 from bot.services import activation, poster_settings
+from bot.services.history import channel_text, read_quietly, record_for_user
 from bot.services.poster_settings import PosterSettings
 from bot.ui import texts
 from bot.ui.gates import refuse_in_maintenance
@@ -270,7 +271,16 @@ class PosterCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
+        guild_id = inter.guild_id
+        before = await read_quietly(
+            lambda: poster_settings.load(self._pool(), guild_id, self.ctx.poster_intent)
+        )
         await poster_settings.set_enabled(self._pool(), inter.guild_id, True)
+        if before is None or not before.enabled:  # None: the old state is unknown
+            await record_for_user(
+                self.ctx, inter.author, "poster enable", "enabled posters",
+                old=None if before is None else "off", new="on",
+            )
         _current, missing = await self._status(inter)
         self._changed()
         await inter.followup.send(texts.poster_enabled(missing), ephemeral=True)
@@ -281,7 +291,16 @@ class PosterCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
+        guild_id = inter.guild_id
+        before = await read_quietly(
+            lambda: poster_settings.load(self._pool(), guild_id, self.ctx.poster_intent)
+        )
         await poster_settings.set_enabled(self._pool(), inter.guild_id, False)
+        if before is None or before.enabled:  # None: the old state is unknown
+            await record_for_user(
+                self.ctx, inter.author, "poster disable", "disabled posters",
+                old=None if before is None else "on", new="off",
+            )
         await inter.followup.send(texts.POSTER_DISABLED, ephemeral=True)
 
     @poster_base.sub_command(
@@ -298,9 +317,20 @@ class PosterCog(commands.Cog):
             return
         assert inter.guild_id is not None
         await inter.response.defer(ephemeral=True)
+        guild_id = inter.guild_id
+        before = await read_quietly(
+            lambda: poster_settings.load(self._pool(), guild_id, self.ctx.poster_intent)
+        )
         await poster_settings.set_channel(
             self._pool(), inter.guild_id, None if channel is None else channel.id
         )
+        new_id = None if channel is None else channel.id
+        if before is None or new_id != before.channel_id:  # None: the old one is unknown
+            await record_for_user(
+                self.ctx, inter.author, "poster channel", "changed the poster image channel",
+                old=None if before is None else channel_text(inter.guild, before.channel_id),
+                new=channel_text(inter.guild, new_id),
+            )
         # Started before the reconcile, which reports no missing background during a scan
         await self._try_scan(force=True)
         if channel is None:

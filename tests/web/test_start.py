@@ -104,3 +104,28 @@ async def test_missing_registry_returns_none_with_generic_message(
     assert "Admin page could not start" in caplog.text
     assert "could not listen" not in caplog.text
     assert PASSWORD not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_start_hands_the_history_recorder_to_the_service() -> None:
+    """The page's changes reach ``ctx.record_history``: dropping it here fails this test."""
+    from unittest.mock import AsyncMock, patch
+
+    from bot.web.service import AdminPageService
+
+    ctx = _ctx(port=str(_free_port()))
+    ctx.record_history = AsyncMock()
+    seen: list[AdminPageService] = []
+
+    def create_app(service, password):
+        seen.append(service)
+        return aiohttp.web.Application()
+
+    with patch("bot.web.app.create_app", create_app):
+        runner = await start_admin_page(ctx, object())
+    try:
+        assert runner is not None and len(seen) == 1
+        await seen[0].record_history("actor", "x", "did a thing", old="a")
+    finally:
+        await stop_admin_page(runner)
+    ctx.record_history.assert_awaited_once_with("actor", "x", "did a thing", old="a")

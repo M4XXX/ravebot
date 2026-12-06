@@ -16,7 +16,7 @@ from typing import Any
 from bot.db import djs, manual_events
 from bot.db import events as db_events
 from bot.notion.models import FINISHED_STATUSES, EventInfo
-from bot.results import ActionResult
+from bot.results import ActionResult, Change
 from bot.timezone import local_today
 from bot.ui import texts
 from bot.web.app import ADMIN_NAME
@@ -272,7 +272,10 @@ class EventsOverviewService:
         )
         if not ok:
             return ActionResult(False, message)
-        return ActionResult(True, f"{name} is booked into slot {slot} of {event.event_id}.")
+        return ActionResult(
+            True, f"{name} is booked into slot {slot} of {event.event_id}.",
+            change=Change(f"booked {name} into slot {slot} of {event.event_id}"),
+        )
 
     async def cancel(self, uid: str, slot: int, dj_id: int) -> ActionResult:
         booking = self._ctx.admin_booking_service
@@ -292,7 +295,8 @@ class EventsOverviewService:
         if not ok:
             return ActionResult(False, message)
         return ActionResult(
-            True, f"{name}'s booking in slot {slot} of {event.event_id} is cancelled."
+            True, f"{name}'s booking in slot {slot} of {event.event_id} is cancelled.",
+            change=Change(f"cancelled {name} from slot {slot} of {event.event_id}"),
         )
 
     async def cancel_event(self, uid: str) -> ActionResult:
@@ -304,4 +308,9 @@ class EventsOverviewService:
         if isinstance(event, str):
             return ActionResult(False, event)
         result = await service.cancel_event(ADMIN_NAME, event.event_id)
-        return ActionResult(bool(result.ok), result.message)
+        change = None
+        if result.ok:
+            count = getattr(result, "count", 0) or None
+            name = getattr(result, "event_id", None) or event.event_id
+            change = Change(f"cancelled event {name}", count=count)
+        return ActionResult(bool(result.ok), result.message, change=change)

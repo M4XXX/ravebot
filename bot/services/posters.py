@@ -53,6 +53,7 @@ from bot.poster.template import Template, TemplateError, default_template, from_
 from bot.services import activation, poster_settings
 from bot.services.announcement_template import event_end
 from bot.services.fully_booked import is_fully_booked
+from bot.services.history import Reply
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.poster_backgrounds import BackgroundService
 from bot.services.poster_settings import PosterSettings
@@ -725,6 +726,9 @@ class PosterService:
     async def vote(self, message_id: int, admin_id: int, vote: str) -> str:
         """Store an admin's vote; returns the private reply text. Never raises.
 
+        The reply names the event (a ``Reply`` subject) only when the vote changed: the
+        same button pressed again returns the plain text, so no history entry is written.
+
         Runs without the reconcile lock: a pass can hold it for minutes (downloads,
         renders) and a block must not wait behind it. Nothing here creates a
         version; the vote is an upsert and the review edit shows the stored votes.
@@ -751,6 +755,7 @@ class PosterService:
             if isinstance(found, str):
                 return found
             poster, event = found
+            unchanged = poster.votes.get(admin_id) == vote  # the same button again
             await db_posters.set_vote(self.db, poster.id, admin_id, vote)
             poster = await db_posters.get_poster(self.db, poster.id) or poster
             await self._edit_review(poster, event)
@@ -760,8 +765,12 @@ class PosterService:
             return texts.POSTER_ACTION_FAILED
         self._schedule_tick()
         if vote == "block":
-            return texts.POSTER_VOTE_BLOCKED
-        return texts.POSTER_VOTE_ACCEPTED if fresh else texts.POSTER_VOTE_ACCEPTED_OUTDATED
+            text = texts.POSTER_VOTE_BLOCKED
+        else:
+            text = texts.POSTER_VOTE_ACCEPTED if fresh else texts.POSTER_VOTE_ACCEPTED_OUTDATED
+        if unchanged:  # nothing changed: a plain text, so the view records no entry
+            return text
+        return Reply(text, texts.event_name(event))  # the subject: the view records the vote
 
     async def new_background(self, message_id: int, admin_id: int) -> str:
         """Render the newest version again with another background. Never raises."""
@@ -817,7 +826,7 @@ class PosterService:
             return texts.POSTER_NEW_BG_FAILED
         await self._close_reviews(event, _now(), await db_ann.list_posts(self.db, event.page_id))
         await self._post_missing(event, await self._management_channel(guild.id))
-        return texts.POSTER_NEW_BG_DONE
+        return Reply(texts.POSTER_NEW_BG_DONE, texts.event_name(event))
 
     # --- announcements ------------------------------------------------------
 

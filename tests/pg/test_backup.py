@@ -112,6 +112,10 @@ async def _seed(pool) -> None:  # noqa: ANN001
         "INSERT INTO dj_applications (guild_id, user_id, status, review_message_id) "
         "VALUES (1, 2, 'declined', 3)"
     )
+    await pool.execute(
+        "INSERT INTO admin_history (guild_id, actor_kind, actor_id, actor_name, area, action, "
+        "summary) VALUES (1, 'admin', 2, 'Alice', 'config', 'set', 'Changed a setting')"
+    )
     await pool.execute("SELECT nextval('guest_dj_id_seq')")
     from bot.db.events import EventDraft, insert_event
 
@@ -135,6 +139,10 @@ async def test_import_round_trip(pool, tmp_path, monkeypatch) -> None:  # noqa: 
     ctx = _ctx(pool)
     result = await restore.import_database(ctx, data)
     assert result.ok, result.message
+    # One admin history entry: the number of tables, never the file's content
+    tables = json.loads(_gzip.decompress(data))["tables"]
+    assert result.change is not None and result.change.summary == "restored a backup"
+    assert result.change.count == len(tables) and result.change.old is None
     assert await _snapshot(pool) == before
     assert ctx.maintenance is None
     assert list(tmp_path.glob("*before-import*"))

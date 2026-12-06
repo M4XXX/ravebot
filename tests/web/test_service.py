@@ -521,7 +521,7 @@ async def test_rebuild_delegates_and_never_raises() -> None:
     with patch("bot.web.service.rebuild_from_notion",
                AsyncMock(return_value=ActionResult(True, "done"))) as rebuild:
         assert (await svc.rebuild_from_notion()).message == "done"
-    rebuild.assert_awaited_once_with(ctx)
+    rebuild.assert_awaited_once_with(ctx, post_result=False)
     with patch("bot.web.service.rebuild_from_notion", AsyncMock(side_effect=RuntimeError)):
         assert not (await svc.rebuild_from_notion()).ok
 

@@ -39,10 +39,11 @@ from bot.poster.template import (
     from_json,
     to_json,
 )
-from bot.results import ActionResult
+from bot.results import ActionResult, Change, settings_change
 from bot.services import poster_settings
 from bot.services.announcement_template import GENERAL, START
 from bot.services.dj_admin import logo_error_text, parse_discord_id
+from bot.services.history import channel_text, read_quietly
 from bot.services.lineup import future_events
 from bot.services.logo import LogoError, process_logo_async
 from bot.timezone import local_today
@@ -87,6 +88,8 @@ PRESET_FAILED = "The preset could not be saved. Please try again."
 MAX_PRESET_ID = 2**31 - 1
 DEFAULT_PREVIEW_COUNT = 6
 MAX_PREVIEW_COUNT = 100
+# asset kind -> its name in the admin history
+_ASSET_LABELS = {"club_logo": "club logo", "qr": "QR code", "image": "image", "font": "font"}
 
 
 class PreviewError(ValueError):
@@ -368,7 +371,14 @@ class PosterPageService:
         except Exception:
             logger.exception("Could not save the poster settings")
             return ActionResult(False, SAVE_FAILED)
-        return ActionResult(True, SETTINGS_SAVED)
+        change = settings_change([
+            ("the poster image channel", channel_text(guild, current.channel_id),
+             channel_text(guild, channel)),
+            ("the poster switch", current.enabled, "enabled" in raw),
+            ("the poster on general announcements", current.general, GENERAL in raw),
+            ("the poster on start announcements", current.start, START in raw),
+        ])
+        return ActionResult(True, SETTINGS_SAVED, change=change)
 
     # --- template -----------------------------------------------------------
 
@@ -388,27 +398,39 @@ class PosterPageService:
             logger.exception("Could not count the events a poster template changes")
             return None
 
-    async def store_template(self, template: Template, preset_ref: str = "") -> ActionResult:
+    async def store_template(
+        self, template: Template, preset_ref: str = "", *, reset: bool = False
+    ) -> ActionResult:
         """Store the template and schedule the posters to be checked again.
 
         The ref of the editor's base is stored with the preset's current name when it
-        names a built-in or a custom preset of this server, else nothing."""
+        names a built-in or a custom preset of this server, else nothing. ``reset`` says
+        the default layout comes from the Reset button (for the admin history)."""
         target = self._target()
         if target is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         db, guild = target
+        raw = to_json(template)
+        stored = await read_quietly(lambda: db_posters.get_template(db, guild.id))
+        before = stored or to_json(default_template())
         try:
             name = await self._base_name(db, guild.id, preset_ref)
             await db_posters.save_template(
-                db, guild.id, to_json(template),
-                preset_ref if name is not None else "", name or "",
+                db, guild.id, raw, preset_ref if name is not None else "", name or "",
             )
         except Exception:
             logger.exception("Could not save the poster template")
             return ActionResult(False, TEMPLATE_SAVE_FAILED)
         if self._ctx.poster_service is not None:
             self._ctx.poster_service.notify_changed()
-        return ActionResult(True, TEMPLATE_SAVED)
+        change = None
+        if before != raw:
+            summary = (
+                "reset the poster template to the default" if reset
+                else "changed the poster template"
+            )
+            change = Change(summary)
+        return ActionResult(True, TEMPLATE_SAVED, change=change)
 
     # --- preview ------------------------------------------------------------
 
@@ -567,7 +589,8 @@ class PosterPageService:
             logger.exception("Could not store a poster asset")
             return ActionResult(False, ASSET_FAILED)
         self._changed()
-        return ActionResult(True, ASSET_SAVED)
+        change = Change(f"added the poster {_ASSET_LABELS[kind]} {name}")
+        return ActionResult(True, ASSET_SAVED, change=change)
 
     async def asset_image(self, raw_id: str) -> bytes | None:
         """The PNG of an uploaded club logo or QR code, for its card; None when unknown."""
@@ -594,6 +617,8 @@ class PosterPageService:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         db, guild = target
         asset_id = int(text)
+        listed = await read_quietly(lambda: db_posters.list_assets(db, guild.id))
+        gone = next((a for a in listed or [] if a.id == asset_id), None)
         try:
             users: tuple[str, ...] = ()
             try:
@@ -606,10 +631,14 @@ class PosterPageService:
             logger.exception("Could not remove a poster asset")
             return ActionResult(False, ASSET_FAILED)
         self._changed()
+        change = None
+        if gone is not None:
+            label = _ASSET_LABELS.get(gone.kind, gone.kind)
+            change = Change(f"removed the poster {label} {gone.name}")
         if users:
             parts = ", ".join("Title" if u == "title" else f"image box {u}" for u in users)
-            return ActionResult(True, ASSET_REMOVED_USED.format(parts=parts))
-        return ActionResult(True, ASSET_REMOVED)
+            return ActionResult(True, ASSET_REMOVED_USED.format(parts=parts), change=change)
+        return ActionResult(True, ASSET_REMOVED, change=change)
 
     def _changed(self) -> None:
         """Posters are checked again: the logo, QR code or fonts changed."""

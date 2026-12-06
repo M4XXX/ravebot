@@ -4,6 +4,7 @@ from typing import Any
 
 import disnake
 
+from bot.services.history import record_for_user
 from bot.services.schedule import PendingChange
 from bot.ui import texts
 from bot.ui.gates import refuse_in_maintenance, require_right
@@ -78,6 +79,13 @@ class ApplyChangesView(disnake.ui.View):
         except Exception:
             logger.exception("apply view: apply failed")
             text = texts.GENERIC_ERROR
+        else:
+            if count:
+                await record_for_user(
+                    self._ctx, inter.author, "schedule apply",
+                    f"applied schedule changes to {count} event{'s' if count != 1 else ''}",
+                    count=count,
+                )
         await inter.edit_original_message(content=text, view=None)
 
     @disnake.ui.button(label=texts.APPLY_ALL, style=disnake.ButtonStyle.success)

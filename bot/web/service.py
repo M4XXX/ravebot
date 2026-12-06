@@ -9,7 +9,7 @@ import dataclasses
 import datetime
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,6 +23,7 @@ from bot.db import announcements as db_ann
 from bot.db import config as config_db
 from bot.db import dj_applications as db_dj_apps
 from bot.db import events as db_events
+from bot.db import history as db_history
 from bot.db import issues, outbox
 from bot.db.announcements import AnnouncementRule
 from bot.db.djs import get_dj_row
@@ -32,6 +33,7 @@ from bot.guild import home_guild, home_guild_id
 from bot.notion.models import EventInfo
 from bot.policy import BookingRules, current_rules, parse_rules_form, save_rules
 from bot.results import ActionResult as ActionResult  # re-export; lives in bot.results
+from bot.results import Change, field_change, settings_change, state
 from bot.services import announcement_settings as ann_settings
 from bot.services import discord_event_settings as de_settings
 from bot.services import dj_apply_settings, roles
@@ -59,6 +61,7 @@ from bot.services.discord_events import NAME_LIMIT as DISCORD_NAME_LIMIT
 from bot.services.discord_events import NO_LOCATION
 from bot.services.discord_lookup import find_member_by_username
 from bot.services.dj_admin import parse_discord_id
+from bot.services.history import channel_text, read_quietly
 from bot.services.lineup import upcoming_event
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.sync.cycle import CONFIG_GUILD_ID, LAST_ERROR_KEY, LAST_RUN_KEY
@@ -157,6 +160,12 @@ ANN_EMPTY_WARNING = (
 DE_SETTINGS_SAVED = "The Discord events setting is saved."
 DE_TEMPLATE_SAVED = "The Discord event template is saved."
 DE_TEMPLATE_RESET = "The Discord event template is back to the default."
+# sync issue choice -> what the admin history says was kept
+_ISSUE_KEPT = {
+    "postgres": "kept the bot's value",
+    "notion": "kept the Notion value",
+    "resynced": "wrote the bot's data to Notion again",
+}
 _OPERATIONS = {
     "upgrade": "The import from Notion is running.",
     "rebuild": "A rebuild from Notion is running.",
@@ -257,6 +266,17 @@ class DiscordEventsPageData:
     event: EventInfo | None
 
 
+HISTORY_PAGE_SIZE = 25
+
+
+@dataclass(frozen=True)
+class HistoryPageData:
+    """One page of the admin history; ``next_before`` is set when older entries exist."""
+
+    entries: list[db_history.Entry]
+    next_before: int | None
+
+
 @dataclass(frozen=True)
 class DiscordEventPreview:
     """The fields of a Discord event as they would be sent, for the live preview."""
@@ -307,6 +327,24 @@ def _merge_checks(real: TemplateCheck, sample: TemplateCheck) -> TemplateCheck:
     return TemplateCheck(not problems, problems, warnings, real.length, real.preview)
 
 
+def _hhmm(value: datetime.time) -> str:
+    return f"{value.hour:02d}:{value.minute:02d}"
+
+
+def _rule_line(rule: AnnouncementRule) -> str:
+    return texts.announce_rule_line(rule.id, rule.days_before, _hhmm(rule.post_time))
+
+
+def _changed_switches(before: dict[str, bool], after: dict[str, bool]) -> int:
+    """How many rights switches differ between two full sets."""
+    return sum(1 for key, on in after.items() if before.get(key, False) != on)
+
+
+def _with(result: ActionResult, change: Change | None) -> ActionResult:
+    """``result`` carrying ``change`` when it succeeded (a refusal changed nothing)."""
+    return dataclasses.replace(result, change=change) if result.ok else result
+
+
 def _parse_time(raw: str | None) -> datetime.datetime | None:
     if not raw:
         return None
@@ -334,17 +372,34 @@ def _avatar_url(obj: Any) -> str | None:
 
 class AdminPageService:
     def __init__(
-        self, ctx: BotContext, bot: Any, clock: Callable[[], float] = time.monotonic
+        self,
+        ctx: BotContext,
+        bot: Any,
+        clock: Callable[[], float] = time.monotonic,
+        history: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
         if ctx.admins is None:
             raise RuntimeError("The admin page needs the admin registry")
         self._ctx = ctx
+        self._history = history
         self._registry: AdminRegistry = ctx.admins
         self._management = AdminManagementService(ctx, bot)
         self._bot = bot
         self._clock = clock
         self._cache: dict[int, tuple[float, UserInfo]] = {}
         self.poster = PosterPageService(ctx, bot)
+
+    async def record_history(self, actor: Any, action: str, summary: str, **kw: Any) -> None:
+        """Write one admin history entry (the routes call it after a change succeeded).
+
+        Nothing happens without a recorder; never raises.
+        """
+        if self._history is None:
+            return
+        try:
+            await self._history(actor, action, summary, **kw)
+        except Exception:
+            logger.exception("History: recording %r failed", action)
 
     def notion_problem(self) -> str | None:
         """Why the Notion databases are unusable, or None when they are fine."""
@@ -380,6 +435,7 @@ class AdminPageService:
             True,
             "New Notion databases were created. Changes reach Notion again. The old "
             "data stays in the old databases.",
+            change=Change("created new Notion databases"),
         )
 
     # --- data and backup, Notion sync ---
@@ -425,11 +481,30 @@ class AdminPageService:
             return ActionResult(False, IMPORT_FAILED)
 
     async def rebuild_from_notion(self) -> ActionResult:
+        # The counts are read before ``post_rebuild_result`` posts and clears the report;
+        # only a report this call left behind is used and posted (a refusal leaves none).
+        waiting = self._ctx.rebuild_report
         try:
-            return await rebuild_from_notion(self._ctx)
+            result = await rebuild_from_notion(self._ctx, post_result=False)
         except Exception:
             logger.exception("The rebuild from Notion from the admin page failed")
             return ActionResult(False, REBUILD_ERROR)
+        own = self._ctx.rebuild_report
+        report = None
+        if own is not None and own is not waiting:
+            report = getattr(own, "result", None)
+            await post_rebuild_result(self._ctx)
+        events = getattr(report, "events", None)
+        slots = getattr(report, "slots", None)
+        djs = getattr(report, "djs", None)
+        if isinstance(events, int) and isinstance(slots, int) and isinstance(djs, int):
+            change = Change(
+                f"rebuilt the data from Notion: {events} events, {slots} slots, {djs} DJs",
+                count=events + slots + djs,
+            )
+        else:
+            change = Change("rebuilt the data from Notion")
+        return _with(result, change)
 
     async def open_issue(self, raw_id: str) -> IssueRow | None:
         issue_id = _parse_issue_id(raw_id)
@@ -446,7 +521,8 @@ class AdminPageService:
         cycle = self._ctx.sync_cycle
         if cycle is None:
             return ActionResult(False, SYNC_OFF)
-        return await cycle.resolve_issue(issue_id, choice)
+        result = await cycle.resolve_issue(issue_id, choice)
+        return _with(result, Change(f"resolved sync conflict #{issue_id}: {_ISSUE_KEPT[choice]}"))
 
     async def resync_all(self) -> ActionResult:
         ctx = self._ctx
@@ -457,7 +533,10 @@ class AdminPageService:
         count = await ctx.sync_cycle.resync_all()
         if count == 0:
             return ActionResult(False, RESYNC_NOTHING)
-        return ActionResult(True, f"{count} records are queued and written to Notion again.")
+        return ActionResult(
+            True, f"{count} records are queued and written to Notion again.",
+            change=Change("queued all records for Notion again", count=count),
+        )
 
     async def retry_import(self) -> ActionResult:
         """Run the startup import from Notion again after it failed; start the mirror.
@@ -503,7 +582,7 @@ class AdminPageService:
             return ActionResult(False, RETRY_FAILED.format(problem=ctx.sync_problem[:300]))
         if ctx.maintenance:
             return ActionResult(False, RETRY_ERROR)
-        return ActionResult(True, RETRY_DONE)
+        return ActionResult(True, RETRY_DONE, change=Change("retried the import from Notion"))
 
     @property
     def djs(self) -> Any:
@@ -551,12 +630,24 @@ class AdminPageService:
         guild_id = home_guild_id(self._bot)
         if guild_id is None or self._ctx.db is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        before = await read_quietly(lambda: current_rules(self._ctx.db, self._bot))
         try:
             await save_rules(self._ctx.db, guild_id, rules)
         except Exception:
             logger.exception("Could not save the booking rules")
             return ActionResult(False, "The booking rules could not be saved. Please try again.")
-        return ActionResult(True, "Booking rules saved.")
+        if before is None:
+            unknown = Change("changed the booking rules")  # the old rules could not be read
+            return ActionResult(True, "Booking rules saved.", change=unknown)
+        change = settings_change([
+            ("the slot limit switch", before.slot_limit_enabled, rules.slot_limit_enabled),
+            ("the slots per DJ and event", before.slot_limit_max, rules.slot_limit_max),
+            ("the cancel cutoff switch", before.cancel_cutoff_enabled,
+             rules.cancel_cutoff_enabled),
+            ("the cancel cutoff minutes", before.cancel_cutoff_minutes,
+             rules.cancel_cutoff_minutes),
+        ])
+        return ActionResult(True, "Booking rules saved.", change=change)
 
     # --- event announcements ---
 
@@ -660,7 +751,18 @@ class AdminPageService:
         except Exception:
             logger.exception("Could not save the announcement settings")
             return ActionResult(False, ANN_SAVE_FAILED)
-        return ActionResult(True, ANN_SETTINGS_RULE if rule_created else ANN_SETTINGS_SAVED)
+        guild = home_guild(self._bot)
+        new_channel = channel if "channel" in raw else current.channel_id
+        change = settings_change([
+            ("the announcement channel", channel_text(guild, current.channel_id),
+             channel_text(guild, new_channel)),
+            ("the general announcement", current.general_enabled, wanted[GENERAL]),
+            ("the start announcement", current.start_enabled, wanted[START]),
+            ("publishing announcements to following servers", current.publish,
+             "publish" in raw),
+        ])
+        message = ANN_SETTINGS_RULE if rule_created else ANN_SETTINGS_SAVED
+        return ActionResult(True, message, change=change)
 
     async def get_announcement_rule(self, rule_id: int) -> AnnouncementRule | None:
         target = self._ann_target()
@@ -677,11 +779,13 @@ class AdminPageService:
         if target is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         try:
-            await db_ann.add_rule(*target, *parsed)
+            added = await db_ann.add_rule(*target, *parsed)
         except Exception:
             logger.exception("Could not add an announcement rule")
             return ActionResult(False, ANN_SAVE_FAILED)
-        return ActionResult(True, ANN_RULE_ADDED)
+        return ActionResult(
+            True, ANN_RULE_ADDED, change=Change(f"added announcement rule {_rule_line(added)}")
+        )
 
     async def edit_rule(self, rule_id: int, raw: dict[str, str]) -> ActionResult:
         parsed = _parse_rule_form(raw)
@@ -690,6 +794,7 @@ class AdminPageService:
         target = self._ann_target()
         if target is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        stored = await read_quietly(lambda: self.get_announcement_rule(rule_id))
         try:
             saved = await db_ann.update_rule(*target, rule_id, *parsed)
         except Exception:
@@ -697,12 +802,22 @@ class AdminPageService:
             return ActionResult(False, ANN_SAVE_FAILED)
         if saved is None:
             return ActionResult(False, ANN_RULE_NOT_FOUND)
-        return ActionResult(True, ANN_RULE_UPDATED)
+        change: Change | None = Change(f"changed announcement rule {_rule_line(saved)}")
+        if stored is not None:
+            change = field_change(
+                [
+                    ("days before", str(stored.days_before), str(saved.days_before)),
+                    ("time", _hhmm(stored.post_time), _hhmm(saved.post_time)),
+                ],
+                f"announcement rule {_rule_line(saved)}",
+            )
+        return ActionResult(True, ANN_RULE_UPDATED, change=change)
 
     async def remove_rule(self, rule_id: int) -> ActionResult:
         target = self._ann_target()
         if target is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        stored = await read_quietly(lambda: self.get_announcement_rule(rule_id))
         try:
             removed = await db_ann.delete_rule(*target, rule_id)
         except Exception:
@@ -710,7 +825,10 @@ class AdminPageService:
             return ActionResult(False, ANN_SAVE_FAILED)
         if not removed:
             return ActionResult(False, ANN_RULE_NOT_FOUND)
-        return ActionResult(True, ANN_RULE_REMOVED)
+        line = _rule_line(stored) if stored is not None else f"#{rule_id}"
+        return ActionResult(
+            True, ANN_RULE_REMOVED, change=Change(f"removed announcement rule {line}")
+        )
 
     async def check_template(self, kind: str, text: str) -> TemplateCheck:
         """The same check a save runs, with the next event (or the sample) as preview."""
@@ -738,6 +856,7 @@ class AdminPageService:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         text = normalize_newlines(text)
         event = await self._next_event()
+        current = await read_quietly(lambda: ann_settings.load_settings(*target))
         try:
             check = await ann_settings.save_template(*target, kind, text, event=event)
         except Exception:
@@ -745,12 +864,29 @@ class AdminPageService:
             return ActionResult(False, ANN_SAVE_FAILED)
         if not check.ok:
             return ActionResult(False, "The template was not saved: " + " ".join(check.problems))
+        old = None
+        if current is not None:
+            old = current.general_template if kind == GENERAL else current.start_template
+        change = _template_change(f"the {kind} announcement template", old, text, kind)
         if not text.strip():
-            return ActionResult(True, ann_template_reset(kind))
+            return ActionResult(True, ann_template_reset(kind), change=change)
         message = ann_template_saved(kind)
         if check.warnings:
             message += " " + " ".join(check.warnings)
-        return ActionResult(True, message)
+        return ActionResult(True, message, change=change)
+
+    # --- admin history ---
+
+    async def history_page(self, before_id: int | None) -> HistoryPageData | None:
+        """25 entries older than ``before_id``, or None while the bot is not ready."""
+        target = self._ann_target()
+        if target is None:
+            return None
+        db, guild_id = target
+        rows = await db_history.list_page(db, guild_id, before_id, HISTORY_PAGE_SIZE + 1)
+        shown = rows[:HISTORY_PAGE_SIZE]
+        more = len(rows) > HISTORY_PAGE_SIZE
+        return HistoryPageData(shown, shown[-1].id if more else None)
 
     # --- Discord scheduled events ---
 
@@ -772,12 +908,16 @@ class AdminPageService:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         wanted = "enabled" in raw
         try:
-            if (await de_settings.load(*target)).enabled != wanted:
+            was = (await de_settings.load(*target)).enabled
+            if was != wanted:
                 await de_settings.set_enabled(*target, wanted)
         except Exception:
             logger.exception("Could not save the Discord events setting")
             return ActionResult(False, ANN_SAVE_FAILED)
-        return ActionResult(True, DE_SETTINGS_SAVED)
+        change = None
+        if was != wanted:
+            change = Change(f"switched Discord events {state(wanted)}", state(was), state(wanted))
+        return ActionResult(True, DE_SETTINGS_SAVED, change=change)
 
     async def check_discord_event_template(self, text: str) -> TemplateCheck:
         """The same check a save runs, with the next event (or the sample) as preview."""
@@ -822,6 +962,8 @@ class AdminPageService:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         text = normalize_newlines(text)
         event = await self._next_event()
+        stored = await read_quietly(lambda: de_settings.load(*target))
+        old = stored.template if stored is not None else None
         try:
             check = await de_settings.save_template(*target, text, event=event)
         except Exception:
@@ -829,12 +971,13 @@ class AdminPageService:
             return ActionResult(False, ANN_SAVE_FAILED)
         if not check.ok:
             return ActionResult(False, "The template was not saved: " + " ".join(check.problems))
+        change = _template_change("the Discord event template", old, text, DISCORD_EVENT)
         if not text.strip():
-            return ActionResult(True, DE_TEMPLATE_RESET)
+            return ActionResult(True, DE_TEMPLATE_RESET, change=change)
         message = DE_TEMPLATE_SAVED
         if check.warnings:
             message += " " + " ".join(check.warnings)
-        return ActionResult(True, message)
+        return ActionResult(True, message, change=change)
 
     # --- DJ applications ---
 
@@ -929,11 +1072,18 @@ class AdminPageService:
             logger.exception("Could not save the DJ application settings")
             return ActionResult(False, ANN_SAVE_FAILED)
         await self._dj_apply_sync()
+        # A refused switch still saves the channel and the review: those are recorded
+        change = settings_change([
+            ("the DJ application switch", current.enabled, enabled),
+            ("the DJ application channel", channel_text(guild, current.channel_id),
+             channel_text(guild, channel)),
+            ("the DJ application review", current.review, review),
+        ])
         if refused:
-            return ActionResult(False, dja_still_off(missing))
+            return ActionResult(False, dja_still_off(missing), change=change)
         if enabled and missing:
-            return ActionResult(True, dja_saved_but_missing(missing))
-        return ActionResult(True, DJA_SAVED)
+            return ActionResult(True, dja_saved_but_missing(missing), change=change)
+        return ActionResult(True, DJA_SAVED, change=change)
 
     async def _dj_apply_sync(self) -> None:
         """Update the Apply message and the reviews; a failure is logged, never shown."""
@@ -952,7 +1102,9 @@ class AdminPageService:
         if service is None:
             return ActionResult(False, texts.SCHEDULE_NOT_READY)
         reply = await service.clear_from_page(application_id)
-        return ActionResult(reply == texts.DJ_REVIEW_CLEARED_REPLY, reply)
+        subject = getattr(reply, "subject", None)
+        change = Change(f"cleared the decline of {subject}") if subject else None
+        return ActionResult(reply == texts.DJ_REVIEW_CLEARED_REPLY, str(reply), change=change)
 
     async def overview(self) -> Any:
         """The values behind the landing page tiles and permission list."""
@@ -1117,7 +1269,8 @@ class AdminPageService:
         if user_id is None:
             return ActionResult(False, FORMAT_MESSAGE)
         change = await self._management.add(user_id, ACTOR)
-        return ActionResult(change.ok, change.message)
+        done = Change(f"added admin {change.name}") if change.ok and change.name else None
+        return ActionResult(change.ok, change.message, change=done)
 
     async def remove_admin(self, raw_id: str) -> ActionResult:
         await self._registry.ensure_loaded()
@@ -1125,7 +1278,8 @@ class AdminPageService:
         if user_id is None:
             return ActionResult(False, FORMAT_MESSAGE)
         change = await self._management.remove(user_id, ACTOR)
-        return ActionResult(change.ok, change.message)
+        done = Change(f"removed admin {change.name}") if change.ok and change.name else None
+        return ActionResult(change.ok, change.message, change=done)
 
     # --- admin rights ---
 
@@ -1148,24 +1302,67 @@ class AdminPageService:
             return ActionResult(False, FORMAT_MESSAGE)
         if version != rights_version():
             return ActionResult(False, RIGHTS_STALE)
-        change = await self._management.save_rights(user_id, full_rights(keys), ACTOR)
-        return ActionResult(change.ok, change.message)
+        before = await self._effective_rights(user_id)
+        values = full_rights(keys)
+        change = await self._management.save_rights(user_id, values, ACTOR)
+        count = _changed_switches(before, values) if before is not None else None
+        done = None
+        if change.ok and count != 0:
+            done = Change(f"changed the rights of {change.name or user_id}", count=count)
+        return ActionResult(change.ok, change.message, change=done)
+
+    async def _effective_rights(self, user_id: int) -> dict[str, bool] | None:
+        """The rights an added admin has now (own set or the defaults), None if unknown."""
+        registry = self._registry
+        await registry.ensure_loaded()
+        if not registry.rights_loaded:
+            return None
+        return registry.custom(user_id) or registry.defaults()
 
     async def use_default_rights(self, raw_id: str) -> ActionResult:
         user_id = _parse_id(raw_id)
         if user_id is None:
             return ActionResult(False, FORMAT_MESSAGE)
+        await self._registry.ensure_loaded()
+        custom = self._registry.custom(user_id)
+        defaults = self._registry.defaults() if self._registry.rights_loaded else None
         change = await self._management.clear_rights(user_id, ACTOR)
-        return ActionResult(change.ok, change.message)
+        done = None
+        if change.ok and custom is not None:  # following the defaults already: no change
+            count = _changed_switches(custom, defaults) if defaults is not None else None
+            done = Change(
+                f"reset the rights of {change.name or user_id} to the default rights",
+                count=count or None,
+            )
+        return ActionResult(change.ok, change.message, change=done)
 
     async def save_default_rights(self, keys: list[str], version: str) -> ActionResult:
         if version != rights_version():
             return ActionResult(False, RIGHTS_STALE)
-        change = await self._management.save_default_rights(full_rights(keys), ACTOR)
-        return ActionResult(change.ok, change.message)
+        await self._registry.ensure_loaded()
+        before = self._registry.defaults() if self._registry.rights_loaded else None
+        values = full_rights(keys)
+        change = await self._management.save_default_rights(values, ACTOR)
+        count = _changed_switches(before, values) if before is not None else None
+        done = None
+        if change.ok and count != 0:
+            done = Change("changed the default rights", count=count)
+        return ActionResult(change.ok, change.message, change=done)
 
 
 def full_rights(keys: list[str]) -> dict[str, bool]:
     """Every right: on when its key was sent, off otherwise. Unknown keys are ignored."""
     sent = set(keys)
     return {right.key: right.key in sent for right in RIGHTS}
+
+
+def _template_change(label: str, old: str | None, text: str, kind: str) -> Change | None:
+    """The entry of a template save: old and new text (the recorder shortens both); an
+    empty text resets to the default. None when the template in effect is the same; an
+    old text that could not be read (None) counts as changed."""
+    new = text if text.strip() else DEFAULT_TEMPLATES[kind]
+    if new == old:
+        return None
+    if not text.strip():
+        return Change(f"reset {label} to the default", old, new)
+    return Change(f"changed {label}", old, new)

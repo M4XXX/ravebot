@@ -1275,6 +1275,19 @@ def rule_summary(field: str, value: str, every: int, anchor_label: str) -> str:
     return f'{field_name(field)} "{value}", every {every}, from {anchor_label}'
 
 
+def every_event(n: int) -> str:
+    """`every event`, `every 2nd event`, `every 11th event`."""
+    if n == 1:
+        return "every event"
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"every {n}{suffix} event"
+
+
+def rule_history_text(field: str, value: str, every: int, anchor_label: str) -> str:
+    """A rule in the admin history: `Genre "House" every 2nd event from Rave Night ...`."""
+    return f'{field_name(field)} "{value}" {every_event(every)} from {anchor_label}'
+
+
 def rule_line(rule_id: int | None, field: str, value: str, every: int, anchor_label: str) -> str:
     """`#3 · Location "B" · every 2 · from Rave Night · 05.12.2026`."""
     return (
