@@ -115,6 +115,8 @@ class DjResult:
     dj_name: str | None = None
     changes: tuple[tuple[str, object, object], ...] = ()
     count: int = 0
+    # An edit linked the guest to a server member (the DJ now has their Discord ID).
+    linked: bool = False
 
     def reply_text(self) -> str:
         """The message with the warnings appended, for a chat reply."""
@@ -416,7 +418,7 @@ class DjAdminService:
                     await self._log(admin_name, "edited", name)
                 return DjResult(
                     True, f"Saved {name} and linked the guest to @{username}.", warnings,
-                    dj_name=name, changes=changes,
+                    dj_name=name, changes=changes, linked=True,
                 )
         final_id = int(link_to.id) if linked and link_to is not None else dj_id
         fresh = await get_dj_row(db, final_id)
@@ -427,7 +429,7 @@ class DjAdminService:
             await self._after_link(dj_id, final_id, name, str(updates["discord_name"]))
             return DjResult(
                 True, f"Saved {name} and linked the guest to @{updates['discord_name']}.",
-                warnings, dj_name=name, changes=changes,
+                warnings, dj_name=name, changes=changes, linked=True,
             )
         await sync_dj(self._ctx, dj_id)
         return DjResult(True, f"Saved {name}.", warnings, dj_name=name, changes=changes)

@@ -310,7 +310,7 @@ def render_result(result: ImportResult, csrf: str) -> str:
         _list_card("Overwritten", [(n, "") for n in result.overwritten]),
         _list_card(
             "Skipped",
-            [(n, f"skipped: {result.skip_reasons.get(n, 'kept old')}") for n in result.skipped],
+            [(n, f"skipped: {reason}") for n, reason in result.skip_reasons],
         ),
         _list_card(
             "Changed since the preview",
@@ -323,12 +323,12 @@ def render_result(result: ImportResult, csrf: str) -> str:
     ]
     if result.notes:
         notes = "".join(f"<li>{_e(n)}</li>" for n in result.notes)
-        cards.append(
-            '<section class="card"><h3>Notes</h3>'
+        link = (
             "<p>When a guest was overwritten and the stored Discord user name belongs to a "
             "member of this server, the DJ was linked to that member.</p>"
-            f"<ul>{notes}</ul></section>"
+            if result.linked else ""
         )
+        cards.append(f'<section class="card"><h3>Notes</h3>{link}<ul>{notes}</ul></section>')
     cards.append(
         '<div class="actions"><a class="btn g" href="/djs">Go to the DJ list</a>'
         '<a class="btn" href="/data">Back to Data and backup</a></div>'

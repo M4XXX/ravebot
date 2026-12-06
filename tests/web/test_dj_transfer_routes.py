@@ -103,8 +103,9 @@ class FakeTransfer:
             change=Change(
                 "imported DJs from a file: 1 added, 1 overwritten, 2 skipped", count=2
             ),
-            skip_reasons={"Nova": "identical", "DJ Testa": "kept old"},
+            skip_reasons=[("Nova", "identical"), ("DJ Testa", "kept old")],
             notes=["Saved Mira New and linked the guest to @mira_new."],
+            linked=["Mira New"],
         )
 
     async def export(self, ids):
@@ -369,9 +370,7 @@ async def test_apply_passes_choices_and_records_one_history_entry() -> None:
     )
     text = body.decode()
     assert resp.status == 200
-    assert service.transfer.applied == [
-        ("tok-1", {"2": "use", "3": "keep"}, "The admin page")
-    ]
+    assert service.transfer.applied == [("tok-1", {"2": "use"}, "The admin page")]
     assert service.history == [(
         "web:POST /djs/import/apply",
         "imported DJs from a file: 1 added, 1 overwritten, 2 skipped",
@@ -383,13 +382,52 @@ async def test_apply_passes_choices_and_records_one_history_entry() -> None:
     assert "Sol" in text and "The stream link is broken." in text
     assert "Vega" in text and "changed since the preview" in text
     assert "linked the guest to @mira_new" in text
+    assert LINK_SENTENCE in text
+
+
+LINK_SENTENCE = "the DJ was linked to that member"
+
+
+async def test_apply_passes_only_use_choices() -> None:
+    service = Service()
+    service.transfer.store.put(service.transfer.preview)
+    await _post(
+        service, "/djs/import/apply",
+        [("token", "tok-1"), ("choice_2", "keep"), ("choice_3", "keep"), ("choice_4", "use")],
+    )
+    assert service.transfer.applied == [("tok-1", {"4": "use"}, "The admin page")]
+
+
+async def test_result_notes_without_a_link_leave_out_the_link_sentence() -> None:
+    service = Service()
+    service.transfer.store.put(service.transfer.preview)
+    service.transfer.result = ImportResult(
+        True, texts.dj_import_done(0, 1, 0, 0, 0), overwritten=["Mira New"],
+        notes=["Mira New: The link has no https."],
+    )
+    resp, body = await _post(service, "/djs/import/apply", [("token", "tok-1")])
+    text = body.decode()
+    assert resp.status == 200 and "Mira New: The link has no https." in text
+    assert LINK_SENTENCE not in text
+
+
+async def test_result_shows_each_skipped_dj_with_its_own_reason() -> None:
+    service = Service()
+    service.transfer.store.put(service.transfer.preview)
+    service.transfer.result = ImportResult(
+        True, texts.DJ_IMPORT_NOTHING, skipped=["Mira", "Mira"],
+        skip_reasons=[("Mira", "identical"), ("Mira", "kept old")],
+    )
+    resp, body = await _post(service, "/djs/import/apply", [("token", "tok-1")])
+    text = body.decode()
+    assert "skipped: identical" in text and "skipped: kept old" in text
 
 
 async def test_apply_with_nothing_written_records_nothing() -> None:
     service = Service()
     service.transfer.store.put(service.transfer.preview)
     service.transfer.result = ImportResult(True, texts.DJ_IMPORT_NOTHING, skipped=["Nova"],
-                                           skip_reasons={"Nova": "identical"})
+                                           skip_reasons=[("Nova", "identical")])
     resp, body = await _post(service, "/djs/import/apply", [("token", "tok-1")])
     assert resp.status == 200 and texts.DJ_IMPORT_NOTHING in body.decode()
     assert service.history == []

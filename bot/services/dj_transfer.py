@@ -108,11 +108,14 @@ class ImportResult:
     failed: list[tuple[str, str]] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)  # changed since the preview
     change: Change | None = None
-    # skipped DJ name -> "identical", "kept old" or "nothing to change"
-    skip_reasons: dict[str, str] = field(default_factory=dict)
+    # (DJ name, "identical" | "kept old" | "nothing to change"), one per skipped DJ in
+    # the order of ``skipped``; pairs, so two skipped DJs with the same name keep theirs
+    skip_reasons: list[tuple[str, str]] = field(default_factory=list)
     # what the DJ service reported beyond a plain save: a guest linked to a member,
     # warnings ("<DJ name>: <warning>")
     notes: list[str] = field(default_factory=list)
+    # the overwritten guests that the DJ service linked to a server member
+    linked: list[str] = field(default_factory=list)
 
 
 class PreviewStore:
@@ -343,12 +346,11 @@ class DjTransferService:
             c for c in preview.collisions if c.can_overwrite and choices.get(c.ref) == USE_NEW
         ]
         chosen_refs = {c.ref for c in chosen}
-        skip_reasons = {i.dj.name: "identical" for i in preview.identical}
-        skip_reasons.update(
+        skip_reasons = [
             (c.dj.name, "kept old") for c in preview.collisions if c.ref not in chosen_refs
-        )
-        skipped = [c.dj.name for c in preview.collisions if c.ref not in chosen_refs]
-        skipped += [i.dj.name for i in preview.identical]
+        ]
+        skip_reasons += [(i.dj.name, "identical") for i in preview.identical]
+        skipped = [name for name, _ in skip_reasons]
         if not preview.new and not chosen:
             return ImportResult(
                 True, texts.DJ_IMPORT_NOTHING, skipped=skipped, skip_reasons=skip_reasons
@@ -369,6 +371,7 @@ class DjTransferService:
         failed: list[tuple[str, str]] = []
         changed: list[str] = []
         notes: list[str] = []
+        linked: list[str] = []
         work: list[tuple[int, FileDj | Collision]] = [(int(d.ref), d) for d in preview.new]
         work += [(int(c.ref), c) for c in chosen]
         for _, item in sorted(work, key=lambda pair: pair[0]):
@@ -385,11 +388,13 @@ class DjTransferService:
             notes += extra
             if outcome == "added":
                 added.append(dj.name)
-            elif outcome == "overwritten":
+            elif outcome in ("overwritten", "linked"):
                 overwritten.append(dj.name)
+                if outcome == "linked":
+                    linked.append(dj.name)
             elif outcome == "skipped":
                 skipped.append(dj.name)
-                skip_reasons[dj.name] = "nothing to change"
+                skip_reasons.append((dj.name, "nothing to change"))
             elif outcome == "changed":
                 changed.append(dj.name)
             else:
@@ -407,7 +412,7 @@ class DjTransferService:
         return ImportResult(
             True, texts.dj_import_done(*counts), added=added, overwritten=overwritten,
             skipped=skipped, failed=failed, changed=changed, change=change,
-            skip_reasons=skip_reasons, notes=notes,
+            skip_reasons=skip_reasons, notes=notes, linked=linked,
         )
 
     async def _add(
@@ -456,8 +461,9 @@ class DjTransferService:
             clear_logo=clear_logo, notify=False,
         )
         if result.ok:
-            notes = [] if result.message == f"Saved {result.dj_name}." else [result.message]
-            return "overwritten", result.message, notes + _warnings(dj.name, result)
+            if getattr(result, "linked", False):
+                return "linked", result.message, [result.message, *_warnings(dj.name, result)]
+            return "overwritten", result.message, _warnings(dj.name, result)
         if result.message == NOTHING_TO_CHANGE:
             return "skipped", result.message, []
         return "failed", result.message, []

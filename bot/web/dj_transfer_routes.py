@@ -16,6 +16,7 @@ from aiohttp import web
 from multidict import MultiDictProxy
 
 from bot.results import ActionResult
+from bot.services.dj_transfer import USE_NEW
 from bot.services.dj_transfer_file import FileRefusal
 from bot.web.app import (
     ADMIN_NAME,
@@ -65,12 +66,13 @@ def _chosen_ids(form: MultiDictProxy[Any]) -> list[int]:
 
 
 def _choices(form: MultiDictProxy[Any]) -> dict[str, str]:
-    """choice_<ref> -> "use" or "keep"; anything else is left out (the service keeps)."""
+    """choice_<ref> -> "use" for every Use new; anything else is left out (the service
+    keeps)."""
     found: dict[str, str] = {}
     for key, value in form.items():
         match = _CHOICE.fullmatch(key)
-        if match and value in ("use", "keep"):
-            found[match.group(1)] = value
+        if match and value == USE_NEW:
+            found[match.group(1)] = USE_NEW
     return found
 
 

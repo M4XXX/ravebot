@@ -627,7 +627,7 @@ async def test_edit_link_failure_keeps_the_save_and_warns() -> None:
         result = await service.edit_dj(
             admin_name="A", dj_id=-1, fields={"discord_name": "luna_dj"}
         )
-    assert result.ok and result.message == "Saved Moonbeat."
+    assert result.ok and result.message == "Saved Moonbeat." and result.linked is False
     assert result.warnings == (
         "Saved. Linking to the Discord account failed and will be retried.",
     )
@@ -729,6 +729,7 @@ async def test_edit_guest_name_of_a_member_links_the_guest() -> None:
             admin_name="A", dj_id=-1, fields={"vrchat": "luna", "discord_name": "luna_dj"}
         )
     assert result.ok and "linked" in result.message and "@luna_dj" in result.message
+    assert result.linked is True
     assert update.call_args.kwargs == {"vrchat_name": "luna", "discord_name": "luna_dj"}
     convert.assert_awaited_once_with(ctx.db, -1, UID)
     assert {c.args[1] for c in fns["sync_dj"].await_args_list} == {-1, UID}
@@ -772,6 +773,7 @@ async def test_edit_unchanged_name_of_a_guest_now_on_the_server_links_on_save() 
             fields={"link": "https://twitch.tv/luna", "discord_name": "luna_dj"},
         )
     assert result.ok and result.message == "Saved Luna and linked the guest to @luna_dj."
+    assert result.linked is True
     lookup.assert_awaited_once()
     update.assert_awaited_once()
     fns["convert_guest"].assert_awaited_once_with(ctx.db, -4, UID)
@@ -789,7 +791,7 @@ async def test_edit_unchanged_name_of_a_guest_whose_member_is_a_dj_saves_unlinke
             admin_name="A", dj_id=-4,
             fields={"link": "https://twitch.tv/luna", "discord_name": "luna_dj"},
         )
-    assert result.ok and result.message == "Saved Luna."
+    assert result.ok and result.message == "Saved Luna." and result.linked is False
     assert mod.ALREADY_DJ_NOT_LINKED_TEXT.format(name="luna_dj") in result.warnings
     update.assert_awaited_once()
     fns["convert_guest"].assert_awaited_once_with(ctx.db, -4, UID)

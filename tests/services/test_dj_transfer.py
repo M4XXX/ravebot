@@ -10,7 +10,7 @@ from bot import maintenance
 from bot.services import dj_transfer as mod
 from bot.services.dj_admin import DjResult
 from bot.services.dj_transfer import DjTransferService, PreviewStore
-from bot.services.dj_transfer_file import FileRefusal, build_export
+from bot.services.dj_transfer_file import FileDj, FileRefusal, build_export
 from bot.services.logo import process_logo
 from bot.ui import texts
 from tests.conftest import make_real_ctx
@@ -566,9 +566,32 @@ async def test_skip_reasons_name_identical_kept_old_and_nothing_to_change(patche
     dj_admin.edit_dj.return_value = DjResult(False, "Nothing to change.")
     luna = next(c.ref for c in preview.collisions if c.dj.name == "Luna")
     result = await service.apply(preview.token, {luna: "use"}, admin_name="A")
-    assert result.skip_reasons == {
-        "Mira": "identical", "Nova": "kept old", "Luna": "nothing to change",
-    }
+    assert sorted(result.skip_reasons) == sorted([
+        ("Mira", "identical"), ("Nova", "kept old"), ("Luna", "nothing to change"),
+    ])
+    assert [name for name, _ in result.skip_reasons] == result.skipped
+
+
+async def test_skip_reasons_of_two_skipped_djs_with_the_same_name_are_both_kept(patched) -> None:
+    # An identical entry and a kept collision that share a name: each keeps its reason.
+    service, _, dj_admin, db = _service([_row(MEMBER, "Mira")])
+    patched(db)
+    same = FileDj("1", "Mira", None, "https://twitch.tv/x", None, MEMBER, None, None)
+    other = FileDj("2", "Mira", "VR", "https://twitch.tv/y", None, None, None, None)
+    preview = mod.Preview(
+        token="tok", new=[],
+        collisions=[mod.Collision(
+            ref="2", dj=other, existing=[_row(-2, "Mira")], matched_on=("DJ name",),
+            diffs=[], can_overwrite=True, fingerprint="f",
+        )],
+        identical=[mod.Identical(same, "Mira", "member", "Discord ID")],
+        rejected=[],
+    )
+    service.store.put(preview)
+    result = await service.apply("tok", {}, admin_name="A")
+    assert result.skipped == ["Mira", "Mira"]
+    assert sorted(result.skip_reasons) == [("Mira", "identical"), ("Mira", "kept old")]
+    dj_admin.edit_dj.assert_not_called()
 
 
 async def test_a_linked_guest_overwrite_gives_a_note(patched) -> None:
@@ -579,11 +602,25 @@ async def test_a_linked_guest_overwrite_gives_a_note(patched) -> None:
     )
     dj_admin.edit_dj.return_value = DjResult(
         True, "Saved Mira and linked the guest to @mira_new.", dj_name="Mira",
-        changes=(("discord name", "mira_old", "mira_new"),),
+        changes=(("discord name", "mira_old", "mira_new"),), linked=True,
     )
     result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
     assert result.overwritten == ["Mira"]
     assert result.notes == ["Saved Mira and linked the guest to @mira_new."]
+    assert result.linked == ["Mira"]
+
+
+async def test_the_link_note_follows_the_flag_not_the_message_text(patched) -> None:
+    # A plain save whose message is not exactly "Saved <name>." is no link.
+    service, _, dj_admin, _, preview, _ = await _prepared(
+        [_row(MEMBER, "Mira")], [_row(MEMBER, "Mira 2")], patched
+    )
+    dj_admin.edit_dj.return_value = DjResult(
+        True, "Saved Mira 2 (renamed).", dj_name="Mira 2", changes=(("name", "Mira", "Mira 2"),),
+    )
+    result = await service.apply(preview.token, {"1": "use"}, admin_name="A")
+    assert result.overwritten == ["Mira 2"]
+    assert result.notes == [] and result.linked == []
 
 
 async def test_a_plain_overwrite_gives_no_note_but_warnings_are_kept(patched) -> None:
