@@ -13,6 +13,11 @@ With Notion it also sets the post-restore flag: the next sync cycle moves Notion
 the restored mirror does not know (made after the backup) to the Notion trash with a
 warning instead of applying them.
 
+The admin history is not rolled back (spec call 10): the current rows stay and the file's
+rows are taken only when the current history is empty, in the same transaction. A file
+without the table leaves the history alone. The restore adds no entry itself; the web
+route records "restored a backup" after it succeeded.
+
 The file is unpacked in chunks and refused above ``MAX_UNPACKED`` bytes.
 """
 import asyncio
@@ -199,11 +204,67 @@ async def _insert_order(conn: asyncpg.Connection, names: list[str]) -> list[str]
     return ordered
 
 
+# The admin history is not rolled back by a restore (spec call 10): the current rows stay,
+# and only an empty history takes the backup's rows.
+HISTORY_TABLE = "admin_history"
+HISTORY_SEQUENCE = "admin_history_id_seq"
+
+
+async def _keeps_history(
+    conn: asyncpg.Connection, converted: dict[str, tuple[list[str], list[list[object]]]]
+) -> bool:
+    """True when the restore leaves the current admin history as it is.
+
+    A file without the table (made before revision 0031) never touches it. Otherwise the
+    table is locked against new entries until the restore commits, then checked.
+    """
+    if HISTORY_TABLE not in converted:
+        return True
+    await conn.execute(f"LOCK TABLE public.{HISTORY_TABLE} IN EXCLUSIVE MODE")
+    return bool(await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM public.{HISTORY_TABLE})"))
+
+
+async def _history_ids_after_rows(conn: asyncpg.Connection) -> None:
+    """Move the history id sequence past the highest row, so new entries do not collide."""
+    await conn.execute(
+        f"SELECT setval('public.{HISTORY_SEQUENCE}'::regclass, top) "
+        f"FROM (SELECT max(id) AS top FROM public.{HISTORY_TABLE}) AS rows_max "
+        "WHERE top IS NOT NULL AND top >= (SELECT CASE WHEN is_called THEN last_value + 1 "
+        f"ELSE last_value END FROM public.{HISTORY_SEQUENCE})"
+    )
+
+
+async def _read_history(pool: Any) -> list[asyncpg.Record]:
+    """The current history rows, kept aside while an older backup's schema lacks the table."""
+    if await pool.fetchval("SELECT to_regclass($1)", f"public.{HISTORY_TABLE}") is None:
+        return []
+    return list(await pool.fetch(f"SELECT * FROM public.{HISTORY_TABLE} ORDER BY id"))
+
+
+async def _put_back_history(conn: asyncpg.Connection, saved: list[asyncpg.Record]) -> None:
+    """Write the kept history rows back when the migrated restore left the table empty."""
+    if not saved or await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM public.{HISTORY_TABLE})"):
+        return
+    names = list(saved[0].keys())
+    placeholders = ", ".join(f"${i}" for i in range(1, len(names) + 1))
+    await conn.executemany(
+        f"INSERT INTO public.{HISTORY_TABLE} ({', '.join(_quote(c) for c in names)}) "
+        f"OVERRIDING SYSTEM VALUE VALUES ({placeholders})",
+        [list(row.values()) for row in saved],
+    )
+    await _history_ids_after_rows(conn)
+
+
 async def _write(
     conn: asyncpg.Connection,
     converted: dict[str, tuple[list[str], list[list[object]]]],
     sequences: dict[str, Any],
 ) -> None:
+    takes_history = not await _keeps_history(conn, converted)
+    if not takes_history:
+        # Neither the rows nor the id sequence of the file: both belong to the kept rows.
+        converted = {n: t for n, t in converted.items() if n != HISTORY_TABLE}
+        sequences = {s: v for s, v in sequences.items() if s != HISTORY_SEQUENCE}
     order = await _insert_order(conn, list(converted))
     if order:
         await conn.execute(
@@ -225,6 +286,8 @@ async def _write(
             "SELECT setval($1::regclass, $2, $3)",
             f"public.{_quote(seq)}", int(state["last_value"]), bool(state["is_called"]),
         )
+    if takes_history:
+        await _history_ids_after_rows(conn)
 
 
 # The first revision with the admin rights tables: going below it drops them, and coming
@@ -363,7 +426,11 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
                 # Wait for a running Notion cycle; it must not compare an old Notion
                 # snapshot with the restored data.
                 await stack.enter_async_context(ctx.sync_cycle.exclusive())
+            saved_history: list[asyncpg.Record] = []
             if migrating:
+                # Going below revision 0031 drops the history table; its rows come back
+                # after the restore (spec call 10). A failure writes the safety export back.
+                saved_history = await _read_history(pool)
                 stopped = await _load_old_revision(
                     ctx, converted, document, running, safety_file
                 )
@@ -374,6 +441,7 @@ async def _import_database(ctx: Any, data: bytes) -> ActionResult:
                 async with pool.acquire() as conn, conn.transaction():
                     if not migrating:
                         await _write(conn, converted, document["sequences"])
+                    await _put_back_history(conn, saved_history)
                     if notion:
                         # After the restored config, so the file cannot drop the mark.
                         await set_value(conn, CONFIG_GUILD_ID, PG_TRUTH_IMPORTED_KEY, "1")
