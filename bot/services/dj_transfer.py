@@ -13,18 +13,19 @@ changed since the preview, and a new DJ whose name or Discord identity was taken
 meanwhile, are not applied and are reported.
 
 A collision is a match on any one of: the Discord ID, the stored Discord user name (case
-ignored) or the DJ name (spacing and case ignored, as dj_name_exists). An overwrite never
+ignored) or the DJ name (spacing and case ignored, as dj_name_exists). A file guest's
+Discord user name also matches a member DJ when it is that server member's account name
+(resolved as add_dj resolves it, which would refuse the duplicate). An overwrite never
 changes a DJ's identity; only a guest overwritten by a guest gets the file's stored
 Discord user name.
 """
 import asyncio
 import hashlib
-import json
 import logging
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +33,8 @@ from bot import maintenance
 from bot.backup.export import write_safety_export
 from bot.db.djs import get_all_dj_rows, get_dj_match_row, get_dj_match_rows, get_logo_image
 from bot.results import Change
-from bot.services.dj_admin import NOT_READY
+from bot.services.dj_admin import DJ_CHANGED_TEXT, NOT_READY, UNKNOWN_DJ
+from bot.services.dj_fingerprint import dj_fingerprint
 from bot.services.dj_transfer_file import (
     FileDj,
     FileRefusal,
@@ -85,8 +87,8 @@ class Collision:
 class Identical:
     dj: FileDj
     existing_name: str
-    existing_identity: str  # "member, Discord ID n", "guest, Discord user name x", "guest"
-    file_identity: str  # "Discord ID n", "Discord user name x" or "none"
+    existing_identity: str  # identity_text of the DJ in the bot
+    file_identity: str  # identity_text of the file DJ
 
 
 @dataclass
@@ -162,8 +164,11 @@ def _norm_name(name: str | None) -> str:
     return clean_text(name or "").lower()
 
 
-def _matches(dj: FileDj, rows: Sequence[dict]) -> tuple[list[dict], tuple[str, ...]]:
-    """The existing rows this file DJ collides with, and on what."""
+def _matches(
+    dj: FileDj, rows: Sequence[dict], member_id: int | None = None
+) -> tuple[list[dict], tuple[str, ...]]:
+    """The existing rows this file DJ collides with, and on what. ``member_id``: the
+    server member a file guest's Discord user name belongs to (see _member_id)."""
     found: list[dict] = []
     reasons: set[str] = set()
     name = _norm_name(dj.name)
@@ -172,7 +177,10 @@ def _matches(dj: FileDj, rows: Sequence[dict]) -> tuple[list[dict], tuple[str, .
         if dj.discord_id is not None and int(row["discord_user_id"]) == dj.discord_id:
             why.append(BY_ID)
         stored = row.get("discord_name")
-        if dj.discord_name is not None and stored and stored.lower() == dj.discord_name.lower():
+        if dj.discord_name is not None and (
+            (stored and stored.lower() == dj.discord_name.lower())
+            or (member_id is not None and int(row["discord_user_id"]) == member_id)
+        ):
             why.append(BY_DISCORD_NAME)
         if _norm_name(row["dj_name"]) == name:
             why.append(BY_NAME)
@@ -190,25 +198,21 @@ def _shown(value: object) -> str | None:
     return None if value is None or value == "" else str(value)
 
 
-def _identity(dj_id: int | None, discord_name: str | None) -> str:
+def identity_text(dj_id: int | None, discord_name: str | None) -> str:
+    """How a DJ is known, in one wording for the DJ transfer service and pages: a member
+    (positive Discord ID) or a guest (no ID or a negative guest ID) with or without a
+    stored Discord user name."""
     if dj_id is not None and dj_id > 0:
-        return f"Discord ID {dj_id}"
-    return f"guest @{discord_name}" if discord_name else "guest"
-
-
-def _bot_identity(row: Mapping[str, Any]) -> str:
-    """How an existing DJ is known, for the "Already identical" list."""
-    dj_id = int(row["discord_user_id"])
-    if dj_id > 0:
         return f"member, Discord ID {dj_id}"
-    stored = row.get("discord_name")
-    return f"guest, Discord user name {stored}" if stored else "guest"
+    return f"guest, Discord user name {discord_name}" if discord_name else "guest"
+
+
+def _row_identity(row: Mapping[str, Any]) -> str:
+    return identity_text(int(row["discord_user_id"]), row.get("discord_name"))
 
 
 def _file_identity(dj: FileDj) -> str:
-    if dj.discord_id is not None:
-        return f"Discord ID {dj.discord_id}"
-    return f"Discord user name {dj.discord_name}" if dj.discord_name else "none"
+    return identity_text(dj.discord_id, dj.discord_name)
 
 
 def _both_guests(dj: FileDj, row: dict) -> bool:
@@ -230,27 +234,13 @@ def _diffs(dj: FileDj, row: dict) -> list[FieldDiff]:
         "Logo", "logo" if old_hash else None, "logo" if dj.logo else None,
         old_hash != _md5(dj.logo),
     ))
-    stored = row.get("discord_name")
-    old_identity = _identity(int(row["discord_user_id"]), stored.lower() if stored else None)
-    new_identity = _identity(dj.discord_id, dj.discord_name)
+    old_identity = _row_identity(row)
+    new_identity = _file_identity(dj)
     out.append(FieldDiff(
         "Discord identity", old_identity, new_identity, old_identity != new_identity,
         info=not _both_guests(dj, row),
     ))
     return out
-
-
-def _fingerprint(rows: Sequence[dict]) -> str:
-    """What the preview saw of the matched DJs; a changed DJ gives another value."""
-    data = [
-        [
-            int(r["discord_user_id"]), r["dj_name"], r.get("vrchat_name"),
-            r.get("stream_url_primary"), r.get("stream_url_backup"), r.get("discord_name"),
-            r.get("logo_hash"),
-        ]
-        for r in rows
-    ]
-    return hashlib.sha256(json.dumps(data).encode("utf-8")).hexdigest()
 
 
 def _warnings(name: str, result: Any) -> list[str]:
@@ -262,6 +252,20 @@ class DjTransferService:
         self._ctx = ctx
         self._djs = dj_admin
         self.store = store if store is not None else PreviewStore()
+
+    async def _member_id(
+        self, dj: FileDj, rows: Sequence[dict], resolve: Callable[[str], Awaitable[int | None]]
+    ) -> int | None:
+        """The member a file guest's Discord user name belongs to, when a member DJ could
+        be that member (add_dj would add the guest as that member and refuse a member
+        who is already a DJ). No lookup without a member DJ. ``resolve`` is one
+        DjAdminService.member_resolver per preview or apply (member cache first, few
+        Discord queries)."""
+        if dj.discord_id is not None or dj.discord_name is None:
+            return None
+        if not any(int(r["discord_user_id"]) > 0 for r in rows):
+            return None
+        return await resolve(dj.discord_name)
 
     # --- export ---
 
@@ -295,8 +299,9 @@ class DjTransferService:
         new: list[FileDj] = []
         collisions: list[Collision] = []
         identical: list[Identical] = []
+        resolve = self._djs.member_resolver()
         for dj in parsed.djs:
-            existing, matched_on = _matches(dj, rows)
+            existing, matched_on = _matches(dj, rows, await self._member_id(dj, rows, resolve))
             if not existing:
                 new.append(dj)
                 continue
@@ -304,12 +309,12 @@ class DjTransferService:
             single = len(existing) == 1
             if single and not any(d.differs and not d.info for d in diffs):
                 identical.append(Identical(
-                    dj, existing[0]["dj_name"], _bot_identity(existing[0]), _file_identity(dj)
+                    dj, existing[0]["dj_name"], _row_identity(existing[0]), _file_identity(dj)
                 ))
                 continue
             collisions.append(Collision(
                 ref=dj.ref, dj=dj, existing=existing, matched_on=matched_on, diffs=diffs,
-                can_overwrite=single, fingerprint=_fingerprint(existing),
+                can_overwrite=single, fingerprint=dj_fingerprint(existing),
             ))
         preview = Preview(
             token=secrets.token_urlsafe(16), new=new, collisions=collisions,
@@ -372,6 +377,7 @@ class DjTransferService:
         changed: list[str] = []
         notes: list[str] = []
         linked: list[str] = []
+        resolve = self._djs.member_resolver()
         work: list[tuple[int, FileDj | Collision]] = [(int(d.ref), d) for d in preview.new]
         work += [(int(c.ref), c) for c in chosen]
         for _, item in sorted(work, key=lambda pair: pair[0]):
@@ -381,7 +387,9 @@ class DjTransferService:
                 if isinstance(item, Collision):
                     outcome, message, extra = await self._overwrite(item, admin_name)
                 else:
-                    outcome, message, extra = await self._add(item, current, admin_name)
+                    outcome, message, extra = await self._add(
+                        item, current, admin_name, resolve
+                    )
             except Exception:
                 logger.exception("Importing DJ entry %s failed", dj.ref)
                 outcome, message = "failed", texts.DJ_IMPORT_DJ_FAILED
@@ -416,9 +424,10 @@ class DjTransferService:
         )
 
     async def _add(
-        self, dj: FileDj, current: Sequence[dict], admin_name: str
+        self, dj: FileDj, current: Sequence[dict], admin_name: str,
+        resolve: Callable[[str], Awaitable[int | None]],
     ) -> tuple[str, str, list[str]]:
-        existing, _ = _matches(dj, current)
+        existing, _ = _matches(dj, current, await self._member_id(dj, current, resolve))
         if existing:
             return "changed", "", []
         result = await self._djs.add_dj(
@@ -443,7 +452,7 @@ class DjTransferService:
         assert db is not None
         dj_id = int(collision.existing[0]["discord_user_id"])
         row = await get_dj_match_row(db, dj_id)
-        if row is None or _fingerprint([row]) != collision.fingerprint:
+        if row is None or dj_fingerprint([row]) != collision.fingerprint:
             return "changed", "", []
         dj = collision.dj
         fields: dict[str, str | None] = {
@@ -458,7 +467,7 @@ class DjTransferService:
         clear_logo = dj.logo is None and bool(row.get("has_logo"))
         result = await self._djs.edit_dj(
             admin_name=admin_name, dj_id=dj_id, fields=fields, logo=logo,
-            clear_logo=clear_logo, notify=False,
+            clear_logo=clear_logo, notify=False, expected_fingerprint=collision.fingerprint,
         )
         if result.ok:
             if getattr(result, "linked", False):
@@ -466,6 +475,8 @@ class DjTransferService:
             return "overwritten", result.message, _warnings(dj.name, result)
         if result.message == NOTHING_TO_CHANGE:
             return "skipped", result.message, []
+        if result.message in (DJ_CHANGED_TEXT, UNKNOWN_DJ):  # changed or deleted since
+            return "changed", "", []
         return "failed", result.message, []
 
     async def _log(

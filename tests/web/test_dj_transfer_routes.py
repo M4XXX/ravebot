@@ -83,7 +83,7 @@ def _preview(token: str = "tok-1") -> Preview:
         token=token,
         new=[_dj("1", "Luna", vrchat="Luna VR", logo=PNG, discord_name="luna_dj")],
         collisions=[single, locked],
-        identical=[Identical(_dj("4", "Nova"), "Nova", "guest", "none")],
+        identical=[Identical(_dj("4", "Nova"), "Nova", "guest", "guest")],
         rejected=[Rejected("entry 5", "The stream link is missing.")],
     )
 
@@ -213,7 +213,8 @@ async def test_export_page_lists_every_dj_with_a_checkbox() -> None:
     assert 'action="/djs/export"' in text and 'method="post"' in text
     for row in ROWS:
         assert f'name="dj" value="{row["discord_user_id"]}"' in text
-    assert "DJ Testa" in text and "@testa_dj" in text and f"{MEMBER}" in text
+    assert "DJ Testa" in text and "guest, Discord user name testa_dj" in text
+    assert f"member, Discord ID {MEMBER}" in text and "guest @" not in text
     assert "guest" in text.lower() and "https://youtube.com/mira" in text
     assert 'name="scope" value="selected"' in text and 'name="scope" value="all"' in text
     assert "Export selected" in text and "Export all" in text
@@ -278,7 +279,10 @@ async def test_import_upload_shows_the_preview_with_three_groups_and_a_default_k
     for heading in ("New", "Collisions", "Already identical", "Cannot be imported"):
         assert f">{heading}" in text, heading
     # new DJ with links, Discord identity and logo thumbnail
-    assert "Luna" in text and "Luna VR" in text and "@luna_dj" in text
+    assert "Luna" in text and "Luna VR" in text
+    assert "guest, Discord user name luna_dj" in text and "guest @" not in text
+    # the locked collision lists the bot's DJs with the same identity wording
+    assert "DJ Testa (guest, Discord user name testa_dj)" in text
     assert 'src="/djs/import/logo/tok-1/1"' in text
     # collision table, old and new logo, the radio pair with Keep old checked
     assert "Mira New" in text and "matches" in text

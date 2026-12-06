@@ -11,6 +11,7 @@ written to Postgres; the Notion mirror follows in the background (changed()).
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from bot.db import events as db_events
 from bot.db import mirror as db_mirror
 from bot.db.bookings import get_dj_slot_locks
 from bot.db.djs import (
+    DjChanged,
     convert_guest,
     delete_dj,
     dj_name_exists,
@@ -31,9 +33,11 @@ from bot.db.djs import (
     list_named_guests,
     next_guest_id,
     update_dj_fields,
+    update_dj_fields_if,
 )
 from bot.guild import home_guild
 from bot.services.discord_lookup import find_member_by_username, is_person
+from bot.services.dj_fingerprint import dj_fingerprint
 from bot.services.dj_sync import sync_dj
 from bot.services.dj_validation import (
     check_link,
@@ -70,7 +74,10 @@ LOOKUP_FAILED_TEXT = "The Discord user name could not be checked; saved as a gue
 LINK_FAILED_TEXT = "Saved. Linking to the Discord account failed and will be retried."
 GUEST_ONLY_TEXT = "A Discord user name can be stored only for a guest DJ."
 ALREADY_DJ_NOT_LINKED_TEXT = "Saved. @{name} is already a DJ, so the guest was not linked."
+DJ_CHANGED_TEXT = "The DJ was changed meanwhile, so nothing was saved."
 _NAME_PATTERN = re.compile(r"[a-z0-9_.]{2,32}")
+# Most Discord member queries one member_resolver makes (a server not fully cached)
+MAX_MEMBER_QUERIES = 50
 
 
 def logo_error_text(exc: LogoError) -> str:
@@ -308,11 +315,14 @@ class DjAdminService:
         logo: bytes | None = None,
         clear_logo: bool = False,
         notify: bool = True,
+        expected_fingerprint: str | None = None,
     ) -> DjResult:
         """Change the given fields. Keys: name, link, alt_link, vrchat, discord_name.
 
         ``clear_logo`` removes the stored logo (not together with ``logo``); ``notify=False``
-        skips the admin log note.
+        skips the admin log note. With ``expected_fingerprint`` (dj_fingerprint of the DJ
+        as the caller saw it) the DJ is checked again in the write transaction, row
+        locked, and a DJ changed since is not written: DjResult(False, DJ_CHANGED_TEXT).
 
         An empty alt_link, vrchat or discord_name clears it; name and link cannot be empty.
         discord_name is only for a guest, and not for a name of a member of the server.
@@ -391,7 +401,16 @@ class DjAdminService:
                         f"{existing['dj_name']}. The guest was not linked.",
                     )
             try:
-                updated = await update_dj_fields(db, dj_id, **updates)
+                if expected_fingerprint is None:
+                    updated = await update_dj_fields(db, dj_id, **updates)
+                else:
+                    wanted_print = expected_fingerprint
+                    updated = await update_dj_fields_if(
+                        db, dj_id, lambda current: dj_fingerprint([current]) == wanted_print,
+                        **updates,
+                    )
+            except DjChanged:
+                return DjResult(False, DJ_CHANGED_TEXT)
             except asyncpg.UniqueViolationError as exc:
                 stored = updates.get("discord_name")
                 taken = stored if isinstance(stored, str) else None
@@ -621,6 +640,43 @@ class DjAdminService:
         return DjResult(True, f"Deleted {name}.{extra}", dj_name=name, count=count)
 
     # --- helpers ---
+
+    async def member_id(self, name: str) -> int | None:
+        """The Discord ID of the home server member with this (normalized) account name,
+        resolved as add_dj resolves a Discord user name; None when there is no such member
+        or the lookup failed (add_dj then saves a guest)."""
+        member, _failed = await self._find_member(name)
+        return int(member.id) if member is not None else None
+
+    def member_resolver(self) -> "Callable[[str], Awaitable[int | None]]":
+        """A member_id for many names (the DJ import): the account names of the home
+        server's member cache are read once (persons only, case ignored); a name not in
+        it is asked from Discord only when the member list is not fully cached, and at
+        most MAX_MEMBER_QUERIES times, after which it counts as no member."""
+        guild = home_guild(self._bot)
+        cached: dict[str, int] = {}
+        for member in (getattr(guild, "members", ()) or ()) if guild is not None else ():
+            raw = getattr(member, "name", None)
+            if isinstance(raw, str) and is_person(member):
+                cached.setdefault(raw.lower(), int(member.id))
+        can_query = guild is not None and getattr(guild, "chunked", False) is not True
+        left = MAX_MEMBER_QUERIES
+
+        async def resolve(name: str) -> int | None:
+            nonlocal left
+            if name in cached:
+                return cached[name]
+            if not can_query or left <= 0:
+                return None
+            left -= 1
+            try:
+                member = await find_member_by_username(guild, name)
+            except Exception:
+                logger.warning("Could not look up a Discord user name", exc_info=True)
+                return None
+            return int(member.id) if member is not None else None
+
+        return resolve
 
     async def _find_member(self, name: str) -> tuple[Any, bool]:
         """(The member of the home server with this account name or None, lookup failed).

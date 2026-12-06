@@ -648,6 +648,7 @@ DJ_FILE_TOO_MANY = (
     "This file has more DJs than the bot imports at once (at most {max_djs}). "
     "Nothing was changed."
 )
+DJ_FILE_LOGOS_TOO_LARGE = "The logos in this file are too large together."
 DJ_FILE_TOO_LARGE = (
     "This file is larger than the bot reads from a DJ export. Nothing was changed."
 )

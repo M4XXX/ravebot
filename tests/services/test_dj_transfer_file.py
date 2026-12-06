@@ -458,3 +458,34 @@ async def test_only_expected_entries_are_read():
     parsed = await parse_file(_zip(_doc([_dj()]), files))
     assert [dj.name for dj in parsed.djs] == ["Nova"]
     assert parsed.rejected == []
+
+
+# --- the total size of the processed logos ---
+
+
+def _logo_file(count: int) -> tuple[bytes, list[bytes]]:
+    logos = [_png((10 * i, 20, 30)) for i in range(1, count + 1)]
+    djs = [_dj(name=f"Nova {i}", logo=f"logos/{i}.png") for i in range(1, count + 1)]
+    files = {f"logos/{i}.png": logo for i, logo in enumerate(logos, start=1)}
+    return _zip(_doc(djs), files), logos
+
+
+def test_total_logo_limit_is_200_mib():
+    assert mod.MAX_TOTAL_LOGOS == 200 * 1024 * 1024
+
+
+async def test_processed_logos_above_the_total_limit_refuse_the_file(monkeypatch):
+    data, logos = _logo_file(3)
+    monkeypatch.setattr(mod, "MAX_TOTAL_LOGOS", sum(len(x) for x in logos) - 1)
+    assert await _refused(data) == texts.DJ_FILE_LOGOS_TOO_LARGE
+
+
+async def test_processed_logos_at_the_total_limit_still_parse(monkeypatch):
+    data, logos = _logo_file(3)
+    monkeypatch.setattr(mod, "MAX_TOTAL_LOGOS", sum(len(x) for x in logos))
+    parsed = await parse_file(data)
+    assert [dj.logo for dj in parsed.djs] == logos
+
+
+def test_logos_too_large_text():
+    assert texts.DJ_FILE_LOGOS_TOO_LARGE == "The logos in this file are too large together."

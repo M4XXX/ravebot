@@ -855,3 +855,150 @@ async def test_edit_dj_logo_and_clear_logo_together_is_refused() -> None:
         )
     assert not result.ok and "logo" in result.message.lower()
     update.assert_not_awaited()
+
+
+# --- member_id: a Discord user name resolved like add_dj does ---
+
+
+async def test_member_id_is_the_id_of_the_member_with_the_name() -> None:
+    service, _ = _service()
+    with _home(), _lookup(MagicMock(id=UID)) as lookup:
+        assert await service.member_id("luna_dj") == UID
+    assert lookup.await_args.args[1] == "luna_dj"
+
+
+@pytest.mark.parametrize("lookup", [_lookup(None), _lookup(exc=RuntimeError("down"))])
+async def test_member_id_is_none_without_a_member_or_on_a_failed_lookup(lookup) -> None:
+    service, _ = _service()
+    with _home(), lookup:
+        assert await service.member_id("luna_dj") is None
+
+
+async def test_member_id_is_none_without_a_home_server() -> None:
+    service, _ = _service()
+    with _home(None):
+        assert await service.member_id("luna_dj") is None
+
+
+# --- edit with an expected fingerprint (the DJ import's overwrite) ---
+
+
+def _checked(current: dict):
+    """A fake update_dj_fields_if: runs the check on ``current`` like the real one does
+    inside its transaction."""
+    async def update(db, dj_id, check, **fields):  # noqa: ANN001, ANN202
+        if not check(current):
+            raise mod.DjChanged
+        return True
+    return AsyncMock(side_effect=update)
+
+
+MATCH_ROW = {
+    "discord_user_id": -1, "dj_name": "Moonbeat", "vrchat_name": None,
+    "stream_url_primary": "https://twitch.tv/moon", "stream_url_backup": None,
+    "discord_name": None, "has_logo": False, "logo_hash": None,
+}
+
+
+async def test_edit_with_the_expected_fingerprint_writes_inside_the_check() -> None:
+    service, _ = _service()
+    checked = _checked(MATCH_ROW)
+    plain = AsyncMock(return_value=True)
+    with _Patched(
+        get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=plain,
+        update_dj_fields_if=checked,
+    ):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"name": "Moon"},
+            expected_fingerprint=mod.dj_fingerprint([MATCH_ROW]),
+        )
+    assert result.ok, result
+    checked.assert_awaited_once()
+    assert checked.await_args.kwargs == {"dj_name": "Moon"}
+    plain.assert_not_awaited()
+
+
+async def test_edit_of_a_dj_changed_since_the_fingerprint_is_refused() -> None:
+    service, ctx = _service()
+    checked = _checked({**MATCH_ROW, "vrchat_name": "Edited meanwhile"})
+    sync = AsyncMock(return_value=True)
+    with _Patched(
+        get_dj_row=AsyncMock(return_value=ROW), update_dj_fields_if=checked, sync_dj=sync,
+    ):
+        result = await service.edit_dj(
+            admin_name="A", dj_id=-1, fields={"name": "Moon"},
+            expected_fingerprint=mod.dj_fingerprint([MATCH_ROW]),
+        )
+    assert not result.ok and result.message == mod.DJ_CHANGED_TEXT
+    sync.assert_not_awaited()
+    ctx.log_service.log_dj_list_change.assert_not_awaited()
+
+
+async def test_edit_without_a_fingerprint_uses_the_plain_update() -> None:
+    service, _ = _service()
+    checked = AsyncMock()
+    plain = AsyncMock(return_value=True)
+    with _Patched(
+        get_dj_row=AsyncMock(return_value=ROW), update_dj_fields=plain,
+        update_dj_fields_if=checked,
+    ):
+        result = await service.edit_dj(admin_name="A", dj_id=-1, fields={"name": "Moon"})
+    assert result.ok
+    plain.assert_awaited_once()
+    checked.assert_not_awaited()
+
+
+# --- member_resolver: many names, few Discord queries ---
+
+
+def _guild(members, *, chunked: bool):
+    return MagicMock(
+        members=members, chunked=chunked, query_members=AsyncMock(return_value=[])
+    )
+
+
+def _cached_person(name: str, uid: int, *, bot: bool = False):
+    member = MagicMock(id=uid, bot=bot, discriminator="0")
+    member.name = name  # MagicMock(name=...) would only name the mock
+    return member
+
+
+async def test_resolver_uses_the_member_cache_case_insensitively_without_queries() -> None:
+    service, _ = _service()
+    bot_account = _cached_person("helper", 7, bot=True)
+    guild = _guild([_cached_person("Luna_DJ", UID), bot_account], chunked=True)
+    with _home(guild):
+        resolve = service.member_resolver()
+        assert await resolve("luna_dj") == UID
+        assert await resolve("helper") is None
+        assert await resolve("nobody") is None
+    guild.query_members.assert_not_awaited()
+
+
+async def test_resolver_on_an_uncached_server_caps_the_queries() -> None:
+    service, _ = _service()
+    guild = _guild([_cached_person("luna_dj", UID)], chunked=False)
+    with _home(guild):
+        resolve = service.member_resolver()
+        found = [await resolve(f"guest_{i}") for i in range(500)]
+        assert await resolve("luna_dj") == UID  # the cache still answers
+    assert found == [None] * 500
+    assert guild.query_members.await_count == mod.MAX_MEMBER_QUERIES == 50
+
+
+async def test_resolver_queries_an_uncached_server_and_survives_errors() -> None:
+    service, _ = _service()
+    guild = _guild([], chunked=False)
+    guild.query_members = AsyncMock(
+        side_effect=[[_cached_person("Nova_DJ", UID)], RuntimeError("down")]
+    )
+    with _home(guild):
+        resolve = service.member_resolver()
+        assert await resolve("nova_dj") == UID
+        assert await resolve("sol") is None
+
+
+async def test_resolver_without_a_home_server_finds_nobody() -> None:
+    service, _ = _service()
+    with _home(None):
+        assert await service.member_resolver()("luna_dj") is None
