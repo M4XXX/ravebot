@@ -445,7 +445,7 @@ Adding a command or button:
 2. Map every admin-gated view or modal in `BUTTON_RIGHTS` (`"module.Class": "right key"`) and call `require_right` in it.
 3. A command that only owners may run goes in `OWNER_ONLY_COMMANDS` instead.
 4. An autocomplete runs no cog check: pass the leaf key explicitly (`key="edit event"`) and return nothing for a blocked admin.
-5. No migration is needed. A right with no stored default counts as off for admins and shows as "new" on the admin page until the owner switches it on; the bot posts one admin-log notice at start that lists such rights.
+5. No migration is needed. A right with no stored default counts as off for admins and shows as "new" on the admin page until the owner switches it on; the bot names such rights in one admin-log notice at start, once per right: posted keys are stored in `admin_right_announced` (migration `0032`).
 
 Renaming a right: add a migration that updates `right_key` in both `admin_right_defaults` and `admin_rights`. Without it the old key is a stale row and the renamed right starts off.
 

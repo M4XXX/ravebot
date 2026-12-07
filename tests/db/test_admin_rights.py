@@ -36,6 +36,20 @@ async def test_save_defaults_replaces_in_one_transaction() -> None:
 
 
 @pytest.mark.asyncio
+async def test_load_and_mark_announced() -> None:
+    from bot.db.admin_rights import load_announced, mark_announced
+
+    pool = MagicMock()
+    pool.fetch = AsyncMock(return_value=[{"right_key": "setup"}])
+    pool.execute = AsyncMock()
+    assert await load_announced(pool) == {"setup"}
+    await mark_announced(pool, ["dj add"])
+    sql, keys = pool.execute.await_args.args
+    assert "INSERT INTO admin_right_announced" in sql and "ON CONFLICT DO NOTHING" in sql
+    assert keys == ["dj add"]
+
+
+@pytest.mark.asyncio
 async def test_load_custom_groups_by_admin() -> None:
     from bot.db.admin_rights import load_custom
 

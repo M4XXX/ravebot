@@ -20,6 +20,19 @@ async def save_defaults(db: asyncpg.Pool, values: Mapping[str, bool]) -> None:
         )
 
 
+async def load_announced(db: asyncpg.Pool) -> set[str]:
+    rows = await db.fetch("SELECT right_key FROM admin_right_announced")
+    return {row["right_key"] for row in rows}
+
+
+async def mark_announced(db: asyncpg.Pool, keys: list[str]) -> None:
+    await db.execute(
+        "INSERT INTO admin_right_announced (right_key) "
+        "SELECT unnest($1::text[]) ON CONFLICT DO NOTHING",
+        keys,
+    )
+
+
 async def load_custom(db: asyncpg.Pool) -> dict[int, dict[str, bool]]:
     rows = await db.fetch("SELECT discord_user_id, right_key, allowed FROM admin_rights")
     result: dict[int, dict[str, bool]] = {}

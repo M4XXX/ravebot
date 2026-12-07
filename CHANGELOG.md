@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The "New admin commands are off" notice is posted once per new right, not at every start
+
 ## [1.5.0-rc2] - 2026-12-07
 
 ### Changed
