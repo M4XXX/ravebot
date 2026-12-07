@@ -221,7 +221,9 @@ async def post_new_rights_notice(ctx: BotContext) -> None:
     """
     try:
         registry = ctx.admins
-        if registry is None or ctx.log_service is None or not registry.rights_loaded:
+        if registry is None or ctx.log_service is None or ctx.db is None:
+            return
+        if not registry.rights_loaded:
             return
         stored = registry.defaults()
         unset = [r for r in RIGHTS if r.key not in stored]
