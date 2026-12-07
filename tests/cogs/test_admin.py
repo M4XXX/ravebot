@@ -2241,3 +2241,42 @@ def test_the_refusal_text() -> None:
     assert texts.RIGHT_DENIED == (
         "You don't have permission to use this command. Ask an owner to switch it on."
     )
+
+
+def _full_lineup_event(event_id: str, days: int):
+    import dataclasses
+
+    from tests.notion.factories import make_slot
+
+    return dataclasses.replace(
+        _lineup_event(event_id, days),
+        slot_count=1,
+        slots=(make_slot(1, dj_page_id="d", dj_name="A"),),
+    )
+
+
+@pytest.mark.asyncio
+async def test_lineup_post_default_skips_fully_booked(monkeypatch: pytest.MonkeyPatch) -> None:
+    full, free = _full_lineup_event("E1", 3), _lineup_event("E2", 10)
+    cog, ctx = _lineup_cog(monkeypatch, [full, free])
+    await cog.post_lineup_update.callback(cog, make_mock_inter(user_id=1), None)
+    ctx.lineup_service.post_event.assert_awaited_once_with(free)
+
+
+@pytest.mark.asyncio
+async def test_lineup_post_chosen_full_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    full = _full_lineup_event("E1", 3)
+    cog, ctx = _lineup_cog(monkeypatch, [full])
+    await cog.post_lineup_update.callback(cog, make_mock_inter(user_id=1), "E1")
+    ctx.lineup_service.post_event.assert_awaited_once_with(full)
+
+
+@pytest.mark.asyncio
+async def test_lineup_post_all_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bot.ui import texts
+
+    cog, ctx = _lineup_cog(monkeypatch, [_full_lineup_event("E1", 3)])
+    inter = make_mock_inter(user_id=1)
+    await cog.post_lineup_update.callback(cog, inter, None)
+    ctx.lineup_service.post_event.assert_not_awaited()
+    assert assert_deferred_reply(inter)[0] == texts.NO_OPEN_LINEUP

@@ -199,11 +199,9 @@ class OutreachService:
                     already_contacted = set(
                         await get_contacted_discord_ids(self.db, event_id)
                     )
-                    new_eligible = [
-                        dj
-                        for dj in all_active
-                        if dj["discord_user_id"] not in already_contacted
-                    ]
+                    new_eligible = await self._not_yet_asked(
+                        event, all_active, already_contacted
+                    )
                 except Exception as exc:
                     logger.warning(
                         "OutreachService.run_gap_detection: AC3 check failed for %s: %s",
@@ -257,6 +255,27 @@ class OutreachService:
         )
         return ready
 
+    async def _not_yet_asked(
+        self, event: EventInfo, djs: list, contacted: set
+    ) -> list:
+        """DJs who can still be invited to this event.
+
+        Reactivation and inviting must use the same rule, or an exhausted sequence
+        is reactivated and reported again on every cycle.
+        """
+        from bot.policy import at_slot_limit, current_rules
+
+        # DJs already playing at this event are not invited to it again
+        booked_here = {slot.discord_id for slot in event.slots if slot.discord_id is not None}
+        rules = await current_rules(self.db, self.bot)
+        # DJs at the slot limit for this event would be refused: skip them
+        return [
+            dj for dj in djs
+            if dj["discord_user_id"] not in contacted
+            and dj["discord_user_id"] not in booked_here
+            and not at_slot_limit(event, dj["discord_user_id"], rules)
+        ]
+
     async def contact_next_dj(self, event: EventInfo, guild_id: int, ctx: "Any") -> bool:
         """Select next eligible DJ and send proactive outreach DM.
 
@@ -293,18 +312,7 @@ class OutreachService:
             logger.warning("OutreachService.contact_next_dj: DB error: %s", exc)
             return False
 
-        # DJs already playing at this event are not invited to it again
-        booked_here = {slot.discord_id for slot in event.slots if slot.discord_id is not None}
-        # DJs at the slot limit for this event would be refused: skip them
-        from bot.policy import at_slot_limit, current_rules
-
-        rules = await current_rules(self.db, self.bot)
-        not_yet_asked = [
-            dj for dj in all_active
-            if dj["discord_user_id"] not in already_contacted
-            and dj["discord_user_id"] not in booked_here
-            and not at_slot_limit(event, dj["discord_user_id"], rules)
-        ]
+        not_yet_asked = await self._not_yet_asked(event, all_active, already_contacted)
         if not not_yet_asked:
             logger.info(
                 "OutreachService.contact_next_dj: no eligible DJs for event %s — all contacted",
@@ -449,11 +457,12 @@ class OutreachService:
         # Build alert context from event
         event_name = event.event_id or event_id
 
-        asked = (
-            "The only DJ in the pool was asked"
-            if djs_contacted_count == 1
-            else f"All {djs_contacted_count} DJs in the pool were asked"
-        )
+        if djs_contacted_count == 0:
+            asked = "No DJ in the pool can be asked"
+        elif djs_contacted_count == 1:
+            asked = "The only DJ in the pool was asked"
+        else:
+            asked = f"All {djs_contacted_count} DJs in the pool were asked"
 
         # Post ERR_OUTREACH_EXHAUSTED to admin log (AC1)
         if self.log_service is not None:

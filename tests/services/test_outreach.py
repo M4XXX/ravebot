@@ -571,3 +571,36 @@ async def test_contact_next_dj_all_at_the_limit_means_no_dj_reachable():
         result = await svc.contact_next_dj(event, guild_id=1, ctx=MagicMock())
     assert result is False
     record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("booked", [True, False])
+async def test_exhausted_stays_exhausted_when_no_dj_can_be_asked(booked):
+    """A DJ who would not be invited (booked here, or at the limit) does not reactivate."""
+    event = make_event(
+        page_id="evt-001",
+        date=(datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=5)).date(),
+        slots=[make_slot(1, dj_page_id="d", discord_id=101)] if booked else [],
+    )
+    svc = _make_service(list_events_result=[event])
+    seq = {"event_id": "evt-001", "status": "exhausted", "last_contact_at": None}
+    with patch(OUT + "get_value", new=AsyncMock(return_value=None)), \
+         patch("bot.policy.at_slot_limit", new=lambda *a: not booked), \
+         patch(OUT + "upsert_sequence", new=AsyncMock()), \
+         patch(OUT + "get_sequence", new=AsyncMock(return_value=seq)), \
+         patch(OUT + "get_active_booking_djs", new=AsyncMock(return_value=[_make_dj(101)])), \
+         patch(OUT + "get_contacted_discord_ids", new=AsyncMock(return_value=[])), \
+         patch(OUT + "reactivate_sequence", new=AsyncMock()) as reactivate:
+        assert await svc.run_gap_detection(guild_id=1) == []
+    reactivate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exhaustion_alert_when_nobody_was_asked():
+    svc = _make_service()
+    with patch(OUT + "get_sequence", new=AsyncMock(return_value=_active_seq())), \
+         patch(OUT + "get_contacted_discord_ids", new=AsyncMock(return_value=[])), \
+         patch(OUT + "mark_sequence_exhausted", new=AsyncMock()):
+        await svc.handle_exhaustion(_make_event(), guild_id=1)
+    trigger = svc.log_service.post_error.await_args.kwargs["trigger"]
+    assert trigger.startswith("No DJ in the pool can be asked about Test Event")

@@ -416,6 +416,7 @@ POST_DM_BLOCKED = (
     "(Discord Settings, Privacy & Safety) and press the button again."
 )
 NO_LINEUP = "There is no upcoming event yet."
+NO_OPEN_LINEUP = "All upcoming events are fully booked. Choose an event to post it."
 
 
 # --- Log channel entries (names passed in are already escaped by the caller) ---

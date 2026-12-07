@@ -43,7 +43,7 @@ from bot.services.event_defaults import (
 )
 from bot.services.event_replenish import mirror_new_event, replenish_guard
 from bot.services.history import record_for_user
-from bot.services.lineup import future_events, upcoming_event
+from bot.services.lineup import future_events, open_event, upcoming_event
 from bot.services.logo import MAX_LOGO_BYTES
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY, notify_management
 from bot.services.outreach import parse_outreach_enabled
@@ -537,14 +537,14 @@ class AdminCog(commands.Cog):
 
     @post_lineup_group.sub_command(
         name="update",
-        description="Post the lineup of the upcoming event (or a chosen future event)",
+        description="Post the lineup of the next open event (or a chosen future event)",
     )
     async def post_lineup_update(
         self,
         inter: disnake.ApplicationCommandInteraction,
         event: str | None = commands.Param(
             default=None,
-            description="Event ID (default: the upcoming event)",
+            description="Event ID (default: the next event with open slots)",
         ),
     ) -> None:
         """Post a new lineup message. Admin-only through the cog check."""
@@ -567,9 +567,12 @@ class AdminCog(commands.Cog):
 
         today = _today()
         if event is None:
-            chosen = upcoming_event(events, today)
+            chosen = open_event(events, today)
             if chosen is None:
-                await inter.followup.send(texts.NO_LINEUP, ephemeral=True)
+                full = upcoming_event(events, today) is not None
+                await inter.followup.send(
+                    texts.NO_OPEN_LINEUP if full else texts.NO_LINEUP, ephemeral=True
+                )
                 return
         else:
             wanted = event.strip().casefold()
