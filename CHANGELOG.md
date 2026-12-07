@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0-rc2] - 2026-12-07
+
 ### Changed
 
 - DJ export and import pages: a DJ's Discord identity reads the same everywhere (member, Discord ID; guest, Discord user name; guest)
