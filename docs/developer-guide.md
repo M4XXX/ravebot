@@ -93,6 +93,14 @@ uv run ruff check . --fix
 uv run pyright bot/
 ```
 
+`scripts/check.sh` runs ruff, pyright and the tests as CI does. The pre-push hook `.githooks/pre-push` runs it on every push to `main` and refuses the push on a failure. Enable it once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook does not run the real-SQL tests or the container smoke test.
+
 All checks should pass before opening a PR or building a release image. CI runs ruff and pyright (job "Lint and type check"), the tests with a coverage summary, the real-SQL tests and the container smoke test.
 
 ---

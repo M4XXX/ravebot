@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Refuse a push to main that would fail CI. Enable once per clone:
+#   git config core.hooksPath .githooks
+set -euo pipefail
+
+while read -r _ local_sha remote_ref _; do
+    [ "$remote_ref" = "refs/heads/main" ] || continue
+    # The checks see the working tree, so it must be what gets pushed.
+    if [ "$local_sha" != "$(git rev-parse HEAD)" ] || [ -n "$(git status --porcelain)" ]; then
+        echo "pre-push: check out the commit you push and commit or stash all changes" >&2
+        exit 1
+    fi
+    # git sets GIT_* for hooks; tests that call git must not inherit them.
+    unset $(git rev-parse --local-env-vars)
+    exec "$(git rev-parse --show-toplevel)/scripts/check.sh" </dev/null
+done
