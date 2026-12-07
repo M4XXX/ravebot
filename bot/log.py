@@ -337,8 +337,13 @@ class AdminLogService:
         """A finished bot operation the admins should know about (green entry)."""
         await self._post_built(lambda: LogEntryEmbed(title, what, EmbedColors.SUCCESS_GREEN))
 
-    async def log_attention(self, title: str, what: str, todo: str | None = None) -> None:
-        await self._post_built(lambda: LogEntryEmbed(title, what, EmbedColors.IMPERIAL_RED, todo))
+    async def log_attention(
+        self, title: str, what: str, todo: str | None = None
+    ) -> disnake.Message | None:
+        """The posted message, or None when the entry could not be posted."""
+        return await self._post_built(
+            lambda: LogEntryEmbed(title, what, EmbedColors.IMPERIAL_RED, todo)
+        )
 
     async def log_user_message(
         self,

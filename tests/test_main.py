@@ -527,16 +527,21 @@ async def test_startup_dm_goes_to_owners_and_admins_with_setup(defaults, custom,
     notify.assert_awaited_once_with(s.bot, s.ctx.db, expected)
 
 
-async def _ready_with_defaults(defaults, *, fail: bool = False, times: int = 1):  # noqa: ANN001, ANN202
+async def _ready_with_defaults(  # noqa: ANN202
+    defaults, *, fail: bool = False, times: int = 1, announced=(), posted: bool = True,  # noqa: ANN001
+    mark: AsyncMock | None = None,
+):
     """Run startup with these stored default rights, then on_ready; the log service mock."""
     s = _Startup()
     load = AsyncMock(side_effect=RuntimeError("db")) if fail else AsyncMock(return_value=defaults)
     with patch("bot.services.admin_registry.list_web_admins", AsyncMock(return_value=[])), \
          patch("bot.services.admin_registry.load_defaults", load), \
-         patch("bot.services.admin_registry.load_custom", AsyncMock(return_value={})):
+         patch("bot.services.admin_registry.load_custom", AsyncMock(return_value={})), \
+         patch("bot.main.load_announced", AsyncMock(return_value=set(announced))), \
+         patch("bot.main.mark_announced", mark or AsyncMock()):
         await s.run()
         log = MagicMock()
-        log.log_attention = AsyncMock()
+        log.log_attention = AsyncMock(return_value=MagicMock() if posted else None)
         s.ctx.log_service = log
         await _ready(s, active=True, times=times)
     return log
@@ -568,6 +573,34 @@ async def test_startup_is_quiet_when_every_right_has_a_default(fail: bool) -> No
     log = await _ready_with_defaults({r.key: False for r in RIGHTS}, fail=fail)
     titles = [c.args[0] for c in log.log_attention.await_args_list]
     assert texts.LOG_NEW_RIGHTS_TITLE not in titles
+
+
+@pytest.mark.asyncio
+async def test_startup_does_not_repeat_an_announced_right() -> None:
+    from bot.services.admin_rights import RIGHTS
+    from bot.ui import texts
+
+    stored = {r.key: True for r in RIGHTS if r.key not in ("poster show", "dj add")}
+    mark = AsyncMock()
+    log = await _ready_with_defaults(stored, announced={"poster show", "dj add"}, mark=mark)
+    assert texts.LOG_NEW_RIGHTS_TITLE not in [c.args[0] for c in log.log_attention.await_args_list]
+    mark.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posted", [True, False])
+async def test_startup_marks_only_a_posted_notice(posted: bool) -> None:
+    from bot.services.admin_rights import RIGHTS
+
+    stored = {r.key: True for r in RIGHTS if r.key not in ("poster show", "dj add")}
+    mark = AsyncMock()
+    log = await _ready_with_defaults(stored, announced={"dj add"}, posted=posted, mark=mark)
+    what = log.log_attention.await_args_list[-1].args[1]
+    assert "poster show" in what and "dj add" not in what
+    if posted:
+        assert mark.await_args.args[1] == ["poster show"]
+    else:
+        mark.assert_not_awaited()
 
 
 @pytest.mark.asyncio

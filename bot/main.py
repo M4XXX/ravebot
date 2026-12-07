@@ -46,6 +46,7 @@ from dotenv import load_dotenv
 from bot.cogs.loop_support import run_cycle
 from bot.config import Config
 from bot.context import BotContext
+from bot.db.admin_rights import load_announced, mark_announced
 from bot.db.config import GLOBAL_GUILD_ID, set_value
 from bot.db.pool import create_pool, run_migrations
 from bot.guild import configure as configure_guild
@@ -214,21 +215,29 @@ async def notify_admins_if_idle(bot: commands.Bot, db: object, admin_ids: object
 async def post_new_rights_notice(ctx: BotContext) -> None:
     """Name the rights without a stored default (new in this version, off for admins).
 
-    One admin-log attention entry; quiet when every right has a default or the rights
-    could not be read. Never raises.
+    One admin-log attention entry per right, ever: a right is remembered once the entry
+    was posted. Quiet when nothing is left to name or the rights could not be read.
+    Never raises.
     """
     try:
         registry = ctx.admins
         if registry is None or ctx.log_service is None or not registry.rights_loaded:
             return
         stored = registry.defaults()
-        new = [f"{r.label} ({r.key})" for r in RIGHTS if r.key not in stored]
-        if new:
-            await ctx.log_service.log_attention(
-                texts.LOG_NEW_RIGHTS_TITLE,
-                texts.log_new_rights_text(new),
-                texts.LOG_NEW_RIGHTS_TODO,
-            )
+        unset = [r for r in RIGHTS if r.key not in stored]
+        if not unset:
+            return
+        announced = await load_announced(ctx.db)
+        new = [r for r in unset if r.key not in announced]
+        if not new:
+            return
+        posted = await ctx.log_service.log_attention(
+            texts.LOG_NEW_RIGHTS_TITLE,
+            texts.log_new_rights_text([f"{r.label} ({r.key})" for r in new]),
+            texts.LOG_NEW_RIGHTS_TODO,
+        )
+        if posted is not None:
+            await mark_announced(ctx.db, [r.key for r in new])
     except Exception:
         logger.warning("Could not post the new admin rights notice", exc_info=True)
 
