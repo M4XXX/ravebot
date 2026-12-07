@@ -1,4 +1,4 @@
-"""Lineup service: posts a Lineup Update for the upcoming event on every change.
+"""Lineup service: posts a Lineup Update for the next event with open slots.
 
 A new post per change (never edited); the bot's previous post for the same event is
 deleted once the new one is sent, if nobody has written in the channel since. The last
@@ -19,6 +19,7 @@ from bot.db.dj_channel_posts import get_last_post, set_last_post
 from bot.guild import home_guild_id
 from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.services import activation
+from bot.services.fully_booked import is_fully_booked
 from bot.timezone import local_today
 from bot.ui import texts
 from bot.ui.embeds import LineupUpdateEmbed
@@ -52,6 +53,11 @@ def upcoming_event(events: list[EventInfo], today: datetime.date) -> EventInfo |
     """The earliest eligible event, or None."""
     eligible = future_events(events, today)
     return eligible[0] if eligible else None
+
+
+def open_event(events: list[EventInfo], today: datetime.date) -> EventInfo | None:
+    """The earliest eligible event that is not fully booked, or None."""
+    return next((e for e in future_events(events, today) if not is_fully_booked(e)), None)
 
 
 def event_snapshot(event: EventInfo | None) -> str:
@@ -126,13 +132,13 @@ class LineupService:
             self._pending = False
 
     async def refresh(self, events: list[EventInfo] | None = None) -> bool:
-        """Post the upcoming event if it differs from the last posted snapshot."""
+        """Post the next event with open slots if it differs from the last posted snapshot."""
         async with self._lock:
             guild_id = self._get_guild_id()
             if guild_id is None or not await activation.is_active(self.db, guild_id):
                 return False
             loaded = events if events is not None else await db_events.list_events(self.db)
-            upcoming = upcoming_event(loaded, _today())
+            upcoming = open_event(loaded, _today())
             snapshot = event_snapshot(upcoming)
             stored = await get_value(self.db, guild_id, SNAPSHOT_KEY)
             if snapshot == stored:
@@ -150,7 +156,7 @@ class LineupService:
             return False
 
     async def post_event(self, event: EventInfo) -> bool:
-        """Post one event; store its snapshot if it is the current upcoming event."""
+        """Post one event; store its snapshot if it is the next event with open slots."""
         async with self._lock:
             guild_id = self._get_guild_id()
             if guild_id is None or not await activation.is_active(self.db, guild_id):
@@ -158,7 +164,7 @@ class LineupService:
             if await self._send(guild_id, event, report_error=False) != _SENT:
                 return False
             try:
-                current = upcoming_event(await db_events.list_events(self.db), _today())
+                current = open_event(await db_events.list_events(self.db), _today())
             except Exception:
                 logger.warning("LineupService.post_event: could not load events", exc_info=True)
                 return True

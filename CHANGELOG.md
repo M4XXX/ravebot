@@ -9,9 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - DJ export and import pages: a DJ's Discord identity reads the same everywhere (member, Discord ID; guest, Discord user name; guest)
+- Lineup updates posted automatically, or with `/post lineup update` without an event, show the next event with open slots and skip fully booked ones
 
 ### Fixed
 
+- Outreach: the "No more DJs to ask" log entry is no longer repeated every 30 minutes when the remaining DJs are already booked or at the slot limit
 - History page: owner entries show only the name Owner, without a second Owner tag
 - DJ import: a guest in the file whose Discord user name belongs to a member who is already a DJ is a collision with that DJ instead of a new DJ that fails on import
 - DJ import: Use new checks the DJ again in the same database transaction as the write, so an edit made a moment before is never overwritten

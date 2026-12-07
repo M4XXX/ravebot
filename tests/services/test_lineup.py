@@ -503,3 +503,26 @@ async def test_delete_not_found_is_not_a_warning_but_other_errors_are(caplog) ->
     with _Tidy(cfg, store), caplog.at_level("DEBUG", logger="bot.services.lineup"):
         assert await service._send(GUILD, _EV) == "sent"
     assert [r.levelname for r in caplog.records if r.levelname == "WARNING"] == ["WARNING"]
+
+
+def _full(page_id: str, date: datetime.date):
+    return _ev(page_id, date, slot_count=1, slots=[make_slot(1, dj_page_id="d", dj_name="A")])
+
+
+@pytest.mark.asyncio
+async def test_refresh_skips_fully_booked_events() -> None:
+    full = _full("full", datetime.date(2026, 11, 7))
+    free = _ev("free", datetime.date(2026, 11, 14))
+    service, cfg, channel, _log, _n = _service()
+    with _Ctx(cfg):
+        assert await service.refresh([full, free]) is True
+    assert cfg.values["lineup_post_snapshot"] == event_snapshot(free)
+    channel.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_refresh_posts_nothing_when_all_are_full() -> None:
+    service, cfg, channel, _log, _n = _service()
+    with _Ctx(cfg):
+        assert await service.refresh([_full("full", datetime.date(2026, 11, 7))]) is False
+    channel.send.assert_not_awaited()
