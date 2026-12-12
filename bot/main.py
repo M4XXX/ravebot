@@ -48,7 +48,7 @@ from bot.config import Config
 from bot.context import BotContext
 from bot.db.admin_rights import load_announced, mark_announced
 from bot.db.config import GLOBAL_GUILD_ID, set_value
-from bot.db.pool import create_pool, run_migrations
+from bot.db.pool import create_pool, database_has_schema, run_migrations
 from bot.guild import configure as configure_guild
 from bot.guild import home_guild_id
 from bot.notion.api import NotionApi, NotionWriteError
@@ -305,6 +305,8 @@ async def main() -> None:
     ctx = BotContext(config=config)
 
     # Story 1.2: run migrations then open DB pool before Discord connects
+    has_schema = await database_has_schema(config.postgres_url)
+    ctx.database_was_new = None if has_schema is None else not has_schema
     await run_migrations(config.postgres_url)
     db = await create_pool(config)
     ctx.db = db
@@ -354,11 +356,12 @@ async def main() -> None:
                 return str(exc)
             ctx.attach_notion(client)
             ctx.notion_problem = None
-            if not await run_startup_rebuild_if_needed(ctx):
+            trigger = texts.REBUILD_TRIGGER_CREATE
+            if not await run_startup_rebuild_if_needed(ctx, trigger=trigger):
                 await run_upgrade_import_if_needed(ctx)
             await post_upgrade_result(ctx)
             await _start_mirror(ctx, bot)
-            await run_startup_recovery(ctx)
+            await run_startup_recovery(ctx, trigger=trigger)
             await post_rebuild_result(ctx)
             logger.info("New Notion databases created after an admin approved it")
             return None

@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 from bot.db import djs
 from bot.db.events import get_event
+from bot.db.pool import database_has_schema
 from bot.services.logo import LogoError
 from bot.sync import rebuild
+from tests.pg import URL
 from tests.sync.pages import dj_page, event_page, slot_page, snapshot
 
 A = 111111111111111111
@@ -166,6 +168,10 @@ async def test_startup_with_empty_pg_rebuilds_and_marks_the_upgrade_done(
     ) == "1"
     assert (await get_event(pool, "ev-1")).slots[0].discord_id == A
     assert ctx.maintenance is None and ctx.rebuild_report is not None
+    report = ctx.rebuild_report
+    assert (report.booked, report.replaced, report.result.bot_rows) == (1, (0, 0), 0)
+    assert report.trigger == "at bot start" and report.safety_file.endswith(".gz")
+    assert await database_has_schema(URL) is True
     # The upgrade import then has nothing to do
     assert await rebuild.run_startup_rebuild_if_needed(ctx) is False
 

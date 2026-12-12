@@ -563,7 +563,7 @@ async def test_retry_import_success_starts_the_mirror() -> None:
     upgrade.assert_awaited_once_with(ctx)
     post.assert_awaited_once_with(ctx)
     ctx.notion_start_mirror.assert_awaited_once()
-    recovery.assert_awaited_once_with(ctx)
+    recovery.assert_awaited_once_with(ctx, trigger=texts.REBUILD_TRIGGER_RETRY)
 
 
 async def test_retry_import_failure_keeps_the_pause() -> None:

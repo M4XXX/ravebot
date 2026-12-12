@@ -19,6 +19,7 @@ Neither runs without Notion. A failure is logged; startup goes on.
 import contextlib
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -62,9 +63,16 @@ _LOGO_REASONS = {
 class RebuildReport:
     result: ImportResult
     logo_failures: list[str] = field(default_factory=list)
+    trigger: str | None = None  # why it started by itself; None for the admin page button
+    database_was_new: bool | None = None
+    replaced: tuple[int, int] | None = None  # events and DJs before the rebuild
+    booked: int | None = None
+    safety_file: str = ""
 
 
-async def rebuild_from_notion(ctx: Any, *, post_result: bool = True) -> ActionResult:
+async def rebuild_from_notion(
+    ctx: Any, *, post_result: bool = True, trigger: str | None = None
+) -> ActionResult:
     """Replace the database content with Notion's; see the module docstring.
 
     Refusals (no Notion, another import or rebuild running (R20), failed safety export)
@@ -91,11 +99,26 @@ async def rebuild_from_notion(ctx: Any, *, post_result: bool = True) -> ActionRe
                 logger.exception("The safety export before the rebuild failed")
                 return ActionResult(False, texts.REBUILD_SAFETY_FAILED)
             logger.info("Safety export written to %s", path)
+            before = await _counts(
+                pool,
+                "SELECT (SELECT count(*) FROM events) AS events,"
+                " (SELECT count(*) FROM djs) AS djs",
+            )
             async with contextlib.AsyncExitStack() as stack:
                 if ctx.sync_cycle is not None:
                     # A running Notion cycle must not compare its snapshot with the new data.
                     await stack.enter_async_context(ctx.sync_cycle.exclusive())
                 report = await _import_and_restore_logos(ctx)
+            report.trigger = trigger
+            report.database_was_new = getattr(ctx, "database_was_new", None)
+            report.safety_file = Path(path).name
+            if before is not None:
+                report.replaced = (before["events"], before["djs"])
+            after = await _counts(
+                pool,
+                "SELECT count(*) AS booked FROM slot_locks WHERE discord_user_id IS NOT NULL",
+            )
+            report.booked = None if after is None else after["booked"]
         finally:
             if report is not None and report.result.ok:
                 ctx.maintenance = None
@@ -120,6 +143,15 @@ async def rebuild_from_notion(ctx: Any, *, post_result: bool = True) -> ActionRe
             result.events, result.slots, result.djs, len(report.logo_failures)
         ),
     )
+
+
+async def _counts(pool: Any, query: str) -> Any:
+    """One row of counts for the log entry, or None: a count never stops a rebuild."""
+    try:
+        return await pool.fetchrow(query)
+    except Exception:
+        logger.warning("Could not count the rows for the rebuild log", exc_info=True)
+        return None
 
 
 async def _import_and_restore_logos(ctx: Any) -> RebuildReport:
@@ -193,21 +225,37 @@ async def post_rebuild_result(ctx: Any) -> None:
         return
     result = report.result
     try:
-        if result.ok:
+        if not result.ok:
+            what = texts.log_rebuild_failed_text(
+                [texts.escape_text(p) for p in result.problems]
+            )
+            if report.trigger is not None:
+                what = texts.log_rebuild_why_text(report.trigger, report.database_was_new) + what
+            await log_service.log_attention(
+                texts.LOG_REBUILD_FAILED_TITLE, what, texts.LOG_REBUILD_FAILED_TODO
+            )
+            return
+        notes = [texts.escape_text(n) for n in result.notes]
+        failures = [texts.escape_text(f) for f in report.logo_failures]
+        if report.trigger is None:
             await log_service.log_notice(
                 texts.LOG_REBUILD_DONE_TITLE,
                 texts.log_rebuild_done_text(
-                    result.events, result.slots, result.djs,
-                    [texts.escape_text(n) for n in result.notes],
-                    [texts.escape_text(f) for f in report.logo_failures],
+                    result.events, result.slots, result.djs, report.booked,
+                    report.replaced, report.safety_file, notes, failures,
                 ),
             )
-        else:
-            await log_service.log_attention(
-                texts.LOG_REBUILD_FAILED_TITLE,
-                texts.log_rebuild_failed_text([texts.escape_text(p) for p in result.problems]),
-                texts.LOG_REBUILD_FAILED_TODO,
-            )
+            return
+        await log_service.log_attention(
+            texts.LOG_REBUILD_AUTO_TITLE,
+            texts.log_rebuild_auto_text(
+                report.trigger, report.database_was_new,
+                result.events, result.slots, result.djs, report.booked,
+                len(result.logos) - len(report.logo_failures), result.bot_rows,
+                notes, failures,
+            ),
+            texts.LOG_REBUILD_AUTO_TODO,
+        )
     except Exception:
         logger.warning("Could not post the rebuild result", exc_info=True)
 
@@ -221,7 +269,9 @@ async def _pg_empty(pool: Any) -> bool:
     )
 
 
-async def run_startup_rebuild_if_needed(ctx: Any) -> bool:
+async def run_startup_rebuild_if_needed(
+    ctx: Any, *, trigger: str = texts.REBUILD_TRIGGER_START
+) -> bool:
     """R19: before the upgrade import, an empty Postgres with events in Notion is rebuilt.
 
     Applies while the upgrade import has not finished (a lost database has lost that
@@ -242,11 +292,11 @@ async def run_startup_rebuild_if_needed(ctx: Any) -> bool:
     except Exception:
         logger.exception("The startup check for a rebuild from Notion failed")
         return False
-    await _startup_rebuild(ctx)
+    await _startup_rebuild(ctx, trigger)
     return True
 
 
-async def _startup_rebuild(ctx: Any) -> None:
+async def _startup_rebuild(ctx: Any, trigger: str) -> None:
     """Rebuild at startup (Postgres empty, Notion holds events); pause when it fails.
 
     A failed rebuild leaves an empty Postgres: the bot is paused like after a failed
@@ -255,7 +305,7 @@ async def _startup_rebuild(ctx: Any) -> None:
     """
     logger.warning("The database is empty and Notion holds events: rebuilding from Notion")
     try:
-        result = await rebuild_from_notion(ctx, post_result=False)
+        result = await rebuild_from_notion(ctx, post_result=False, trigger=trigger)
     except Exception as exc:
         logger.exception("The startup rebuild from Notion failed")
         result = ActionResult(False, str(exc))
@@ -266,7 +316,9 @@ async def _startup_rebuild(ctx: Any) -> None:
         ctx.sync_problem = "; ".join(problems[:10]) or result.message
 
 
-async def run_startup_recovery(ctx: Any) -> None:
+async def run_startup_recovery(
+    ctx: Any, *, trigger: str = texts.REBUILD_TRIGGER_START
+) -> None:
     """The two startup cases of the module docstring. Never raises."""
     pool, client = ctx.db, ctx.notion_client
     if pool is None or client is None or ctx.maintenance:
@@ -276,7 +328,7 @@ async def run_startup_recovery(ctx: Any) -> None:
             return  # the upgrade import has not finished
         if await _pg_empty(pool):
             if await client.has_rows("events"):
-                await _startup_rebuild(ctx)
+                await _startup_rebuild(ctx, trigger)
             return
         if await client.has_rows("events") or await client.has_rows("djs"):
             return

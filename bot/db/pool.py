@@ -77,6 +77,23 @@ def revision_order() -> list[str]:
     return [rev.revision for rev in reversed(list(script.walk_revisions()))]
 
 
+async def database_has_schema(postgres_url: str) -> bool | None:
+    """Whether the database already holds the bot's tables; None when it cannot be told.
+
+    Call it before ``run_migrations``: afterwards the tables always exist. Never raises.
+    """
+    try:
+        conn = await asyncpg.connect(dsn=postgres_url, timeout=COMMAND_TIMEOUT_SECONDS)
+        try:
+            table = await conn.fetchval("SELECT to_regclass('public.alembic_version')::text")
+        finally:
+            await conn.close()
+    except Exception:
+        logger.debug("Could not check the database before the migrations", exc_info=True)
+        return None
+    return table is not None
+
+
 async def run_migrations(postgres_url: str) -> None:
     """Run Alembic migrations via subprocess before the asyncpg pool is opened.
 

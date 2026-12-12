@@ -86,6 +86,7 @@ class ImportResult:
     # replace mode only: the first Notion ``Logo`` file of each imported DJ by Discord ID,
     # as (kind, url) with kind "file" (Notion-hosted, signed URL) or "external".
     logos: dict[int, tuple[str, str]] = field(default_factory=dict)
+    bot_rows: int = 0  # replace mode only: restored "Bot data" rows
 
 
 @dataclass
@@ -249,7 +250,7 @@ async def import_from_notion(
 
     try:
         async with pool.acquire() as conn, conn.transaction():
-            counts = await _write(
+            events_n, slots_n, djs_n, bot_rows = await _write(
                 conn, mode, events, djs, problems, notes, snapshot.botdata
             )
     except _Rollback:
@@ -262,7 +263,9 @@ async def import_from_notion(
         if mode == "replace"
         else {}
     )
-    return ImportResult(True, *counts, problems=[], notes=notes, logos=logos)
+    return ImportResult(
+        True, events_n, slots_n, djs_n, problems=[], notes=notes, logos=logos, bot_rows=bot_rows
+    )
 
 
 async def _write(
@@ -273,7 +276,8 @@ async def _write(
     problems: list[str],
     notes: list[str],
     botdata: list[dict[str, Any]],
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, int]:
+    bot_rows = 0
     if mode == "replace":
         await conn.execute(f"TRUNCATE {_REPLACE_TABLES}")
     new_events = await _check_events(conn, events, problems, notes)
@@ -332,7 +336,7 @@ async def _write(
         raise _Rollback
     if mode == "replace":
         # Upgrade keeps what Postgres already holds; a rebuild restores the bot tables.
-        await restore_botdata(conn, botdata)
+        bot_rows = await restore_botdata(conn, botdata)
         # The imported values are marked by hand unless a restored rule produces them
         await recompute_hand_markers(conn, await schedule_guild_id(conn))
         # In the same transaction: the rebuilt data is the one-time import (no upgrade
@@ -340,7 +344,7 @@ async def _write(
         # must not treat pages the rebuild skipped as left over from a backup restore.
         await set_value(conn, CONFIG_GUILD_ID, PG_TRUTH_IMPORTED_KEY, "1")
         await set_value(conn, CONFIG_GUILD_ID, POST_RESTORE_KEY, "")
-    return len(new_events), slots, len(djs)
+    return len(new_events), slots, len(djs), bot_rows
 
 
 async def _unreadable_dj(
