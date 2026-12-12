@@ -362,7 +362,7 @@ async def test_retry_import_reports_success_only() -> None:
     ctx.notion_client = object()
     ctx.sync_problem = "broken"
 
-    async def fixed(c):
+    async def fixed(c, **kwargs):
         c.sync_problem = None
         return False
 

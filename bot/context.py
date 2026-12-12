@@ -135,6 +135,7 @@ class BotContext:
         sync_problem: Last sync or import failure for the admins, or None.
         upgrade_import: Upgrade import result waiting to be posted in the admin log.
         rebuild_report: Rebuild-from-Notion result waiting to be posted in the admin log.
+        database_was_new: True when the database had no tables at this start, None if unknown.
         admins:       AdminRegistry (owners plus added admins; None falls back to config).
         log_service:  AdminLogService (set in Story 1.3 main.py, None until then).
         user_locks:   Per-user asyncio.Lock dict — keyed by discord_user_id.
@@ -189,6 +190,8 @@ class BotContext:
     upgrade_import: "Any | None" = None
     # A startup rebuild result still to post in the admin log (posted once in on_ready).
     rebuild_report: "Any | None" = None
+    # Checked before the migrations; explains an automatic rebuild in the admin log.
+    database_was_new: bool | None = None
     dj_conversations: "Any | None" = None
     # MenuService: sends the DM menu again after a flow ended (None until set in main.py).
     menu_service: "Any | None" = None

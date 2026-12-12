@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The log entry of a rebuild from Notion says what started it and why; an automatic rebuild is posted as a warning and lists what was not restored
 - The "New admin commands are off" notice is posted once per new right, not at every start
 
 ## [1.5.0-rc2] - 2026-12-07

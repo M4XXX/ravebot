@@ -714,6 +714,22 @@ REBUILD_FAILED = (
     "The admin log lists the reasons."
 )
 LOG_REBUILD_DONE_TITLE = "Database rebuilt from Notion"
+LOG_REBUILD_AUTO_TITLE = "Database was empty: rebuilt from Notion"
+LOG_REBUILD_AUTO_TODO = (
+    "Check the data path of the PostgreSQL container and POSTGRES_URL. "
+    "If you have a backup from before, restore it on the admin page."
+)
+REBUILD_TRIGGER_START = "at bot start"
+REBUILD_TRIGGER_RETRY = 'after "Retry the import from Notion"'
+REBUILD_TRIGGER_CREATE = 'after "Create new databases"'
+REBUILD_DB_NEW = (
+    "it had no tables before this start, so this is a new or different database."
+)
+REBUILD_DB_EMPTIED = (
+    "the tables already existed, but held no events and no DJs (also the case after an "
+    "earlier start whose rebuild did not finish)."
+)
+REBUILD_DB_UNKNOWN = "it could not be checked before this start."
 LOG_REBUILD_FAILED_TITLE = "Rebuild from Notion failed"
 LOG_REBUILD_FAILED_TODO = (
     "Fix these rows in Notion, then start the rebuild again. The database was not changed."
@@ -727,22 +743,74 @@ def rebuild_done_message(events: int, slots: int, djs: int, logo_failures: int) 
     return text
 
 
-def log_rebuild_done_text(
-    events: int, slots: int, djs: int, notes: list[str], logo_failures: list[str]
-) -> str:
-    text = (
-        f"Rebuilt {events} events, {slots} slots and {djs} DJs from Notion. "
-        "Admin accounts were kept; pending Notion changes and open conflicts were discarded."
+def _rebuild_left_out(notes: list[str], logo_failures: list[str]) -> str:
+    text = ""
+    for label, items in (("Skipped or changed", notes), ("Logos not restored", logo_failures)):
+        if items:
+            more = f" (and {len(items) - 10} more)" if len(items) > 10 else ""
+            text += f"\n**{label}:** {'; '.join(items[:10])}{more}."
+    return text
+
+
+def _booked(booked: int | None) -> str:
+    return "" if booked is None else f", {booked} booked"
+
+
+def log_rebuild_why_text(trigger: str, database_was_new: bool | None) -> str:
+    """The first lines of an automatic rebuild entry: what started it and why."""
+    state = {True: REBUILD_DB_NEW, False: REBUILD_DB_EMPTIED, None: REBUILD_DB_UNKNOWN}
+    return (
+        f"**Trigger:** automatic, {trigger}\n"
+        "**Reason:** PostgreSQL had no events and no DJs, but Notion holds events.\n"
+        f"**Database state:** {state[database_was_new]}\n"
     )
-    if notes:
-        shown = "; ".join(notes[:10])
-        more = f" (and {len(notes) - 10} more)" if len(notes) > 10 else ""
-        text += f" Skipped or changed: {shown}{more}."
-    if logo_failures:
-        shown = "; ".join(logo_failures[:10])
-        more = f" (and {len(logo_failures) - 10} more)" if len(logo_failures) > 10 else ""
-        text += f" Logos not restored: {shown}{more}."
-    return text[:3500]
+
+
+def log_rebuild_auto_text(
+    trigger: str,
+    database_was_new: bool | None,
+    events: int,
+    slots: int,
+    djs: int,
+    booked: int | None,
+    logos: int,
+    bot_rows: int,
+    notes: list[str],
+    logo_failures: list[str],
+) -> str:
+    note = "" if booked is None else f" ({booked} booked)"
+    text = (
+        log_rebuild_why_text(trigger, database_was_new)
+        + f"**Restored:** {events} events, {slots} slots{note}, {djs} DJs, "
+        f"{logos} logos, {bot_rows} bot data rows (settings, rules, reminders)\n"
+        "**Not restored (not stored in Notion):** added admins, admin rights, admin history, "
+        "DJ applications, posters and poster settings, announcement rules"
+    )
+    return (text + _rebuild_left_out(notes, logo_failures))[:3500]
+
+
+def log_rebuild_done_text(
+    events: int,
+    slots: int,
+    djs: int,
+    booked: int | None,
+    replaced: tuple[int, int] | None,
+    safety_file: str,
+    notes: list[str],
+    logo_failures: list[str],
+) -> str:
+    old = "the database content" if replaced is None else (
+        f"{replaced[0]} events and {replaced[1]} DJs"
+    )
+    text = (
+        "**Trigger:** admin page button\n"
+        f"**Replaced:** {old} with {events} events and {djs} DJs from Notion "
+        f"({slots} slots{_booked(booked)})\n"
+        "**Discarded:** changes waiting for Notion and open conflicts\n"
+        "**Not touched:** added admins, admin rights, admin history\n"
+        f"**Safety backup:** `{safety_file}`"
+    )
+    return (text + _rebuild_left_out(notes, logo_failures))[:3500]
 
 
 def log_rebuild_failed_text(problems: list[str]) -> str:

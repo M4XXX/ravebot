@@ -30,6 +30,7 @@ def _pool(*, pg_has_data: bool = False, imported: str | None = "1") -> MagicMock
     pool = MagicMock()
     pool.fetchval = AsyncMock(return_value=pg_has_data)
     pool.fetch = AsyncMock(return_value=[])
+    pool.fetchrow = AsyncMock(return_value={"events": 4, "djs": 7, "booked": 2})
     pool.execute = AsyncMock()
     return pool
 
@@ -247,7 +248,9 @@ async def test_startup_rebuild_replaces_the_upgrade_import(patched, monkeypatch)
     rebuild_mock = AsyncMock(return_value=rebuild.ActionResult(True, "ok"))
     monkeypatch.setattr(rebuild, "rebuild_from_notion", rebuild_mock)
     assert await rebuild.run_startup_rebuild_if_needed(ctx) is True
-    rebuild_mock.assert_awaited_once_with(ctx, post_result=False)
+    rebuild_mock.assert_awaited_once_with(
+        ctx, post_result=False, trigger=texts.REBUILD_TRIGGER_START
+    )
     assert ctx.maintenance is None
 
 
@@ -287,7 +290,9 @@ async def test_startup_empty_pg_rebuilds(patched, monkeypatch) -> None:  # noqa:
     rebuild_mock = AsyncMock()
     monkeypatch.setattr(rebuild, "rebuild_from_notion", rebuild_mock)
     await rebuild.run_startup_recovery(ctx)
-    rebuild_mock.assert_awaited_once_with(ctx, post_result=False)
+    rebuild_mock.assert_awaited_once_with(
+        ctx, post_result=False, trigger=texts.REBUILD_TRIGGER_START
+    )
     ctx.notion_client.has_rows.assert_awaited_with("events")
     ctx.sync_cycle.resync_all.assert_not_awaited()
 
@@ -421,3 +426,78 @@ async def test_mirror_start_failure_keeps_the_rebuild_result(patched) -> None:  
     ctx.notion_start_mirror = AsyncMock(side_effect=RuntimeError("worker"))
     assert (await rebuild.rebuild_from_notion(ctx)).ok
     assert ctx.maintenance is None
+
+
+# ---- the log entry says what happened and why ----
+
+
+def _entry(mock: AsyncMock) -> tuple[str, str, str]:
+    args = mock.await_args.args
+    return args[0], args[1], args[2] if len(args) > 2 else ""
+
+
+@pytest.mark.parametrize(
+    ("was_new", "state"),
+    [
+        (True, texts.REBUILD_DB_NEW),
+        (False, texts.REBUILD_DB_EMPTIED),
+        (None, texts.REBUILD_DB_UNKNOWN),
+    ],
+)
+async def test_automatic_rebuild_posts_a_warning_with_the_reason(patched, was_new, state) -> None:  # noqa: ANN001
+    patched.imp.return_value = ImportResult(True, 9, 50, 88, [], [], bot_rows=12)
+    ctx = _ctx(pool=_pool(pg_has_data=False))
+    ctx.database_was_new = was_new
+    await rebuild.run_startup_recovery(ctx)
+    await rebuild.post_rebuild_result(ctx)
+    ctx.log_service.log_notice.assert_not_awaited()
+    title, what, todo = _entry(ctx.log_service.log_attention)
+    assert title == texts.LOG_REBUILD_AUTO_TITLE
+    assert "automatic, at bot start" in what
+    assert "had no events and no DJs, but Notion holds events" in what
+    assert state in what
+    assert "9 events, 50 slots (2 booked), 88 DJs, 0 logos, 12 bot data rows" in what
+    for lost in ("added admins", "admin rights", "admin history", "DJ applications",
+                 "posters", "announcement rules"):
+        assert lost in what
+    assert "Admin accounts were kept" not in what
+    assert "POSTGRES_URL" in todo and "backup" in todo
+
+
+async def test_button_rebuild_says_what_was_replaced(patched) -> None:  # noqa: ANN001
+    ctx = _ctx()
+    await rebuild.rebuild_from_notion(ctx)
+    title, what, _todo = _entry(ctx.log_service.log_notice)
+    assert title == texts.LOG_REBUILD_DONE_TITLE
+    assert "admin page button" in what
+    assert "4 events and 7 DJs with 2 events and 3 DJs from Notion (5 slots, 2 booked)" in what
+    assert "open conflicts" in what
+    assert "x.json.gz" in what and "/backups/" not in what
+    ctx.log_service.log_attention.assert_not_awaited()
+
+
+async def test_uncountable_database_still_posts_the_result(patched) -> None:  # noqa: ANN001
+    ctx = _ctx()
+    ctx.db.fetchrow.side_effect = RuntimeError("count failed")
+    assert (await rebuild.rebuild_from_notion(ctx)).ok
+    _title, what, _todo = _entry(ctx.log_service.log_notice)
+    assert "2 events and 3 DJs from Notion" in what
+
+
+async def test_failed_automatic_rebuild_says_why_it_started(patched) -> None:  # noqa: ANN001
+    patched.imp.return_value = ImportResult(False, 0, 0, 0, ["bad row"])
+    ctx = _ctx(pool=_pool(pg_has_data=False))
+    ctx.database_was_new = True
+    await rebuild.run_startup_recovery(ctx)
+    await rebuild.post_rebuild_result(ctx)
+    title, what, _todo = _entry(ctx.log_service.log_attention)
+    assert title == texts.LOG_REBUILD_FAILED_TITLE
+    assert "automatic, at bot start" in what and texts.REBUILD_DB_NEW in what
+    assert "bad row" in what
+
+
+async def test_startup_checks_pass_their_trigger_on(patched) -> None:  # noqa: ANN001
+    patched.get_value.return_value = None
+    ctx = _ctx(pool=_pool(pg_has_data=False))
+    await rebuild.run_startup_rebuild_if_needed(ctx, trigger=texts.REBUILD_TRIGGER_RETRY)
+    assert ctx.rebuild_report.trigger == texts.REBUILD_TRIGGER_RETRY

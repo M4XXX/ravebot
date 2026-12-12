@@ -567,14 +567,15 @@ class AdminPageService:
                     False, RETRY_FAILED.format(problem=(error or RETRY_ERROR)[:300])
                 )
         try:
-            if not await run_startup_rebuild_if_needed(ctx):
+            trigger = texts.REBUILD_TRIGGER_RETRY
+            if not await run_startup_rebuild_if_needed(ctx, trigger=trigger):
                 await run_upgrade_import_if_needed(ctx)
             await post_upgrade_result(ctx)
             if ctx.maintenance is None and ctx.sync_problem is None:
                 start = ctx.notion_start_mirror
                 if start is not None:
                     await start()
-                await run_startup_recovery(ctx)
+                await run_startup_recovery(ctx, trigger=trigger)
             await post_rebuild_result(ctx)
         except Exception:
             logger.exception("Retrying the import from Notion failed")

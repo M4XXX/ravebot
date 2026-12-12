@@ -179,11 +179,11 @@ class _Startup:
     async def _pause_check(self, ctx):  # noqa: ANN001, ANN202
         self.pause_checks.append(ctx.notion_client)
 
-    async def _startup_rebuild(self, ctx):  # noqa: ANN001, ANN202
+    async def _startup_rebuild(self, ctx, **kwargs):  # noqa: ANN001, ANN202
         self.calls.append("startup_rebuild")
         return self.rebuild_instead
 
-    async def _startup_recovery(self, ctx):  # noqa: ANN001, ANN202
+    async def _startup_recovery(self, ctx, **kwargs):  # noqa: ANN001, ANN202
         self.calls.append("startup_recovery")
         self.recovery_mirrors.append(ctx.mirror)
 
@@ -232,6 +232,9 @@ class _Startup:
         with patch.object(main_mod.Config, "from_env", return_value=self.config), \
              patch.object(main_mod, "_setup_logging"), \
              patch.object(main_mod, "run_migrations", new=AsyncMock()), \
+             patch.object(
+                 main_mod, "database_has_schema", new=AsyncMock(return_value=False)
+             ), \
              patch.object(main_mod, "create_pool", new=AsyncMock(return_value=self.pool)), \
              patch.object(main_mod, "create_bot", return_value=self.bot) as make_bot, \
              patch.object(main_mod, "message_content_enabled", side_effect=self._intent), \
@@ -258,6 +261,13 @@ class _Startup:
             self.api_cls = api_cls
             self.make_bot = make_bot
             await main_mod.main()
+
+
+@pytest.mark.asyncio
+async def test_startup_remembers_that_the_database_was_new() -> None:
+    s = _Startup()
+    await s.run()
+    assert s.ctx.database_was_new is True
 
 
 @pytest.mark.asyncio

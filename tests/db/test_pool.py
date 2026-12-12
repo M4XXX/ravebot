@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from bot.db.pool import create_pool, run_migrations
+from bot.db.pool import create_pool, database_has_schema, run_migrations
 
 
 class TestCreatePool:
@@ -114,3 +114,17 @@ async def test_connect_error_message_has_no_password(mock_config):
             await create_pool(config)
     assert "s3cret" not in str(exc_info.value)
     assert "db/rave" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(("table", "expected"), [("alembic_version", True), (None, False)])
+async def test_database_has_schema(table, expected) -> None:  # noqa: ANN001
+    conn = AsyncMock()
+    conn.fetchval.return_value = table
+    with patch("bot.db.pool.asyncpg.connect", new=AsyncMock(return_value=conn)):
+        assert await database_has_schema("postgresql://x") is expected
+    conn.close.assert_awaited_once()
+
+
+async def test_database_has_schema_is_unknown_when_unreachable() -> None:
+    with patch("bot.db.pool.asyncpg.connect", new=AsyncMock(side_effect=OSError("down"))):
+        assert await database_has_schema("postgresql://x") is None
