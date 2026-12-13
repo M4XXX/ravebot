@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0-rc4] - 2026-12-13
+
 ### Added
 
 - Admin page: optional HTTPS (`ADMIN_PAGE_HTTPS=true`) with a certificate the bot creates and renews itself; HTTP is off then
