@@ -410,7 +410,7 @@ Run `/setup` in the channel where you want to set up (admins only). The bot post
 2. **DJ channel.** Pick the channel for the Lineup Update and the `Book a slot` button. The bot checks it can send messages and embeds there.
 3. **Log channel.** Pick the channel for bookings, new DJs, problems and DJ messages. Only organizers should see it. The same permission check runs.
 4. **Roles.** Pick the DJ role (the welcome DM goes to members who get it) and the invites role (the bot gives it to DJs who want automatic invites). The two roles must differ, `@everyone` and integration roles are refused, and the bot's own role must be above both. A button can create the invites role (default name `Active Booking`). Any role selection needs the Manage Roles permission: the bot refuses roles it cannot manage.
-5. **Event settings, one step each.** Every step has a dropdown with common values and an **Other** button for your own value.
+5. **Event settings, one step each.** Every step has a dropdown with common values and an **Other** button for your own value. On the start time step the button is called **Custom time** and takes any time, such as `19:30`.
    - **Slots per event** (1 to 100), **Start time** (local, `HH:MM`) and **Slot length** (minutes, 1 to 1440). They are the defaults for every event the bot creates, scheduled or by hand.
    - **Scheduled events** (On or Off). Turn it off if you only create events by hand with `/create event`. The bot is then fully set up and creates no events by itself, and the next three steps are skipped.
    - **Event interval** (days between two scheduled events, 1 to 365).

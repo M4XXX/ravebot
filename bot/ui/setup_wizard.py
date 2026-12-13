@@ -368,6 +368,7 @@ class StepView:
     visible: list[str] = field(default_factory=list)
     next_disabled: bool = False
     next_label: str = "Next"
+    other_label: str = "Other"
     toggle_label: str = "Turn off"
     second_toggle_label: str = "Turn off"  # a step with two toggles (booking rules)
     defaults: dict[str, int] = field(default_factory=dict)  # select id -> stored choice
@@ -984,6 +985,9 @@ async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepV
                 "Used only while no scheduled event is ahead. Otherwise the schedule "
                 "continues from the latest scheduled event."
             )
+        other_label, hint = "Other", None
+        if key == "start_time":
+            other_label, hint = "Custom time", texts.SETUP_START_TIME_HINT
         if key == "timezone":
             abbr = zone_abbr(v["timezone"])
             note = (
@@ -992,9 +996,11 @@ async def render_step(ctx: "BotContext", guild: Any, draft: SetupDraft) -> StepV
             )
         return StepView(
             texts.setup_value_step(
-                step_number(key, data), total, title, question, _value_label(config_key, v), note
+                step_number(key, data), total, title, question,
+                _value_label(config_key, v), note, hint,
             ),
             [ID_VALUE, ID_OTHER, ID_BACK, ID_NEXT],
+            other_label=other_label,
             options=dropdown_options(config_key, current, _today_in(v["timezone"])),
             selected=_selected_value(config_key, current),
         )
@@ -1049,7 +1055,7 @@ class SetupWizardView(disnake.ui.View):
                 disnake.ButtonStyle.secondary,
                 self.on_create_role,
             ),
-            ID_OTHER: ("Other", disnake.ButtonStyle.secondary, self.on_other),
+            ID_OTHER: (step.other_label, disnake.ButtonStyle.secondary, self.on_other),
             ID_LEGACY_EVENTS: ("Change", disnake.ButtonStyle.secondary, self.on_legacy),
             ID_LEGACY_ZONE: ("Time zone", disnake.ButtonStyle.secondary, self.on_legacy),
             ID_SCHEDULE_TOGGLE: (

@@ -3472,3 +3472,14 @@ async def test_activation_refused_records_nothing(store):
     rec.assert_not_awaited()
 
 
+
+
+@pytest.mark.parametrize("key, label", [("start_time", "Custom time"), ("slot_length", "Other")])
+async def test_only_the_start_time_step_names_its_button_custom_time(store, key, label):
+    ctx = make_ctx()
+    seed(store, STEP[key], dict(FULL))
+    step = await sw.render_step(ctx, make_guild(), store.drafts[GUILD])
+
+    view = sw.SetupWizardView(ctx, step)
+    assert _button(view, sw.ID_OTHER).label == label
+    assert f"press {label}" in step.content

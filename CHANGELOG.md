@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `/setup`: the button for your own start time is called **Custom time**, and the step says that any time such as 19:30 can be typed
+
 ## [1.5.0-rc3] - 2026-12-13
 
 ### Changed

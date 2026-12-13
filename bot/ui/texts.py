@@ -1146,14 +1146,25 @@ CREATE_EVENT_NOT_MARKED = (
 )
 
 
+SETUP_START_TIME_HINT = (
+    "Pick a time, or press Custom time to type any other, such as 19:30."
+)
+
+
 def setup_value_step(
-    number: int, total: int, title: str, question: str, current: str, note: str | None = None
+    number: int,
+    total: int,
+    title: str,
+    question: str,
+    current: str,
+    note: str | None = None,
+    hint: str | None = None,
 ) -> str:
     lines = [
         f"**Step {number} of {total}: {title}**",
         question,
         f"Current: {current}",
-        "Pick a value, or press Other to type your own.",
+        hint or "Pick a value, or press Other to type your own.",
     ]
     if note:
         lines += ["", note]
