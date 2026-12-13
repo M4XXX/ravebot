@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `/setup`: the button for your own start time is called **Custom time**, and the step says that any time such as 19:30 can be typed
+- DJ applications page: the channel ID field checks your input and can be cleared like the one for announcements, the main switch sits at the top right, and **Require admin review** stands next to its switch
 
 ## [1.5.0-rc3] - 2026-12-13
 

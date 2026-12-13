@@ -466,3 +466,20 @@ async def test_overview_route_shows_the_tile(store) -> None:
         text = await (await client.get("/", headers=headers)).text()
     assert '<a class="tile" href="/dj-applications">' in text
     assert "on, instant, 1 open" in text
+
+
+async def test_page_layout_matches_the_other_pages(store) -> None:
+    _ready(store)
+    sessions, headers, _ = await _session()
+    async with make_client(DjaService(), sessions) as client:
+        text = await (await client.get("/dj-applications", headers=headers)).text()
+    # the channel field validates and clears like the announcement channel
+    channel = text.split('name="channel"')[1].split(">")[0]
+    assert 'data-check="digits"' in channel and "data-clear" in channel
+    # the main switch sits at the top right of the tile
+    head = text.split('<div class="cardhead">')[1].split("</div>")[0]
+    assert "<h3>DJ applications</h3>" in head
+    assert 'class="hsw"' in head and 'name="enabled"' in head
+    # the review label follows its switch in the same row
+    row = text.split('name="review"')[1].split("</div>")[0]
+    assert '<label class="who" for="sw-review">Require admin review</label>' in row

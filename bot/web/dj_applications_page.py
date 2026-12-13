@@ -2,7 +2,16 @@
 what is missing, the open count and the declined list with a Clear button per row."""
 from __future__ import annotations
 
-from bot.web.pages import _csrf_field, _e, _message, _page, _sub_head, toggle
+from bot.web.pages import (
+    _csrf_field,
+    _e,
+    _message,
+    _page,
+    _sub_head,
+    _switch_head,
+    _switch_row,
+    labeled_input,
+)
 from bot.web.service import ActionResult, DjApplicationsPageData
 
 
@@ -23,24 +32,20 @@ def _status_lines(data: DjApplicationsPageData) -> str:
 
 def _settings_card(data: DjApplicationsPageData, csrf: str) -> str:
     current = data.settings
-    state = "DJ applications are on." if current.enabled else "DJ applications are off."
     channel = "" if current.channel_id is None else str(current.channel_id)
     return (
-        '<section class="card"><h3>DJ applications</h3>'
+        '<section class="card">'
         '<form method="post" action="/dj-applications/settings">'
         f"{_csrf_field(csrf)}"
-        '<div class="cardhead">'
-        + toggle("enabled", "Members can apply as DJ", current.enabled)
-        + f"</div><p class=\"kv\">{_e(state)}</p>"
-        '<label for="f-dja-channel">Application channel ID</label>'
-        '<input class="in" id="f-dja-channel" name="channel" inputmode="numeric" '
-        f'maxlength="20" autocomplete="off" value="{_e(channel)}">'
-        '<p class="muted">The channel where the bot posts the Apply as DJ button. '
-        "Leave it empty to clear it.</p>"
-        '<div class="cardhead">'
-        + toggle("review", "Require admin review", current.review)
-        + "<span>Require admin review</span></div>"
-        '<p class="muted">On: an admin accepts or declines in the DJ management channel. '
+        + _switch_head("DJ applications", "enabled", "Members can apply as DJ", current.enabled)
+        + labeled_input(
+            "channel", "Application channel ID", channel,
+            helper="Only digits. The channel where the bot posts the Apply as DJ button. "
+            "Empty clears the channel.",
+            maxlength=25, check="digits", clear=True, extra=' inputmode="numeric"',
+        )
+        + _switch_row("review", "Require admin review", current.review)
+        + '<p class="muted">On: an admin accepts or declines in the DJ management channel. '
         "Off: the DJ role is given at once.</p>"
         f"{_status_lines(data)}"
         f'<p class="kv">{_e(str(data.open_count))} open</p>'
