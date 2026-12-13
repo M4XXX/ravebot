@@ -203,6 +203,7 @@ Copy `.env.example` to `.env` and fill in your values. **Never commit `.env` to 
 | `GUILD_ID` | No (recommended) | - | ID of the Discord server the bot works on (17 to 20 digits; right-click the server icon, **Copy Server ID**). Commands, buttons and member events from any other server are ignored. Without it the bot uses the only server it is on; on several servers it does nothing and logs a warning until `GUILD_ID` is set. A wrong value stops the start with a message |
 | `ADMIN_PAGE_PASSWORD` | No | - | Password of the admin page. While empty, the page is off. Choose a long random value |
 | `ADMIN_PAGE_PORT` | No | `8080` | Port of the admin page inside the container (1 to 65535) |
+| `ADMIN_PAGE_HTTPS` | No | `false` | `true`: the admin page answers only `https://`, with a certificate the bot creates and renews itself (see [section 7.7](#77-the-admin-page)) |
 | `LOG_LEVEL` | No | `INFO` | Log verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `BACKUP_DIR` | No | `/data/backups` | Folder for the safety backups saved before a restore, a rebuild or the one-time import from Notion (the newest 10 are kept). Map it to a host folder or volume so the files survive a container recreate. The container makes the folder writable for its own user (ID 1000) at every start; started with `--user 1000` the folder must already be writable for that user |
 | `DB_POOL_MIN` | No | `5` | Minimum asyncpg connection pool size |
@@ -506,7 +507,15 @@ DJs that joined before this change keep their stored profile and stream links. T
 
 A small web page to manage admins, DJs, the schedule, booking rules, announcements, posters, backups and the Notion sync. It is off until you set `ADMIN_PAGE_PASSWORD`.
 
-**Warning:** the page has no HTTPS. Use it only on your local network and never expose it to the internet (no port forwarding, no public reverse proxy).
+**Warning:** use the page only on your local network and never expose it to the internet (no port forwarding, no public reverse proxy).
+
+**HTTPS.** By default the page uses plain HTTP. Set `ADMIN_PAGE_HTTPS=true` and it answers only `https://` on the same port:
+
+- The bot creates its own certificate at the first start, valid for one year, and replaces it 30 days before it ends without a restart.
+- The certificate and its private key are in the `tls` folder inside the backup folder (`BACKUP_DIR`), readable by the bot only. Backup downloads do not contain them.
+- The certificate is self-signed, so the browser warns. Compare the SHA-256 fingerprint with the one in the container log, then accept it. You do this once per bot and again after a renewal.
+- On Unraid, change the **WebUI** link of the container to `https://[IP]:[PORT:8080]/`.
+- If the value is not `true` or `false`, or the certificate cannot be written, the page stays off; it never falls back to HTTP.
 
 1. Set `ADMIN_PAGE_PASSWORD` (a long random value). Optionally set `ADMIN_PAGE_PORT` (default `8080`).
 2. Map the container port to a host port. The container port must equal `ADMIN_PAGE_PORT` (`8080` unless you changed it); the host port is any free port. In Unraid, add a **Port** with that container port. With Docker Compose use `ports: ["8080:8080"]` (host port first, container port second). If you changed `ADMIN_PAGE_PORT`, use that value as the container port, for example `"8095:9000"` for `ADMIN_PAGE_PORT=9000`.

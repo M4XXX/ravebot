@@ -117,7 +117,7 @@ async def test_start_hands_the_history_recorder_to_the_service() -> None:
     ctx.record_history = AsyncMock()
     seen: list[AdminPageService] = []
 
-    def create_app(service, password):
+    def create_app(service, password, **kwargs):
         seen.append(service)
         return aiohttp.web.Application()
 
@@ -129,3 +129,28 @@ async def test_start_hands_the_history_recorder_to_the_service() -> None:
     finally:
         await stop_admin_page(runner)
     ctx.record_history.assert_awaited_once_with("actor", "x", "did a thing", old="a")
+
+
+@pytest.mark.asyncio
+async def test_two_bots_on_one_host_keep_their_own_login() -> None:
+    """Browsers share cookies between ports of one host: each page needs its own name."""
+    ports = [_free_port(), _free_port()]
+    runners = [await start_admin_page(_ctx(port=str(p)), object()) for p in ports]
+    try:
+        # one browser: a single cookie jar for both pages
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as http:
+            for port in ports:
+                url = f"http://127.0.0.1:{port}/login"
+                async with http.post(
+                    url, data={"password": PASSWORD}, allow_redirects=False
+                ) as resp:
+                    assert resp.status == 303
+            for port in ports:
+                # a logged in browser is sent from the login page to the overview
+                async with http.get(
+                    f"http://127.0.0.1:{port}/login", allow_redirects=False
+                ) as resp:
+                    assert resp.status == 303
+    finally:
+        for runner in runners:
+            await stop_admin_page(runner)

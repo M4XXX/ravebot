@@ -1,8 +1,10 @@
 """aiohttp application for the admin page: routes, session and security middlewares.
 
 Notes:
-- The session cookie cannot carry ``Secure``: the page is served over plain http on the
-  local network. It is ``HttpOnly``, ``SameSite=Strict`` and signed.
+- The page is served over plain http, or over https only with ``ADMIN_PAGE_HTTPS`` (see
+  ``bot.web.tls``); the session cookie carries ``Secure`` in the second case. It is always
+  ``HttpOnly``, ``SameSite=Strict`` and signed. No HSTS header: browsers apply it to the
+  whole host, so it would break other pages on the same server.
 - Sessions are stateless signed tokens, so logout clears the cookie in the browser only;
   a copied token stays valid until it expires.
 - The throttle key is ``request.remote`` only; ``X-Forwarded-For`` is never trusted.
@@ -503,6 +505,8 @@ def create_app(
     sessions: SessionManager | None = None,
     throttle: LoginThrottle | None = None,
     fail_delay: float = 0.5,
+    cookie_name: str = COOKIE_NAME,
+    secure_cookie: bool = False,
 ) -> web.Application:
     """Build the admin page app. ``service`` is an ``AdminPageService`` (or a compatible fake)."""
     placeholder_icon = (_STATIC / "icon.png").read_bytes()
@@ -511,7 +515,7 @@ def create_app(
 
     @web.middleware
     async def session_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
-        session = sessions.verify(request.cookies.get(COOKIE_NAME))
+        session = sessions.verify(request.cookies.get(cookie_name))
         if (request.method, request.path) in _PUBLIC:
             request["session"] = session
             return await handler(request)
@@ -588,19 +592,22 @@ def create_app(
         token, _ = sessions.create()
         resp = _redirect("/")
         resp.set_cookie(
-            COOKIE_NAME,
+            cookie_name,
             token,
             max_age=SESSION_LIFETIME_SECONDS,
             path="/",
             httponly=True,
             samesite="Strict",
+            secure=secure_cookie,
         )
         return resp
 
     async def post_logout(request: web.Request) -> web.Response:
-        sessions.revoke(request.cookies.get(COOKIE_NAME))
+        sessions.revoke(request.cookies.get(cookie_name))
         resp = _redirect("/login")
-        resp.del_cookie(COOKIE_NAME, path="/", httponly=True, samesite="Strict")
+        resp.del_cookie(
+            cookie_name, path="/", httponly=True, samesite="Strict", secure=secure_cookie
+        )
         return resp
 
     async def get_index(request: web.Request) -> web.Response:

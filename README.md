@@ -192,6 +192,7 @@ For the optional Notion mirror add `-e NOTION_API_KEY=...` and `-e NOTION_PARENT
 | `GUILD_ID` | – | ID of your Discord server (right-click the server icon → **Copy Server ID**). Recommended: the bot then works only on this server and ignores any other. Without it the bot uses the only server it is on |
 | `ADMIN_PAGE_PASSWORD` | – | Turns the [admin page](#-admin-page) on. A long random password |
 | `ADMIN_PAGE_PORT` | – | Port of the admin page inside the container, default `8080` |
+| `ADMIN_PAGE_HTTPS` | – | `true` serves the admin page over HTTPS only, with a certificate the bot creates and renews itself. Default `false` |
 | `LOG_LEVEL` | – | `INFO` (default), `DEBUG`, `WARNING`, `ERROR` |
 | `BACKUP_DIR` | – | Folder for the safety backups inside the container, default `/data/backups` (map it to a host folder or volume). The newest 10 are kept |
 
@@ -270,7 +271,7 @@ The landing page shows the server, a checklist of the bot's permissions and a ti
 - **Data and backup:** download a backup, restore one from a file, and export chosen DJs to a file or import such a file from another RaveBot (a preview per DJ with Keep old or Use new; bookings are never touched).
 - **Notion sync** (with Notion turned on): last sync, changes waiting for Notion, errors, open conflicts and warnings with their choices, **Resync all to Notion**, **Rebuild from Notion**, and **Retry the import from Notion** while the bot is paused after a failed one-time import.
 
-Every field shows its limit and checks your input while you type; the page works without JavaScript, except the instant Discord events switch and the live previews. Restore, rebuild, resync, new databases, poster template changes, cancelling a booking or an event and the conflict choices each have a confirm step. The page has **no HTTPS**: use it on your local network only and never expose it to the internet. Details: [user guide](docs/user-guide.md#77-the-admin-page).
+Every field shows its limit and checks your input while you type; the page works without JavaScript, except the instant Discord events switch and the live previews. Restore, rebuild, resync, new databases, poster template changes, cancelling a booking or an event and the conflict choices each have a confirm step. The page uses plain HTTP unless you set `ADMIN_PAGE_HTTPS=true`. Either way, use it on your local network only and never expose it to the internet. Details: [user guide](docs/user-guide.md#77-the-admin-page).
 
 ---
 

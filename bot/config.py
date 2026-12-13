@@ -27,6 +27,7 @@ class Config:
     db_pool_max: int
     admin_page_password: str = field(default="", repr=False)
     admin_page_port: str = "8080"
+    admin_page_https: str = ""
     guild_id: int | None = None  # GUILD_ID: the one server the bot works on (bot/guild.py)
 
     @property
@@ -91,5 +92,6 @@ class Config:
             db_pool_max=int(os.getenv("DB_POOL_MAX", "20")),
             admin_page_password=os.getenv("ADMIN_PAGE_PASSWORD", "").strip(),
             admin_page_port=os.getenv("ADMIN_PAGE_PORT", "").strip() or "8080",
+            admin_page_https=os.getenv("ADMIN_PAGE_HTTPS", "").strip(),
             guild_id=int(raw_guild_id) if raw_guild_id else None,
         )

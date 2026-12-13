@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Admin page: optional HTTPS (`ADMIN_PAGE_HTTPS=true`) with a certificate the bot creates and renews itself; HTTP is off then
+
+### Fixed
+
+- Admin page: two bots on the same host (different ports) no longer log each other out
+
 ### Changed
 
 - `/setup`: the button for your own start time is called **Custom time**, and the step says that any time such as 19:30 can be typed

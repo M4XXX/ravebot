@@ -169,6 +169,11 @@ def _backup_dir() -> Path:
     return fallback
 
 
+def backup_dir() -> Path:
+    """The folder of the safety backups, also the home of the admin page certificate."""
+    return _backup_dir()
+
+
 def _write_file(data: bytes, reason: str) -> Path:
     directory = _backup_dir()
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
