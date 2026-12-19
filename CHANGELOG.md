@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Discord event pictures use the title font of the poster template instead of always Michroma; pictures of existing Discord events are updated without a new poster review
+- Schedule page: while a scheduled event is upcoming, the page shows the next scheduled event and the interval instead of an empty **First date** field, which has no effect then
 
 ### Fixed
 
