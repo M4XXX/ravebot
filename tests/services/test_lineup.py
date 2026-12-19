@@ -1,6 +1,8 @@
 """Tests for bot/services/lineup.py — upcoming event, snapshot and LineupService."""
 import asyncio
 import datetime
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import disnake
@@ -34,6 +36,9 @@ class FakeConfig:
 
     async def set(self, db, guild_id, key, value):
         self.values[key] = value
+
+    async def delete(self, db, guild_id, key):
+        self.values.pop(key, None)
 
 
 def _service(
@@ -305,7 +310,7 @@ def test_snapshot_changes_with_location_genre_and_notes() -> None:
 
 # --- replacing the previous lineup post in the DJ channel -------------------
 
-from bot.db.dj_channel_posts import LastLineupPost  # noqa: E402
+from bot.db.dj_channel_posts import LineupPost  # noqa: E402
 
 _CHANNEL_ID = 111
 
@@ -321,6 +326,10 @@ class FakeDjChannel:
         self.send_error: Exception | None = None
         self.delete_error: Exception | None = None
         self.deleted: list[int] = []
+        self.edit_error: Exception | None = None
+        self.edits: list[tuple[int, dict]] = []
+        self.messages: list = []  # the history, for the search
+        self.history_error: Exception | None = None
 
     async def send(self, **kwargs):
         if self.send_error is not None:
@@ -337,29 +346,56 @@ class FakeDjChannel:
                 raise self.delete_error
             self.deleted.append(message_id)
 
-        return MagicMock(id=message_id, delete=_delete)
+        async def _edit(**kwargs):
+            self.log.append("edit")
+            if self.edit_error is not None:
+                raise self.edit_error
+            self.edits.append((message_id, kwargs))
+
+        return MagicMock(id=message_id, delete=_delete, edit=_edit)
+
+    async def history(self, limit=100):
+        assert limit is None
+        if self.history_error is not None:
+            raise self.history_error
+        for message in self.messages:
+            yield message
 
 
 class FakeStore:
-    def __init__(self, log: list, record: LastLineupPost | None = None) -> None:
+    """The recorded lineup posts; `record` is the newest one."""
+
+    def __init__(self, log: list, record: LineupPost | None = None) -> None:
         self.log = log
-        self.record = record
+        self.posts: dict[int, LineupPost] = {} if record is None else {record.message_id: record}
         self.get_error: Exception | None = None
         self.set_error: Exception | None = None
 
-    async def get(self, db, channel_id):
+    @property
+    def record(self) -> LineupPost | None:
+        return self.posts[max(self.posts)] if self.posts else None
+
+    async def list(self, db, channel_id):
         if self.get_error is not None:
             raise self.get_error
-        return self.record
+        found = [p for p in self.posts.values() if p.channel_id == channel_id]
+        return sorted(found, key=lambda p: -p.message_id)
 
-    async def set(self, db, channel_id, event_id, message_id):
+    async def add(self, db, channel_id, event_id, message_id, snapshot):
         if self.set_error is not None:
             raise self.set_error
         self.log.append("set")
-        self.record = LastLineupPost(channel_id, event_id, message_id)
+        self.posts[message_id] = LineupPost(channel_id, event_id, message_id, snapshot)
+
+    async def set_snapshot(self, db, message_id, snapshot):
+        self.posts[message_id] = replace(self.posts[message_id], snapshot=snapshot)
+
+    async def forget(self, db, message_ids):
+        for message_id in message_ids:
+            self.posts.pop(message_id, None)
 
 
-def _tidy(record: LastLineupPost | None = None, last_message_id: int | None = 500):
+def _tidy(record: LineupPost | None = None, last_message_id: int | None = 500):
     log: list = []
     channel = FakeDjChannel(log, last_message_id)
     store = FakeStore(log, record)
@@ -372,13 +408,16 @@ class _Tidy(_Ctx):
         super().__init__(cfg)
         self.ps = (
             *self.ps,
-            patch("bot.services.lineup.get_last_post", new=store.get),
-            patch("bot.services.lineup.set_last_post", new=store.set),
+            patch("bot.services.lineup.list_posts", new=store.list),
+            patch("bot.services.lineup.add_post", new=store.add),
+            patch("bot.services.lineup.set_snapshot", new=store.set_snapshot),
+            patch("bot.services.lineup.forget_posts", new=store.forget),
+            patch("bot.services.lineup.delete_value", new=cfg.delete),
         )
 
 
 _EV = _ev("e", datetime.date(2026, 11, 14))
-_OLD = LastLineupPost(_CHANNEL_ID, "e", 500)
+_OLD = LineupPost(_CHANNEL_ID, "e", 500, "")
 
 
 @pytest.mark.asyncio
@@ -386,7 +425,7 @@ async def test_first_post_stores_record_without_delete() -> None:
     service, cfg, channel, store, log = _tidy(None)
     with _Tidy(cfg, store):
         assert await service.refresh([_EV]) is True
-    assert store.record == LastLineupPost(_CHANNEL_ID, "e", 1001)
+    assert store.record == LineupPost(_CHANNEL_ID, "e", 1001, event_snapshot(_EV))
     assert channel.deleted == []
     assert log == ["send", "set"]
 
@@ -398,7 +437,7 @@ async def test_same_event_replaces_old_post_after_send() -> None:
         assert await service.post_event(_EV) is True
     assert log == ["send", "set", "delete"]
     assert channel.deleted == [500]
-    assert store.record == LastLineupPost(_CHANNEL_ID, "e", 1001)
+    assert store.record == LineupPost(_CHANNEL_ID, "e", 1001, event_snapshot(_EV))
 
 
 @pytest.mark.asyncio
@@ -412,11 +451,11 @@ async def test_person_wrote_after_keeps_old_post() -> None:
 
 @pytest.mark.asyncio
 async def test_record_of_another_event_is_replaced_without_delete() -> None:
-    service, cfg, channel, store, log = _tidy(LastLineupPost(_CHANNEL_ID, "other", 500))
+    service, cfg, channel, store, log = _tidy(LineupPost(_CHANNEL_ID, "other", 500, ""))
     with _Tidy(cfg, store):
         assert await service.post_event(_EV) is True
     assert "delete" not in log
-    assert store.record == LastLineupPost(_CHANNEL_ID, "e", 1001)
+    assert store.record == LineupPost(_CHANNEL_ID, "e", 1001, event_snapshot(_EV))
 
 
 @pytest.mark.asyncio
@@ -526,3 +565,271 @@ async def test_refresh_posts_nothing_when_all_are_full() -> None:
     with _Ctx(cfg):
         assert await service.refresh([_full("full", datetime.date(2026, 11, 7))]) is False
     channel.send.assert_not_awaited()
+
+
+# --- the last booked slot and other events without a new post ------------------------
+
+_A = datetime.date(2026, 11, 14)
+_B = datetime.date(2026, 11, 21)
+
+
+def _a(dj: str | None):
+    return _ev("a", _A, slot_count=1, slots=[make_slot(1, dj_page_id=dj, dj_name=dj)])
+
+
+def _rows(kwargs: dict) -> str:
+    return " ".join(f.value for f in kwargs["embed"].fields)
+
+
+@pytest.mark.asyncio
+async def test_last_booked_slot_updates_the_old_post_before_the_next_event_is_posted() -> None:
+    service, cfg, channel, store, log = _tidy()
+    free = _ev("b", _B)
+    with _Tidy(cfg, store):
+        assert await service.refresh([_a(None), free]) is True
+        old = store.record.message_id
+        log.clear()
+        assert await service.refresh([_a("Mara"), free]) is True
+        assert log == ["edit", "send", "set"]
+        ((edited, kwargs),) = channel.edits
+        assert edited == old and "Mara" in _rows(kwargs) and "open slot" not in _rows(kwargs)
+        assert kwargs.keys() == {"embed"}  # the button under the post stays
+        assert store.record.event_id == "b" and channel.deleted == []
+        assert await service.refresh([_a("Mara"), free]) is False
+    assert len(channel.edits) == 1
+
+
+@pytest.mark.asyncio
+async def test_old_post_is_updated_when_every_event_is_full() -> None:
+    service, cfg, channel, store, _log = _tidy()
+    with _Tidy(cfg, store):
+        await service.refresh([_a(None)])
+        assert await service.refresh([_a("Mara")]) is False
+        await service.refresh([_a("Nova")])  # a swap in a full event
+    assert [_rows(k).count("Nova") for _, k in channel.edits] == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_only_the_latest_post_of_an_event_is_updated_and_a_reopened_one_is_posted() -> None:
+    service, cfg, channel, store, _log = _tidy()
+    store.posts = {i: LineupPost(_CHANNEL_ID, "a", i, "") for i in (10, 20)}
+    free = _ev("b", _B)
+    with _Tidy(cfg, store):
+        await service.refresh([_a("Mara"), free])
+        assert [m for m, _ in channel.edits] == [20]
+        assert await service.refresh([_a(None), free]) is True
+    assert store.record.event_id == "a" and len(channel.edits) == 1
+
+
+@pytest.mark.asyncio
+async def test_past_and_canceled_events_are_not_updated() -> None:
+    service, cfg, channel, store, _log = _tidy()
+    store.posts = {
+        10: LineupPost(_CHANNEL_ID, "past", 10, ""), 20: LineupPost(_CHANNEL_ID, "gone", 20, "")
+    }
+    events = [
+        _ev("past", datetime.date(2026, 11, 5)), _ev("gone", _A, status="Canceled"), _ev("b", _B)
+    ]
+    with _Tidy(cfg, store):
+        await service.refresh(events)
+    assert channel.edits == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_edit_is_retried_and_never_stops_the_new_post() -> None:
+    service, cfg, channel, store, _log = _tidy()
+    free = _ev("b", _B)
+    with _Tidy(cfg, store):
+        await service.refresh([_a(None), free])
+        channel.edit_error = disnake.HTTPException(MagicMock(status=500), "x")
+        assert await service.refresh([_a("Mara"), free]) is True
+        channel.edit_error = None
+        assert await service.refresh([_a("Mara"), free]) is False
+        assert len(channel.edits) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_post_deleted_by_hand_is_forgotten() -> None:
+    service, cfg, channel, store, _log = _tidy()
+    with _Tidy(cfg, store):
+        await service.refresh([_a(None)])
+        channel.edit_error = disnake.NotFound(MagicMock(status=404), "gone")
+        await service.refresh([_a("Mara")])
+    assert store.posts == {}
+
+
+# --- clean old messages ----------------------------------------------------------------
+
+from bot.services.lineup import (  # noqa: E402
+    BOOK_BUTTON_ID,
+    CLEAN_KEY,
+    SEARCHED_KEY,
+    clean_old_enabled,
+    is_lineup_post,
+    set_clean_old,
+)
+
+BOT = 42
+
+
+def _message(message_id: int, author: int = BOT, button: str | None = BOOK_BUTTON_ID):
+    rows = [SimpleNamespace(children=[SimpleNamespace(custom_id=button)])] if button else []
+    return SimpleNamespace(id=message_id, author=SimpleNamespace(id=author), components=rows)
+
+
+def _cleaner(*recorded: int, last_message_id: int | None = 777):
+    service, cfg, channel, store, log = _tidy(last_message_id=last_message_id)
+    service.bot.user = SimpleNamespace(id=BOT)
+    cfg.values |= {CLEAN_KEY: "true", SEARCHED_KEY: str(_CHANNEL_ID), "bot_active": "true"}
+    store.posts = {i: LineupPost(_CHANNEL_ID, f"old{i}", i, "") for i in recorded}
+    return service, cfg, channel, store, log
+
+
+def test_is_lineup_post() -> None:
+    assert is_lineup_post(_message(1), BOT)
+    assert not is_lineup_post(_message(1, author=7), BOT)
+    assert not is_lineup_post(_message(1, button="other"), BOT)
+    assert not is_lineup_post(_message(1, button=None), BOT)  # e.g. a cancel notice
+
+
+def test_the_real_lineup_view_has_the_button_the_search_looks_for() -> None:
+    from bot.ui.views import LineupPostView
+
+    loop = asyncio.new_event_loop()
+    try:
+        async def ids() -> list:
+            return [c.custom_id for c in LineupPostView(MagicMock()).children]
+
+        assert loop.run_until_complete(ids()) == [BOOK_BUTTON_ID]
+    finally:
+        loop.close()
+
+
+@pytest.mark.asyncio
+async def test_clean_is_off_by_default_and_keeps_old_posts() -> None:
+    service, cfg, channel, store, _log = _cleaner(10, 20)
+    del cfg.values[CLEAN_KEY]
+    with _Tidy(cfg, store):
+        assert await clean_old_enabled(None, GUILD) is False
+        assert await service.refresh([_EV]) is True
+    assert service._clean_task is None and channel.deleted == []
+    assert set(store.posts) == {10, 20, 1001}
+
+
+@pytest.mark.asyncio
+async def test_clean_keeps_only_the_new_post_although_people_wrote() -> None:
+    service, cfg, channel, store, log = _cleaner(10, 20)
+    with _Tidy(cfg, store):
+        assert await service.refresh([_EV]) is True
+        await service._clean_task
+        assert channel.deleted == [10, 20] and set(store.posts) == {1001}
+        assert log.index("send") < log.index("delete")
+        assert await service.post_event(_ev("later", _B)) is True  # /post lineup update
+        channel.messages = [_message(1002), _message(1001)]
+        await service._clean_task
+    assert set(store.posts) == {1002}
+
+
+@pytest.mark.asyncio
+async def test_failed_send_cleans_nothing() -> None:
+    service, cfg, channel, store, _log = _cleaner(10, 20)
+    channel.send_error = disnake.HTTPException(MagicMock(status=500), "x")
+    with _Tidy(cfg, store):
+        assert await service.refresh([_EV]) is False
+    assert service._clean_task is None and channel.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_switching_on_searches_the_history_and_spares_other_messages() -> None:
+    service, cfg, channel, store, _log = _cleaner(30)
+    channel.messages = [
+        _message(40, author=7, button=None), _message(30), _message(25, button=None),
+        _message(20), _message(15, button="other"), _message(10),
+    ]
+    with _Tidy(cfg, store):
+        await set_clean_old(None, GUILD, True)
+        assert SEARCHED_KEY not in cfg.values
+        service.schedule_clean()
+        await service._clean_task
+    assert channel.deleted == [10, 20] and set(store.posts) == {30}
+    assert cfg.values[SEARCHED_KEY] == str(_CHANNEL_ID)
+
+
+@pytest.mark.asyncio
+async def test_newest_record_deleted_by_hand_keeps_the_newest_existing_post() -> None:
+    service, cfg, channel, store, _log = _cleaner(10, 20, 30)
+    del cfg.values[SEARCHED_KEY]
+    channel.messages = [_message(20), _message(10)]
+    with _Tidy(cfg, store):
+        service.schedule_clean()
+        await service._clean_task
+    assert channel.deleted == [10]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_history_deletes_the_recorded_posts_and_searches_again_later() -> None:
+    service, cfg, channel, store, _log = _cleaner(10, 20)
+    del cfg.values[SEARCHED_KEY]
+    channel.history_error = disnake.Forbidden(MagicMock(status=403), "no")
+    with _Tidy(cfg, store):
+        service.schedule_clean()
+        await service._clean_task
+    assert channel.deleted == [10] and SEARCHED_KEY not in cfg.values
+
+
+@pytest.mark.asyncio
+async def test_switching_off_stops_a_running_clean() -> None:
+    service, cfg, channel, store, _log = _cleaner(10, 20, 30, 40)
+    real = channel.get_partial_message
+
+    def partial(message_id):
+        cfg.values[CLEAN_KEY] = "false"
+        return real(message_id)
+
+    channel.get_partial_message = partial
+    with _Tidy(cfg, store):
+        service.schedule_clean()
+        await service._clean_task
+    assert channel.deleted == [10]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_is_tried_again_at_the_next_post() -> None:
+    service, cfg, channel, store, _log = _cleaner(10)
+    channel.delete_error = disnake.HTTPException(MagicMock(status=500), "x")
+    with _Tidy(cfg, store):
+        await service.refresh([_EV])
+        await service._clean_task
+        assert set(store.posts) == {10, 1001}
+        channel.delete_error = None
+        await service.refresh([_ev("e", _A, location="New")])
+        await service._clean_task
+    assert channel.deleted == [10, 1001] and set(store.posts) == {1002}
+
+
+@pytest.mark.asyncio
+async def test_a_clean_asked_for_during_a_run_runs_again() -> None:
+    service, cfg, _channel, store, _log = _cleaner()
+    runs = 0
+
+    async def clean() -> None:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            service.schedule_clean()
+
+    service._clean = clean  # type: ignore[method-assign]
+    service.schedule_clean()
+    await service._clean_task
+    assert runs == 2
+
+
+@pytest.mark.asyncio
+async def test_clean_does_nothing_while_the_bot_is_idle() -> None:
+    service, cfg, channel, store, _log = _cleaner(10, 20)
+    with _Tidy(cfg, store), patch(
+        "bot.services.lineup.activation.is_active", new=AsyncMock(return_value=False)
+    ):
+        service.schedule_clean()
+        await service._clean_task
+    assert channel.deleted == []

@@ -52,6 +52,10 @@ class FakeSchedule:
             self.events, self.events, len(self.pending_changes),
         )
 
+    async def set_clean_old(self, on):
+        self.calls.append(("clean", on))
+        return self.result
+
     async def has_pending(self):
         return bool(self.pending_changes)
 
@@ -725,3 +729,17 @@ async def test_save_defaults_button_sits_in_the_location_row() -> None:
     assert 'name="genre"' in row and 'name="location"' in row and ">Save</button>" in row
     assert row.index('name="genre"') < row.index('name="location"') < row.index(">Save</button>")
     assert "Optional" not in row and "max. 80 characters" not in row
+
+
+@pytest.mark.parametrize(("fields", "on"), [({"clean_old": "on"}, True), ({}, False)])
+async def test_clean_old_messages_switch_is_saved(fields, on) -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post("/schedule/lineup", headers=headers, data=_form(csrf, **fields),
+                                 allow_redirects=False)
+        page = await (await client.get(resp.headers["Location"], headers=headers)).text()
+    assert resp.status == 303 and ("clean", on) in service.schedule.calls
+    assert (schedule_page.CLEAN_ON if on else schedule_page.CLEAN_OFF) in page
+    assert "Clean old messages in the DJ channel" in page

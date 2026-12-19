@@ -24,6 +24,7 @@ from bot.db import events as db_events
 from bot.db.djs import get_dj_by_discord_id, update_active_booking
 from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES
+from bot.services.lineup import BOOK_BUTTON_ID
 from bot.services.roles import get_dj_role, set_invites_role
 from bot.ui import texts
 from bot.ui.dj_profile import respond, start_onboarding_dm
@@ -813,7 +814,7 @@ class LineupPostView(GatedView):
     @disnake.ui.button(
         label=texts.BTN_BOOK_POST,
         style=disnake.ButtonStyle.primary,
-        custom_id="lineup:book_slot",
+        custom_id=BOOK_BUTTON_ID,
     )
     async def book_slot(
         self,

@@ -95,6 +95,9 @@ class FakeSchedule:
     def _r(self) -> ActionResult:
         return self._owner.result()
 
+    async def set_clean_old(self, on: bool) -> ActionResult:
+        return self._r()
+
     async def has_pending(self) -> bool:
         return False
 
@@ -343,6 +346,7 @@ CASES: list[tuple[str, str, dict[str, Any], bool]] = [
     ("web:POST /schedule/apply", "/schedule/apply", {"choice": "all", "shown": "u1:genre"}, True),
     ("web:POST /schedule/settings", "/schedule/settings",
      {"enabled": "on", "interval": "14", "first_date": "", "lookahead": "6"}, True),
+    ("web:POST /schedule/lineup", "/schedule/lineup", {"clean_old": "on"}, True),
     ("web:POST /schedule/settings/confirm", "/schedule/settings/confirm",
      {"enabled": "on", "interval": "14", "first_date": "", "lookahead": "6", "digest": "d"},
      True),
