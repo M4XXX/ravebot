@@ -14,12 +14,14 @@ from bot.services.announcement_template import (
 
 ENABLED_KEY = "discord_events_enabled"
 TEMPLATE_KEY = "discord_event_template"
+COVER_FONT_KEY = "discord_event_cover_font"
 
 
 @dataclass(frozen=True)
 class DiscordEventSettings:
     enabled: bool
     template: str
+    cover_font: str = ""  # font id for the cover picture; "" = the poster title font
 
 
 async def load(db: asyncpg.Pool, guild_id: int) -> DiscordEventSettings:
@@ -29,11 +31,20 @@ async def load(db: asyncpg.Pool, guild_id: int) -> DiscordEventSettings:
         enabled=(raw_enabled or "").strip().lower() == "true",
         template=raw_template if raw_template and raw_template.strip()
         else DEFAULT_TEMPLATES[DISCORD_EVENT],
+        cover_font=(await config.get_value(db, guild_id, COVER_FONT_KEY) or "").strip(),
     )
 
 
 async def set_enabled(db: asyncpg.Pool, guild_id: int, on: bool) -> None:
     await config.set_value(db, guild_id, ENABLED_KEY, "true" if on else "false")
+
+
+async def set_cover_font(db: asyncpg.Pool, guild_id: int, font_id: str) -> None:
+    """Store the font of the cover pictures; "" goes back to the poster title font."""
+    if font_id:
+        await config.set_value(db, guild_id, COVER_FONT_KEY, font_id)
+    else:
+        await config.delete_value(db, guild_id, COVER_FONT_KEY)
 
 
 async def save_template(

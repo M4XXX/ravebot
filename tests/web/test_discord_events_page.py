@@ -3,6 +3,7 @@
 The routes run against the real AdminPageService methods; the database layer (config
 values, events) is the in-memory fake of the announcement page tests.
 """
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
@@ -12,6 +13,9 @@ import pytest
 from bot.context import BotContext
 from bot.db import config as db_config
 from bot.db import events as db_events
+from bot.db import posters as db_posters
+from bot.db.posters import AssetInfo
+from bot.poster.template import default_template, to_json
 from bot.services import discord_event_settings as de_settings
 from bot.services.admin_registry import AdminRegistry
 from bot.services.announcement_template import DEFAULT_TEMPLATES, DISCORD_EVENT
@@ -37,6 +41,7 @@ _METHODS = {
     "check_discord_event_template",
     "save_discord_event_template",
     "preview_discord_event",
+    "save_discord_event_font",
 }
 
 
@@ -96,6 +101,7 @@ ROUTES = [
     ("POST", "/discord-events/template/check"),
     ("POST", "/discord-events/template/save"),
     ("POST", "/discord-events/preview"),
+    ("POST", "/discord-events/font"),
 ]
 
 
@@ -114,6 +120,7 @@ async def test_requires_login(store, method, path) -> None:
         ("/discord-events/template/check", {"text": "Hi {title}"}),
         ("/discord-events/template/save", {"text": "Hi {title}"}),
         ("/discord-events/preview", {"text": "Hi {title}"}),
+        ("/discord-events/font", {"font": "orbitron"}),
     ],
 )
 async def test_post_without_csrf_refused(store, path, fields) -> None:
@@ -563,3 +570,80 @@ async def test_script_shows_preview_unavailable_text_when_the_first_fetch_fails(
         js = await (await client.get("/static/discord-events.js", headers=headers)).text()
     assert '"Preview unavailable"' in js
     assert "innerHTML" not in js
+
+
+# --- event picture font --------------------------------------------------------------
+
+FONT_KEY = de_settings.COVER_FONT_KEY
+
+
+@pytest.fixture
+def poster_fonts(monkeypatch) -> None:
+    """The poster title uses Audiowide; one font is uploaded."""
+    base = default_template()
+    raw = to_json(replace(base, elements=tuple(
+        replace(e, font="audiowide") if e.type == "title" else e for e in base.elements
+    )))
+
+    async def get_template(db, guild_id):
+        return raw
+
+    async def list_assets(db, guild_id):
+        return [AssetInfo(5, guild_id, "font", "My <b>font</b>")]
+
+    monkeypatch.setattr(db_posters, "get_template", get_template)
+    monkeypatch.setattr(db_posters, "list_assets", list_assets)
+
+
+async def _font_post(**fields):
+    sessions, headers, csrf = await _session()
+    async with make_client(DeService(), sessions) as client:
+        resp = await client.post("/discord-events/font", headers=headers,
+                                 data=_form(csrf, **fields), allow_redirects=False)
+        page = await (await client.get("/discord-events", headers=headers)).text()
+        return resp, page
+
+
+async def test_font_card_shows_the_poster_title_font(store, poster_fonts) -> None:
+    sessions, headers, _ = await _session()
+    async with make_client(DeService(), sessions) as client:
+        page = await (await client.get("/discord-events", headers=headers)).text()
+    assert "In use: poster title font (Audiowide)." in page
+    assert '<option value="" selected>Poster title font (Audiowide)</option>' in page
+    assert "My &lt;b&gt;font&lt;/b&gt;" in page and "My <b>" not in page
+    assert "Reset to poster font" not in page
+
+
+async def test_font_choose_and_reset(store, poster_fonts) -> None:
+    resp, page = await _font_post(font="upload:5")
+    assert resp.status == 303 and resp.headers["Location"].endswith("done=font-saved")
+    assert "upload:5" in store.config.values()
+    assert '<option value="upload:5" selected>' in page and "Reset to poster font" in page
+    resp, page = await _font_post(font="")
+    assert resp.headers["Location"].endswith("done=font-reset")
+    assert "upload:5" not in store.config.values()
+    assert "In use: poster title font (Audiowide)." in page
+
+
+@pytest.mark.parametrize("fields", [{"font": "upload:9"}, {"font": "noto_sans"}, {}])
+async def test_unknown_font_is_refused(store, poster_fonts, fields) -> None:
+    resp, _ = await _font_post(**fields)
+    assert resp.status == 400 and store.config == {}
+
+
+async def test_removed_font_falls_back_on_the_page(store, poster_fonts) -> None:
+    await _font_post(font="orbitron")
+    for key in store.config:
+        store.config[key] = "upload:9"
+    sessions, headers, _ = await _session()
+    async with make_client(DeService(), sessions) as client:
+        page = await (await client.get("/discord-events", headers=headers)).text()
+    assert "The chosen font was removed" in page and "Reset to poster font" in page
+
+
+async def test_font_change_is_described_for_the_history(store, poster_fonts) -> None:
+    service = DeService().real
+    result = await service.save_discord_event_font("orbitron")
+    assert result.change is not None
+    assert (result.change.old, result.change.new) == ("poster title font (Audiowide)", "Orbitron")
+    assert (await service.save_discord_event_font("orbitron")).change is None

@@ -106,6 +106,9 @@ from bot.web.service import (
     ANN_RULE_UPDATED,
     ANN_SETTINGS_RULE,
     ANN_SETTINGS_SAVED,
+    DE_FONT_RESET,
+    DE_FONT_SAVED,
+    DE_FONT_UNKNOWN,
     DE_SETTINGS_SAVED,
     DE_TEMPLATE_RESET,
     DE_TEMPLATE_SAVED,
@@ -146,6 +149,7 @@ MAX_TEMPLATE = 64 * 1024
 DE_TEMPLATE_CHECK = "/discord-events/template/check"
 DE_TEMPLATE_SAVE = "/discord-events/template/save"
 DE_PREVIEW = "/discord-events/preview"
+DE_FONT = "/discord-events/font"
 TEMPLATE_PATHS = frozenset(
     f"/announcements/templates/{kind}/{action}"
     for kind in ANN_KINDS
@@ -188,6 +192,8 @@ _DE_DONE = {
     "settings-saved": DE_SETTINGS_SAVED,
     "template-saved": DE_TEMPLATE_SAVED,
     "template-reset": DE_TEMPLATE_RESET,
+    "font-saved": DE_FONT_SAVED,
+    "font-reset": DE_FONT_RESET,
 }
 _DE_DONE_KEYS = {text: key for key, text in _DE_DONE.items()}
 # DJ applications page: ?done= keys and their fixed texts
@@ -1445,6 +1451,16 @@ def create_app(
         check = await service.check_discord_event_template(text)
         return await discord_events_page(request, result, 400, draft=text, checked=check)
 
+    async def post_discord_event_font(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await discord_events_page(request, refused, 503)
+        font = _field(await _read_form(request), "font")
+        if font is None:
+            return await discord_events_page(request, ActionResult(False, DE_FONT_UNKNOWN), 400)
+        result = await service.save_discord_event_font(font)
+        await record_change(service, request, result.change)
+        return await de_after(request, result)
+
     # --- Notion databases ---
 
     async def get_notion_recreate(request: web.Request) -> web.Response:
@@ -1598,6 +1614,7 @@ def create_app(
     app.router.add_post(DE_TEMPLATE_CHECK, post_discord_event_check)
     app.router.add_post(DE_TEMPLATE_SAVE, post_discord_event_save)
     app.router.add_post(DE_PREVIEW, post_discord_event_preview)
+    app.router.add_post(DE_FONT, post_discord_event_font)
     from bot.web import poster_routes  # after this module: the routes use its helpers
 
     poster_routes.register(app, service)

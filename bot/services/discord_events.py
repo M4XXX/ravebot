@@ -14,6 +14,8 @@ Discord event once the bot event is canceled or gone. Before any edit or delete 
 Discord event is fetched: one that is missing, over or not created by the bot marks the
 row `gone`, and a `gone` row is never touched again. The cover follows the poster approval
 like the announcement picture; a cover Discord refuses is left out (once per version).
+A shown cover is drawn again when the cover font changed (the setting or, without one, the
+title font of the poster template).
 Nothing here raises into the caller.
 """
 import asyncio
@@ -28,6 +30,7 @@ from bot.db import discord_events as db_discord_events
 from bot.db import events as db_events
 from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES, STATUS_CANCELED, EventInfo
+from bot.poster.fonts import DEFAULT_FONT
 from bot.poster.rules import picture_for_edit, picture_for_new
 from bot.services import activation, poster_settings
 from bot.services import discord_event_settings as settings_store
@@ -69,6 +72,7 @@ class _Created:
     discord_event_id: int
     fields: EventFields
     poster_id: int | None
+    cover_font: str | None
 
 
 def build_fields(event: EventInfo, template: str, now: datetime.datetime) -> EventFields:
@@ -115,6 +119,7 @@ class DiscordEventService:
         self._reported: set[tuple[Any, ...]] = set()
         self._poster_logged: set[tuple[Any, ...]] = set()
         self._posters_on: bool | None = False  # read once per tick; None: unreadable
+        self._cover_font: str | None = None  # read once per tick; None: unreadable
         # Events created on Discord in this process whose row could not be saved yet,
         # by event id. Never recreated; set_created is retried each tick.
         self._unrecorded: dict[str, _Created] = {}
@@ -149,6 +154,7 @@ class DiscordEventService:
             return
         self._reported.discard(("permission",))  # losing it again logs again
         self._posters_on = await self._load_posters_on(guild.id)
+        self._cover_font = await self._load_cover_font(settings.cover_font)
         rows = await self._read_rows()
         all_events = await db_events.list_events(self.db, include_past=True)
         known = {e.page_id: e for e in all_events}
@@ -239,7 +245,10 @@ class DiscordEventService:
             )
             return
         referenced.add(discord_event.id)
-        await self._record(event, _Created(discord_event.id, fields, poster_id))
+        await self._record(event, _Created(
+            discord_event.id, fields, poster_id,
+            None if poster_id is None else self._cover_font,
+        ))
 
     @staticmethod
     async def _create_event(guild: Any, fields: EventFields, image: bytes | None) -> Any:
@@ -286,7 +295,7 @@ class DiscordEventService:
         logger.info("DiscordEventService: adopting Discord event %s for %s",
                     discord_event.id, event.page_id)
         self._cover_unknown.add(event.page_id)
-        await self._record(event, _Created(discord_event.id, fields, None))
+        await self._record(event, _Created(discord_event.id, fields, None, None))
         if event.page_id in self._unrecorded:
             return  # the edit waits until the row is saved
         row = db_discord_events.DiscordEventRow(
@@ -307,6 +316,7 @@ class DiscordEventService:
                 created.discord_event_id,
                 fields_digest(created.fields, created.poster_id),
                 created.poster_id,
+                created.cover_font,
             )
         except Exception:
             # The Discord event exists but is not recorded: retried on every tick.
@@ -368,8 +378,11 @@ class DiscordEventService:
         wanted, image = await self._cover_choice(event, row)
         new_digest = fields_digest(fields, wanted)
         cover_unknown = row.event_id in self._cover_unknown
-        if new_digest == row.digest and not cover_unknown:
+        redraw = image is not None and wanted == row.poster_id  # the font changed
+        if new_digest == row.digest and not cover_unknown and not redraw:
             return
+        # Kept when the shown cover is not touched
+        font = self._cover_font if image is not None else row.cover_font if wanted else None
         refused: int | None = None
         try:
             discord_event = await self._own_event(guild, row.event_id, row.discord_event_id)
@@ -389,7 +402,7 @@ class DiscordEventService:
                 and fields.start > now
             ):
                 changes["scheduled_start_time"] = fields.start
-            if cover_unknown or wanted != row.poster_id:
+            if cover_unknown or redraw or wanted != row.poster_id:
                 changes["image"] = image  # None removes the cover
             try:
                 await discord_event.edit(**changes)
@@ -403,7 +416,7 @@ class DiscordEventService:
                 else:
                     del changes["image"]
                 await discord_event.edit(**changes)
-                refused, wanted = wanted, None
+                refused, wanted, font = wanted, None, None
                 new_digest = fields_digest(fields, None)
         except disnake.NotFound:
             await self._mark_gone(row.event_id, row.discord_event_id)
@@ -417,7 +430,7 @@ class DiscordEventService:
                 texts.DISCORD_EVENT_UPDATE_TODO,
             )
             return
-        await db_discord_events.set_edited(self.db, row.event_id, new_digest, wanted)
+        await db_discord_events.set_edited(self.db, row.event_id, new_digest, wanted, font)
         self._cover_unknown.discard(row.event_id)
         if refused is not None:
             await self._cover_refused(event, refused)
@@ -493,17 +506,30 @@ class DiscordEventService:
         self._poster_logged.discard(("settings",))
         return settings.enabled
 
+    async def _load_cover_font(self, chosen: str) -> str | None:
+        """The font covers are drawn with now; None when it cannot be read."""
+        if self.posters is None or not self._posters_on:
+            return None
+        try:
+            font = await self.posters.cover_font(chosen)
+        except Exception:
+            self._poster_problem(("font",), "loading the cover font")
+            return None
+        self._poster_logged.discard(("font",))
+        return font
+
     async def _cover_choice(
         self, event: EventInfo, row: db_discord_events.DiscordEventRow | None
     ) -> tuple[int | None, bytes | None]:
         """(version, image): the poster version the Discord event should carry now, and
-        its cover when that is a version it does not carry yet (else None).
+        its cover when that is a version it does not carry yet, or carries in another font
+        (else None).
 
         Like the announcement picture: a version is added only while approved, fresh and
         its review open, and asked again right before. Unlike there, a shown version is
         kept only while it is the newest: a new version removes the cover until it is
         approved. Poster feature off: no cover (a shown one is removed). A poster error,
-        unreadable poster settings included, changes nothing."""
+        unreadable poster settings or font included, changes nothing."""
         shown_id = None if row is None else row.poster_id
         if self.posters is None or self._posters_on is None:
             return shown_id, None
@@ -518,12 +544,22 @@ class DiscordEventService:
         # The shown version counts only while it is the newest one
         shown = latest if latest is not None and latest.id == shown_id else None
         wanted = picture_for_edit(latest, shown)
-        if wanted is None or wanted == shown_id:
-            return wanted, None
-        image = await self._checked_cover(event, wanted)
+        if wanted is None:
+            return None, None
+        font = self._cover_font
+        if font is None:
+            return shown_id, None  # unreadable: only a cover that must go is changed
+        if row is not None and wanted == shown_id:
+            if (row.cover_font or DEFAULT_FONT) == font:
+                return wanted, None
+            # No new picture now (the poster is out of date, an error): keep the old one
+            return wanted, await self._checked_cover(event, wanted, font)
+        image = await self._checked_cover(event, wanted, font)
         return (None, None) if image is None else (wanted, image)
 
-    async def _checked_cover(self, event: EventInfo, poster_id: int) -> bytes | None:
+    async def _checked_cover(
+        self, event: EventInfo, poster_id: int, font: str
+    ) -> bytes | None:
         """The cover of a version that may be attached now: its state is asked again
         right before, and it must still be the event's newest version. A version whose
         cover Discord refused has none."""
@@ -537,7 +573,7 @@ class DiscordEventService:
             latest = await self.posters.state_for(event)
             if latest is None or latest.id != poster_id:
                 return None
-            image = await self.posters.cover_for(poster_id, event)
+            image = await self.posters.cover_for(poster_id, event, font)
         except Exception:
             self._poster_problem(("cover", poster_id), f"cover {poster_id} for {event.page_id}")
             return None

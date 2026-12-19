@@ -17,9 +17,10 @@ from bot.db import posters as db_posters
 from bot.db.posters import AssetInfo
 from bot.guild import home_guild
 from bot.notion.models import EventInfo
+from bot.poster.cover import title_font
 from bot.poster.data import PosterData, one_line, sample_data, sample_data_with_dj
 from bot.poster.dim import render_dimmed
-from bot.poster.fonts import BUILTIN_IDS, check_font
+from bot.poster.fonts import BUILTIN_IDS, DEFAULT_FONT, check_font
 from bot.poster.presets import (
     BUILTIN_PRESETS,
     MAX_PRESETS,
@@ -88,6 +89,12 @@ PRESET_FAILED = "The preset could not be saved. Please try again."
 MAX_PRESET_ID = 2**31 - 1
 DEFAULT_PREVIEW_COUNT = 6
 MAX_PREVIEW_COUNT = 100
+_FONT_NAMES = {
+    "michroma": "Michroma",
+    "orbitron": "Orbitron",
+    "audiowide": "Audiowide",
+    "russo_one": "Russo One",
+}
 # asset kind -> its name in the admin history
 _ASSET_LABELS = {"club_logo": "club logo", "qr": "QR code", "image": "image", "font": "font"}
 
@@ -123,6 +130,12 @@ class PosterPageData:
     events: list[EventInfo]  # upcoming events for the preview, nearest first
     presets: list[dict[str, Any]]  # {ref, name, builtin, template}: built-ins, then custom
     based_on: dict[str, Any]  # {ref, name, removed} of the stored template's preset
+
+
+def font_names(assets: list[AssetInfo]) -> dict[str, str]:
+    """Font id -> shown name: the shipped fonts, then the uploaded ones."""
+    uploads = {f"upload:{a.id}": a.name for a in assets if a.kind == "font"}
+    return {**{font_id: _FONT_NAMES[font_id] for font_id in BUILTIN_IDS}, **uploads}
 
 
 class PosterPageService:
@@ -289,6 +302,23 @@ class PosterPageService:
             return None if builtin is None else builtin.name
         rows = await db_posters.list_presets(db, guild_id)
         return next((r.name for r in rows if r.id == value), None)
+
+    async def cover_fonts(self) -> tuple[str, dict[str, str]]:
+        """(name of the poster title font, font id -> name) for the Discord events page.
+
+        The title font and uploads that cannot be read fall back to the default font and
+        the shipped fonts, so the page still opens."""
+        names = font_names([])
+        title = DEFAULT_FONT
+        target = self._target()
+        if target is not None:
+            db, guild = target
+            try:
+                names = font_names(await db_posters.list_assets(db, guild.id))
+                title = title_font(from_json(await self._template_json(db, guild.id)))
+            except Exception:
+                logger.warning("Could not read the poster fonts", exc_info=True)
+        return names.get(title, names[DEFAULT_FONT]), names
 
     async def page_data(self) -> PosterPageData | None:
         """The page data, or None while the bot is not ready."""

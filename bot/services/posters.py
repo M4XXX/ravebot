@@ -38,7 +38,7 @@ from bot.db import posters as db_posters
 from bot.db.posters import Poster
 from bot.guild import home_guild
 from bot.notion.models import FINISHED_STATUSES, EventInfo
-from bot.poster.cover import render_cover
+from bot.poster.cover import render_cover, title_font
 from bot.poster.data import (
     ASSET_KEYS,
     PosterData,
@@ -46,7 +46,7 @@ from bot.poster.data import (
     image_key,
     input_digest,
 )
-from bot.poster.fonts import FontLibrary
+from bot.poster.fonts import DEFAULT_FONT, FontLibrary
 from bot.poster.render import render
 from bot.poster.rules import PosterState, is_approved
 from bot.poster.template import Template, TemplateError, default_template, from_json
@@ -870,8 +870,20 @@ class PosterService:
         data = None if event is None else (await self._content(event, inputs))[0]
         return data, inputs.assets, inputs.fonts
 
-    async def cover_for(self, poster_id: int, event: EventInfo) -> bytes | None:
-        """JPEG cover for the Discord event, drawn from the poster version's background.
+    async def cover_font(self, chosen: str = "") -> str:
+        """The font id Discord event covers are drawn with: the chosen one while it
+        exists, else the title font of the poster template. Database errors are raised."""
+        guild = self._guild()
+        if guild is None:
+            return DEFAULT_FONT
+        inputs = await self._inputs(guild.id)
+        if chosen and chosen in inputs.fonts.ids():
+            return chosen
+        return inputs.fonts.resolve(title_font(inputs.template))
+
+    async def cover_for(self, poster_id: int, event: EventInfo, font: str) -> bytes | None:
+        """JPEG cover for the Discord event, drawn from the poster version's background
+        in this font (see cover_font).
 
         None when the stored background copy is gone or there is no server.
         Database errors are raised.
@@ -890,6 +902,7 @@ class PosterService:
             event.genre or "",
             event.location or "",
             inputs.fonts,
+            font,
         )
 
     async def affected_events(self, template: Template) -> int:

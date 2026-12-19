@@ -77,3 +77,10 @@ def _guild(manage=False, create=False):
 )
 def test_can_manage_events(guild, expected):
     assert s.can_manage_events(guild) is expected
+
+
+async def test_cover_font_round_trip(values):
+    await s.set_cover_font(None, G, "orbitron")
+    assert (await s.load(None, G)).cover_font == "orbitron"
+    await s.set_cover_font(None, G, "")
+    assert (await s.load(None, G)).cover_font == "" and values == {}

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Poster template: **Logo size (%)** (50 to 200) for the DJ logos, and **Wide logos use free width**, which lets logos wider than tall grow sideways up to the text
+- Poster template: **Poster format** 9:16 (default), 2:3, 5:7, 3:4 or 4:5; changing it moves and scales all elements
+- Discord events page: **Event picture font** for all Discord event pictures, with **Reset to poster font**
+
+### Changed
+
+- Discord event pictures use the title font of the poster template instead of always Michroma; pictures of existing Discord events are updated without a new poster review
+
 ## [1.5.0-rc4] - 2026-12-13
 
 ### Added

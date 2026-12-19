@@ -19,15 +19,18 @@ class DiscordEventRow:
     state: str
     digest: str
     poster_id: int | None
+    cover_font: str | None = None  # font of the cover; None: no cover, or an old one
 
 
 async def list_rows(pool: asyncpg.Pool) -> list[DiscordEventRow]:
     rows = await pool.fetch(
-        "SELECT event_id, discord_event_id, state, digest, poster_id FROM discord_events"
+        "SELECT event_id, discord_event_id, state, digest, poster_id, cover_font "
+        "FROM discord_events"
     )
     return [
         DiscordEventRow(
-            r["event_id"], r["discord_event_id"], r["state"], r["digest"], r["poster_id"]
+            r["event_id"], r["discord_event_id"], r["state"], r["digest"], r["poster_id"],
+            r["cover_font"],
         )
         for r in rows
     ]
@@ -52,32 +55,42 @@ async def set_created(
     discord_event_id: int,
     digest: str,
     poster_id: int | None,
+    cover_font: str | None = None,
 ) -> None:
     """Record the created (or adopted) Discord event. An upsert, so a row that vanished
     meanwhile (a restore, a manual delete) does not lose the link."""
     await pool.execute(
         """
-        INSERT INTO discord_events (event_id, discord_event_id, state, digest, poster_id)
-        VALUES ($1, $2, 'created', $3, $4)
+        INSERT INTO discord_events (event_id, discord_event_id, state, digest, poster_id,
+            cover_font)
+        VALUES ($1, $2, 'created', $3, $4, $5)
         ON CONFLICT (event_id) DO UPDATE SET state = 'created',
             discord_event_id = EXCLUDED.discord_event_id,
-            digest = EXCLUDED.digest, poster_id = EXCLUDED.poster_id
+            digest = EXCLUDED.digest, poster_id = EXCLUDED.poster_id,
+            cover_font = EXCLUDED.cover_font
         """,
         event_id,
         discord_event_id,
         digest,
         poster_id,
+        cover_font,
     )
 
 
 async def set_edited(
-    pool: asyncpg.Pool, event_id: str, digest: str, poster_id: int | None
+    pool: asyncpg.Pool,
+    event_id: str,
+    digest: str,
+    poster_id: int | None,
+    cover_font: str | None = None,
 ) -> None:
     await pool.execute(
-        "UPDATE discord_events SET digest = $2, poster_id = $3 WHERE event_id = $1",
+        "UPDATE discord_events SET digest = $2, poster_id = $3, cover_font = $4 "
+        "WHERE event_id = $1",
         event_id,
         digest,
         poster_id,
+        cover_font,
     )
 
 

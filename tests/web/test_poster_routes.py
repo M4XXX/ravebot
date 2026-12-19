@@ -27,6 +27,9 @@ from bot.db.posters import AssetInfo
 from bot.poster import presets as pr
 from bot.poster.fonts import FONT_DIR
 from bot.poster.template import (
+    MAX_LOGO_SCALE,
+    MIN_LOGO_SCALE,
+    RATIOS,
     Element,
     Template,
     TemplateError,
@@ -1920,3 +1923,17 @@ async def test_preview_controls_sit_under_the_canvas(store) -> None:
     assert "<h4>Preview</h4>" in mid
     right = card.split('class="ed-col"')[2]
     assert "pe-count" not in right and "pe-event" not in right and "Preview" not in right
+
+
+async def test_editor_offers_the_poster_formats_and_logo_size(store) -> None:
+    sessions, headers, _ = _session()
+    async with make_client(PosterFake(), sessions) as client:
+        script = await (await client.get("/static/poster-editor.js", headers=headers)).text()
+        page = await (await client.get("/poster", headers=headers)).text()
+    formats = ", ".join(f'"{ratio}": {height}' for ratio, height in RATIOS.items())
+    assert f"var RATIOS = {{ {formats} }};" in script
+    assert f"MIN_LOGO_SCALE = {MIN_LOGO_SCALE};" in script
+    assert f"MAX_LOGO_SCALE = {MAX_LOGO_SCALE};" in script
+    assert "Wide logos use free width" in script
+    assert '<option value="9:16">9:16 (default)</option>' in page
+    assert all(f'<option value="{ratio}">' in page for ratio in RATIOS)
