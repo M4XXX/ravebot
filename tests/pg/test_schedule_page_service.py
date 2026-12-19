@@ -62,10 +62,10 @@ async def test_without_a_server_nothing_is_read_or_written(pool, ctx) -> None:
     assert await page.anchor_options() == []
     assert await page.get_rule(1) is None
     for result in (
-        await page.set_defaults("Techno", ""),
+        await page.set_defaults("", "Techno", ""),
         await page.add_rule("genre", "Techno", "1", local_today().isoformat()),
         await page.remove_rule(1),
-        await page.set_event("x", "", "", ""),
+        await page.set_event("x", "", "", "", ""),
         await page.apply("all", [], []),
     ):
         assert (result.ok, result.message) == (False, schedule_page.NOT_READY)
@@ -81,7 +81,7 @@ async def test_overview_shows_settings_defaults_rules_and_dates(pool, ctx) -> No
     assert overview is not None
     assert (overview.enabled, overview.interval_days, overview.lookahead) == (True, 7, 4)
     assert overview.first_date is None
-    assert overview.defaults == {"location": "Club Vortex"}
+    assert overview.defaults == {"name": "Rave Night", "location": "Club Vortex"}
     [view] = overview.rules
     assert view.rule.value == "Techno"
     labels = {d.date: d.label for d in overview.anchors}
@@ -95,13 +95,13 @@ async def test_overview_shows_settings_defaults_rules_and_dates(pool, ctx) -> No
 
 async def test_defaults_are_saved_and_cleared_and_bad_values_refused(pool, ctx) -> None:
     page = _page(ctx)
-    result = await page.set_defaults(" Techno ", "Club")
+    result = await page.set_defaults("", " Techno ", "Club")
     assert result.ok
     assert await get_default(pool, GUILD, "genre") == "Techno"
     assert await get_default(pool, GUILD, "location") == "Club"
-    assert (await page.set_defaults("", "Club")).ok
+    assert (await page.set_defaults("", "", "Club")).ok
     assert await get_default(pool, GUILD, "genre") is None
-    refused = await page.set_defaults("Techno", "x" * 500)
+    refused = await page.set_defaults("", "Techno", "x" * 500)
     assert not refused.ok and refused.message != schedule_page.SAVE_FAILED
     assert await get_default(pool, GUILD, "location") == "Club"
 
@@ -182,11 +182,13 @@ async def test_event_form_changes_only_what_the_admin_changed(pool, ctx) -> None
     [event] = await _weekly(pool, weeks=1)
     await set_default(pool, GUILD, "location", "Club")
     page = _page(ctx)
-    unknown = await page.set_event("no-such-event", "Techno", "", "")
+    unknown = await page.set_event("no-such-event", "", "Techno", "", "")
     assert (unknown.ok, unknown.message) == (False, schedule_page.NO_EVENT)
 
-    shown = {"genre": "", "location": "Club", "note": ""}
-    result = await page.set_event(event.page_id, "Trance", "Club", "Doors 19:30", shown)
+    shown = {"name": "Rave Night", "genre": "", "location": "Club", "note": ""}
+    result = await page.set_event(
+        event.page_id, "Rave Night", "Trance", "Club", "Doors 19:30", shown
+    )
     assert result.ok
     stored = await db_events.get_event(pool, event.page_id)
     assert (stored.genre, stored.genre_by_hand) == ("Trance", True)

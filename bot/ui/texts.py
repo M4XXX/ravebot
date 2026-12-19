@@ -14,10 +14,15 @@ _DATED_ID = re.compile(r"^\d{4}-\d{2}-\d{2}\s+(?P<name>.+)$")
 PROJECTED_EVENT_NAME = "Rave Night"
 
 
-def event_name(event: EventInfo) -> str:
+def name_of_id(event_id: str) -> str:
     """The event ID without its leading date (`2026-11-14 Rave Night` becomes `Rave Night`)."""
-    match = _DATED_ID.match(event.event_id)
-    return match.group("name") if match else event.event_id
+    match = _DATED_ID.match(event_id)
+    return match.group("name") if match else event_id
+
+
+def event_name(event: EventInfo) -> str:
+    """The name people see; admin lists show the event ID with its date."""
+    return name_of_id(event.event_id)
 
 
 def schedule_date_label(name: str, day: datetime.date) -> str:
@@ -25,6 +30,9 @@ def schedule_date_label(name: str, day: datetime.date) -> str:
     return f"{name} \u00b7 {day.strftime('%d.%m.%Y')}"
 
 
+NAME_TOO_LONG = "The event name can be at most 60 characters long."
+NAME_ONE_LINE = "The event name must be on one line."
+NAME_TAKEN = "Another event on this day already has this name. Choose a different one."
 # Schedule values and rules (genre <= 40, location <= 80 single line, note <= 300).
 GENRE_TOO_LONG = "The genre can be at most 40 characters long."
 LOCATION_TOO_LONG = "The location can be at most 80 characters long."
@@ -93,6 +101,7 @@ def event_pick_line(position: int, event: EventInfo, current: bool) -> str:
 
 
 NOTES_HEADING = "Notes"
+_NAME_ICON = "\U0001f3f7"
 _GENRE_ICON = "\U0001f3b5"
 _LOCATION_ICON = "\U0001f4cd"
 
@@ -293,8 +302,8 @@ def profile_text(
     return "\n".join(lines)
 
 
-def invite_opener(event_id: str) -> str:
-    return f"Hi! There are open slots at **{event_id}**. Want one?"
+def invite_opener(name: str) -> str:
+    return f"Hi! There are open slots at **{escape_text(name)}**. Want one?"
 
 
 BTN_PICK_SLOT = "Pick a Slot"
@@ -1389,7 +1398,7 @@ def event_cancel_done(
 
 
 # --- /edit event, /schedule ------------------------------------------------------------
-EDIT_EVENT_NEEDS_OPTION = "Give at least one of genre, location, note or clear."
+EDIT_EVENT_NEEDS_OPTION = "Give at least one of name, genre, location, note or clear."
 EDIT_EVENT_CLEAR_CONFLICT = "Use either a value or clear for the same field, not both."
 EDIT_EVENT_NOT_FOUND = "That event no longer exists. Pick one from the list."
 CREATE_EVENT_VALUES_NOT_SAVED = (
@@ -1408,7 +1417,7 @@ SCHEDULE_NO_CHANGES = "No upcoming event changes."
 SCHEDULE_NOT_READY = "The bot is not ready yet. Please try again in a moment."
 RULE_NOT_FOUND = "That rule does not exist (any more)."
 RULE_EDIT_NEEDS_OPTION = "Give at least one of value, every or start."
-_FIELD_NAMES = {"genre": "Genre", "location": "Location"}
+_FIELD_NAMES = {"name": "Event name", "genre": "Genre", "location": "Location"}
 
 
 def field_name(field: str) -> str:
@@ -1516,7 +1525,7 @@ def _none(value: str | None) -> str:
 
 def change_text(event: EventInfo, field: str, old: str | None, new: str | None) -> str:
     """`Rave Night · 05.12. · \U0001f3b5 Techno → House`."""
-    icon = _GENRE_ICON if field == "genre" else _LOCATION_ICON
+    icon = {"name": _NAME_ICON, "genre": _GENRE_ICON}.get(field, _LOCATION_ICON)
     return (
         f"{event_name(event)} · {event.date.strftime('%d.%m.')} · "
         f"{icon} {_none(old)} → {_none(new)}"

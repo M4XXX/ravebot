@@ -41,6 +41,7 @@ from bot.services.event_defaults import (
     default_event_shape,
     validate_event_draft,
 )
+from bot.services.event_names import FALLBACK_NAME, dated_id, default_name
 from bot.services.event_replenish import mirror_new_event, replenish_guard
 from bot.services.history import record_for_user
 from bot.services.lineup import future_events, open_event, upcoming_event
@@ -329,12 +330,15 @@ class AdminCog(commands.Cog):
         genre: str | None = commands.Param(None, description="Genre of the event"),
         location: str | None = commands.Param(None, description="Location of the event"),
         note: str | None = commands.Param(None, description="Note shown with the event"),
+        name: str | None = commands.Param(
+            None, description="Name of the event (default from the schedule page)"
+        ),
     ) -> None:
         """Create a new event (Postgres, mirrored to Notion) on the specified future date.
 
         Validates date format and that it is strictly in the future.
-        Event ID is auto-generated: "YYYY-MM-DD Rave Night"; start, slot length and
-        slot count come from the optional options, else from default_event_shape()
+        The event ID is the date and the name (the option, else the default name); start,
+        slot length and slot count come from the optional options, else from default_event_shape()
         (config). The event is recorded as manual: the event scheduler ignores it.
         Protected by cog_slash_command_check — admin-only.
 
@@ -354,7 +358,6 @@ class AdminCog(commands.Cog):
             await inter.response.send_message(INVALID_DATE, ephemeral=True)
             return
 
-        event_id = f"{event_date.isoformat()} Rave Night"
         start_errors = []
         start_time = None
         if start is not None:
@@ -366,7 +369,7 @@ class AdminCog(commands.Cog):
                 start_time = time_of_day.fromisoformat(normalized)
         # Options left out take the setup defaults, which are valid by construction
         given = db_events.EventDraft(
-            event_id=event_id,
+            event_id=dated_id(event_date, name or FALLBACK_NAME),
             date=event_date,
             start=start_time if start_time is not None else DEFAULT_START,
             slot_minutes=slot_minutes if slot_minutes is not None else DEFAULT_SLOT_MINUTES,
@@ -374,7 +377,7 @@ class AdminCog(commands.Cog):
         )
         errors = validate_event_draft(given, today=_today()) + start_errors
         values = {"genre": genre, "location": location, "note": note}
-        for kind, raw in values.items():
+        for kind, raw in {"name": name, **values}.items():
             try:
                 clean_value(kind, raw)
             except ValueError as exc:
@@ -387,6 +390,10 @@ class AdminCog(commands.Cog):
         # Creating the event and its slot rows can exceed Discord's 3 s deadline.
         await inter.response.defer(ephemeral=True)
         shape = await default_event_shape(self.ctx.db, inter.guild_id)
+        own_name = clean_value("name", name)
+        event_id = dated_id(
+            event_date, own_name or await default_name(self.ctx.db, inter.guild_id)
+        )
         # Hold the replenish lock until the event is marked manual: a poll in between would
         # count the new event as scheduled.
         async with replenish_guard():
@@ -399,13 +406,14 @@ class AdminCog(commands.Cog):
                 start=event_start,
                 slot_minutes=slot_length,
                 slot_count=slot_count,
+                name_by_hand=own_name is not None,
             )
             try:
                 # Writes the event and its slot rows in one transaction
                 event = await db_events.insert_event(self.ctx.db, draft)
             except db_events.DuplicateEventError:
                 await inter.followup.send(
-                    "An event with that ID already exists.", ephemeral=True
+                    texts.NAME_TAKEN, ephemeral=True
                 )
                 return
             except Exception:
@@ -459,7 +467,9 @@ class AdminCog(commands.Cog):
     async def edit_base(self, inter: disnake.ApplicationCommandInteraction) -> None:
         pass
 
-    @edit_base.sub_command(name="event", description="Set genre, location or note of an event")
+    @edit_base.sub_command(
+        name="event", description="Set name, genre, location or note of an event"
+    )
     async def edit_event(
         self,
         inter: disnake.ApplicationCommandInteraction,
@@ -469,18 +479,19 @@ class AdminCog(commands.Cog):
         note: str | None = commands.Param(None, description="Note shown with the event"),
         clear: str | None = commands.Param(
             None,
-            description="Remove a value (scheduled events go back to the rules)",
-            choices=["genre", "location", "note"],
+            description="Remove a value (the default name or the rules apply again)",
+            choices=["name", "genre", "location", "note"],
         ),
+        name: str | None = commands.Param(None, description="The event's own name"),
     ) -> None:
-        """Set or clear an event's genre, location and note through ScheduleService."""
+        """Set or clear an event's name, genre, location and note through ScheduleService."""
         if await refuse_in_maintenance(inter, self.ctx):
             return
         service = self.ctx.schedule_service
         if self.ctx.db is None or service is None or inter.guild_id is None:
             await inter.response.send_message(texts.SCHEDULE_NOT_READY, ephemeral=True)
             return
-        given = {"genre": genre, "location": location, "note": note}
+        given = {"name": name, "genre": genre, "location": location, "note": note}
         if clear is None and all(v is None for v in given.values()):
             await inter.response.send_message(texts.EDIT_EVENT_NEEDS_OPTION, ephemeral=True)
             return
@@ -510,6 +521,8 @@ class AdminCog(commands.Cog):
             for label, attr in (("genre", "genre"), ("location", "location"), ("note", "notes"))
             if getattr(found, attr) != getattr(updated, attr)
         ]
+        if found.event_id != updated.event_id:
+            changed.insert(0, ("name", texts.event_name(found), texts.event_name(updated)))
         if changed:
             await record_for_user(
                 self.ctx, inter.author, "edit event",

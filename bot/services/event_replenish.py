@@ -18,6 +18,7 @@ from bot.db.manual_events import get_manual_page_ids
 from bot.notion.models import FINISHED_STATUSES, EventInfo
 from bot.services import schedule as schedule_service
 from bot.services.event_defaults import default_event_shape
+from bot.services.event_names import dated_id, default_name
 from bot.sync.worker import changed
 from bot.timezone import local_today
 
@@ -53,11 +54,6 @@ def mirror_new_event(ctx: "BotContext", event: EventInfo) -> None:
 
 
 FIRST_DATE_KEY = "first_event_date"
-
-
-def scheduled_event_id(day: datetime.date) -> str:
-    """The event ID replenish gives the event on `day`."""
-    return f"{day.isoformat()} Rave Night"
 
 # Extra dates tried beyond `missing` when some dates already hold an event.
 _SKIP_ALLOWANCE = 52
@@ -128,8 +124,8 @@ async def _replenish(ctx: "BotContext", guild_id: int, events: list[EventInfo]) 
     after max(latest scheduled event date, today). A date held by a manual event is
     skipped and the next date is used; a date held by any other event is spent without
     a creation. first_event_date is cleared once it was used or found unusable.
-    Each new event gets the genre and location the schedule rules and defaults give
-    its date (rules read once per run), hand markers false.
+    Each new event gets the default event name, and the genre and location the schedule
+    rules and defaults give its date (rules read once per run), hand markers false.
     Returns the number created.
     """
     db = ctx.db
@@ -153,6 +149,7 @@ async def _replenish(ctx: "BotContext", guild_id: int, events: list[EventInfo]) 
         first = None
     base: datetime.date = max([e.date for e in scheduled] + [today])
     shape = await default_event_shape(db, guild_id)
+    name = await default_name(db, guild_id)
     resolved = await schedule_service.load_resolver(db, guild_id, interval_days)
     manual_dates = {e.date for e in events if e.page_id in manual}
 
@@ -161,11 +158,11 @@ async def _replenish(ctx: "BotContext", guild_id: int, events: list[EventInfo]) 
     for new_date in islice(_candidate_dates(first, base, interval_days), missing + _SKIP_ALLOWANCE):
         if attempts >= missing:
             break
-        event_id = scheduled_event_id(new_date)
+        event_id = dated_id(new_date, name)
         counted = False
         try:
-            if await db_events.event_id_exists(db, event_id):
-                logger.info("Auto-create skipped: event ID %r already exists", event_id)
+            if await db_events.date_taken(db, new_date):  # whatever the name of that event
+                logger.info("Auto-create skipped: there is an event on %s", new_date)
                 if new_date in manual_dates:
                     continue  # a manual event holds this date: the next date is used
                 attempts += 1  # unknown event (stale list): this date is spent, as before

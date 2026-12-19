@@ -45,6 +45,7 @@ from bot.services.dj_validation import (
 )
 from bot.services.dm import dm_user
 from bot.services.event_defaults import validate_event_draft
+from bot.services.event_names import default_name_without_bot
 from bot.services.event_replenish import replenish_guard
 from bot.services.fully_booked import recheck_fully_booked
 from bot.services.management_lineup import notify_management
@@ -210,6 +211,8 @@ class Intake:
             draft,  # typed by hand, so no rule overwrites them later
             genre_by_hand=draft.genre is not None,
             location_by_hand=draft.location is not None,
+            name_by_hand=texts.name_of_id(draft.event_id)
+            != await default_name_without_bot(self._db),
         )
         async with replenish_guard():
             try:

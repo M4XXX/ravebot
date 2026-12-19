@@ -159,21 +159,26 @@ class Env:
             return True
 
         async def set_created(
-            db, event_id, discord_event_id, digest, poster_id, cover_font=None
+            db, event_id, discord_event_id, digest, poster_id, cover_font=None,
+            cover_title=None,
         ):
             if self.set_created_error is not None:
                 raise self.set_created_error
             self.rows[event_id] = DiscordEventRow(
-                event_id, discord_event_id, de_db.CREATED, digest, poster_id, cover_font
+                event_id, discord_event_id, de_db.CREATED, digest, poster_id, cover_font,
+                cover_title,
             )
 
         async def delete_row(db, event_id):
             self.rows.pop(event_id, None)
 
-        async def set_edited(db, event_id, digest, poster_id, cover_font=None):
+        async def set_edited(
+            db, event_id, digest, poster_id, cover_font=None, cover_title=None
+        ):
             row = self.rows[event_id]
             self.rows[event_id] = dataclasses.replace(
-                row, digest=digest, poster_id=poster_id, cover_font=cover_font
+                row, digest=digest, poster_id=poster_id, cover_font=cover_font,
+                cover_title=cover_title,
             )
 
         async def set_state(db, event_id, state):
@@ -1184,3 +1189,36 @@ async def test_cached_event_with_other_start_is_not_adopted(env):
     env.events(full_event())
     await env.service.tick(NOW)
     assert len(env.created) == 1
+
+
+# --- event name ------------------------------------------------------------------------
+
+
+async def test_discord_event_shows_the_name_without_the_date(env):
+    event = dataclasses.replace(full_event(), event_id="2026-12-05 New Year Special")
+    fields = de.build_fields(event, "{title}", NOW)
+    assert (fields.name, fields.description) == ("New Year Special", "New Year Special")
+
+
+async def test_cover_from_before_the_title_column_is_drawn_again_once(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    assert env.rows["page-1"].cover_title == "Rave"
+    env.rows["page-1"] = dataclasses.replace(env.rows["page-1"], cover_title=None)
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    assert [e.get("image") for e in env.edits()] == [b"cover-1"]
+    assert env.rows["page-1"].cover_title == "Rave"
+
+
+async def test_rename_updates_the_event_and_waits_for_the_new_poster(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.events(dataclasses.replace(full_event(), event_id="2026-12-05 Special"))
+    env.posters.add(1, approved=True, fresh=False)  # the poster shows the old name
+    await env.service.tick(NOW)
+    assert env.edits()[0]["name"] == "Special" and "image" not in env.edits()[0]
+    env.posters.add(2, approved=True)
+    await env.service.tick(NOW)
+    assert env.edits()[1]["image"] == b"cover-2"
+    assert env.rows["page-1"].cover_title == "Special"

@@ -62,11 +62,11 @@ def _repo():
         REPO.uids.append(event.page_id)
         return event
 
-    async def event_id_exists(db, event_id):
-        return await REPO.event_id_exists(event_id)
+    async def date_taken(db, day):
+        return await REPO.event_id_exists(f"{day.isoformat()} Rave Night")
 
     with patch("bot.services.event_replenish.db_events.insert_event", new=insert_event), \
-         patch("bot.services.event_replenish.db_events.event_id_exists", new=event_id_exists), \
+         patch("bot.services.event_replenish.db_events.date_taken", new=date_taken), \
          patch("bot.services.event_replenish.changed") as changed:
         REPO.changed = changed
         yield REPO
@@ -661,3 +661,15 @@ async def test_new_events_get_resolved_genre_and_location() -> None:
         ("genre-8", "location-8"), ("genre-15", "location-15")
     ]
     assert not any(d.genre_by_hand or d.location_by_hand for d in REPO.drafts)
+
+
+@pytest.mark.asyncio
+async def test_new_events_get_the_default_name(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "bot.services.event_names.get_value", AsyncMock(return_value="House Nation")
+    )
+    cog = _make_cog_with_bot()
+    with _cfg("2", "7", "6"):
+        assert await _rep(cog, []) == 2
+    assert all(d.event_id == f"{d.date.isoformat()} House Nation" for d in REPO.drafts)
+    assert not any(d.name_by_hand for d in REPO.drafts)

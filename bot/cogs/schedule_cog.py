@@ -10,8 +10,9 @@ from bot.cogs.admin import AdminCog
 from bot.context import BotContext, require_db
 from bot.db import schedule_rules as db_rules
 from bot.services import activation
+from bot.services.event_names import default_name
 from bot.services.history import read_quietly, record_for_user
-from bot.services.schedule import RuleConflict, ScheduleService
+from bot.services.schedule import RuleConflict, ScheduleService, date_label, date_labels
 from bot.services.schedule_rules import Field, Rule
 from bot.ui import texts
 from bot.ui.gates import has_right, refuse_in_maintenance
@@ -53,11 +54,11 @@ class ScheduleCog(commands.Cog):
 
     async def _anchor_labels(self, guild_id: int) -> dict[datetime.date, str]:
         dates = await self._service.upcoming_dates(guild_id, ANCHOR_CHOICES)
-        return {d.date: d.label for d in dates}
+        return date_labels(dates)
 
     @staticmethod
     def _label(labels: dict[datetime.date, str], day: datetime.date) -> str:
-        return labels.get(day) or texts.schedule_date_label(texts.PROJECTED_EVENT_NAME, day)
+        return date_label(labels, day)
 
     def _line(self, rule: Rule, labels: dict[datetime.date, str]) -> str:
         return texts.rule_line(
@@ -115,7 +116,8 @@ class ScheduleCog(commands.Cog):
         guild_id = inter.guild_id
         service = self._service
         labels = await self._anchor_labels(guild_id)
-        defaults = []
+        name = await default_name(require_db(self.ctx), guild_id)
+        defaults = [f'{texts.field_name("name")}: "{name}"']
         for field in FIELDS:
             value = await db_rules.get_default(require_db(self.ctx), guild_id, field)
             if value:

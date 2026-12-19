@@ -59,8 +59,8 @@ class FakeSchedule:
     async def has_pending(self):
         return bool(self.pending_changes)
 
-    async def set_defaults(self, genre, location):
-        self.calls.append(("defaults", genre, location))
+    async def set_defaults(self, name, genre, location):
+        self.calls.append(("defaults", name, genre, location))
         return self.result
 
     async def add_rule(self, field, value, every, start):
@@ -84,8 +84,8 @@ class FakeSchedule:
     async def get_event(self, uid):
         return self.event if uid == "uid-1" else None
 
-    async def set_event(self, uid, genre, location, note, original=None):
-        self.calls.append(("event", uid, genre, location, note))
+    async def set_event(self, uid, name, genre, location, note, original=None):
+        self.calls.append(("event", uid, name, genre, location, note))
         self.original = original
         return self.result
 
@@ -235,13 +235,13 @@ async def test_event_edit_empty_field_clears() -> None:
         form = await (await client.get("/schedule/events/uid-1", headers=headers)).text()
         resp = await client.post(
             "/schedule/events/uid-1", headers=headers,
-            data=_form(csrf, genre="", location="Hall A", note=""),
+            data=_form(csrf, name="Special", genre="", location="Hall A", note=""),
             allow_redirects=False,
         )
         missing = await client.get("/schedule/events/nope", headers=headers)
     assert 'value="Techno"' in form and "Bring &lt;b&gt;water" in form
     assert resp.status == 303 and resp.headers["Location"] == "/schedule?done=event-saved"
-    assert service.schedule.calls == [("event", "uid-1", "", "Hall A", "")]
+    assert service.schedule.calls == [("event", "uid-1", "Special", "", "Hall A", "")]
     assert missing.status == 404
 
 
@@ -255,12 +255,14 @@ async def test_event_form_sends_the_values_it_first_showed() -> None:
             "/schedule/events/uid-1", headers=headers,
             data=_form(
                 csrf, genre="Techno", location="", note="x",
-                orig_genre="Techno", orig_location="", orig_note="",
+                orig_name="Rave Night", orig_genre="Techno", orig_location="", orig_note="",
             ),
             allow_redirects=False,
         )
     assert 'name="orig_genre" value="Techno"' in form
-    assert service.schedule.original == {"genre": "Techno", "location": "", "note": ""}
+    assert service.schedule.original == {
+        "name": "Rave Night", "genre": "Techno", "location": "", "note": "",
+    }
 
 
 async def test_values_are_html_escaped() -> None:
@@ -785,3 +787,24 @@ def test_next_event_line(enabled, interval, text) -> None:
     )
     page = render_schedule(overview, [], "t")
     assert text in page and '<input type="hidden" name="first_date" value="">' in page
+
+
+async def test_event_name_fields_and_review_hint() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        page = await (await client.get("/schedule", headers=headers)).text()
+        form = await (await client.get("/schedule/events/uid-1", headers=headers)).text()
+        await client.post("/schedule/defaults", headers=headers, allow_redirects=False,
+                          data=_form(csrf, name="House Nation", genre="", location=""))
+        service.schedule.pending_changes = [
+            PendingView("uid-1", "name", "a", True), PendingView("uid-1", "genre", "b"),
+            PendingView("uid-2", "name", "c", False),
+        ]
+        apply = await (await client.get("/schedule/apply", headers=headers)).text()
+    assert ">Event name</label>" in page and 'name="name"' in page
+    assert 'name="name" value="Rave Night"' in form or 'value="Rave Night"' in form
+    assert 'name="orig_name" value="Rave Night"' in form
+    assert ("defaults", "House Nation", "", "") in service.schedule.calls
+    assert "1 of the renamed events has a poster" in apply

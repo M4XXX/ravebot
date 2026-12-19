@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from bot.db import config as db_config
 from bot.db import schedule_rules as db_rules
 from bot.results import ActionResult
+from bot.services.event_names import default_name
 from bot.services.schedule_rules import Field, Rule, reanchor
 from bot.timezone import local_today
 from bot.ui import texts
@@ -223,11 +224,13 @@ def _conflicts(
     ]
 
 
-def _conflict_text(pairs: list[tuple[tuple[int, Rule], tuple[int, Rule]]]) -> str:
+def _conflict_text(
+    pairs: list[tuple[tuple[int, Rule], tuple[int, Rule]]], name: str
+) -> str:
     def summary(rule: Rule) -> str:
         from bot.ui import setup_rules
 
-        label = texts.schedule_date_label(texts.PROJECTED_EVENT_NAME, rule.anchor)
+        label = texts.schedule_date_label(name, rule.anchor)
         return setup_rules.rule_summary(rule, label)
 
     return texts.setup_rules_save_conflict(
@@ -255,7 +258,8 @@ async def prepare_rules(
     pairs = _conflicts(list(enumerate(new, 1)), grid.interval_days)
     if not pairs:
         return new, None
-    return None, _conflict_text(pairs)
+    assert ctx.db is not None
+    return None, _conflict_text(pairs, await default_name(ctx.db, guild_id))
 
 
 def defaults_from(values: Mapping[str, Any]) -> dict[Field, str | None]:
@@ -371,7 +375,10 @@ async def apply_schedule_change(
     if check:
         pairs = _conflicts([(n, r) for n, _, r in rows], new.interval_days)
         if pairs:
-            return ActionResult(False, _conflict_text(pairs))
+            assert ctx.db is not None
+            return ActionResult(
+                False, _conflict_text(pairs, await default_name(ctx.db, guild_id))
+            )
     store = check or bool(drop_rule_ids)
     rules = [r for _, _, r in rows] if store else None
     try:

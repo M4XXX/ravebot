@@ -950,8 +950,10 @@ def create_app(
         schedule = _schedule_service()
         if schedule is None:
             return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
-        values = _sched_values(await _read_form(request), "genre", "location")
-        result = await schedule.set_defaults(values["genre"], values["location"])
+        values = _sched_values(await _read_form(request), "name", "genre", "location")
+        result = await schedule.set_defaults(
+            values["name"], values["genre"], values["location"]
+        )
         await record_change(service, request, result.change)
         if not result.ok:
             return await schedule_page(request, result, 400, values)
@@ -1159,16 +1161,17 @@ def create_app(
         if event is None:
             return await _no_event(request)
         form = await _read_form(request)
-        values = _sched_values(form, "genre", "location", "note")
+        values = _sched_values(form, "name", "genre", "location", "note")
         # The values the form first showed; a form without them compares to the stored row
-        names = ("genre", "location", "note")
+        names = ("name", "genre", "location", "note")
         original = (
             {name: _field(form, f"orig_{name}") or "" for name in names}
             if all(f"orig_{name}" in form for name in names)
             else None
         )
         result = await _schedule_service().set_event(
-            event.page_id, values["genre"], values["location"], values["note"], original
+            event.page_id, values["name"], values["genre"], values["location"],
+            values["note"], original,
         )
         await record_change(service, request, result.change)
         if not result.ok:

@@ -93,6 +93,7 @@ class EventInfo:
     location: str | None = None
     genre_by_hand: bool = False
     location_by_hand: bool = False
+    name_by_hand: bool = False  # the event has its own name, not the default one
 
     def resolved_slots(self) -> dict[int, SlotInfo]:
         """One slot row per number; duplicates resolve to the lowest page id.

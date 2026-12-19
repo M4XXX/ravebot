@@ -149,3 +149,12 @@ def test_slot_new_in_notion_and_key_changed():
              {"e:0": MirrorRow("slot", "e:0", "q", payload_hash(s), s, None)}, set(),
              unmatched_notion=[{**s, "discord_id": 5, "_page_id": "p"}])
     assert kinds(c) == ["key_changed"]
+
+
+def test_rename_in_the_bot_is_pushed_without_a_warning() -> None:
+    old = {"event_id": "2026-12-05 Rave Night", "date": "2026-12-05"}
+    new = {**old, "event_id": "2026-12-05 Special"}
+    rows = {"u1": MirrorRow("event", "u1", "p", payload_hash(old), old, None)}
+    changes = plan("event", {"u1": new}, Side({"u1": old}, {"u1": "p"}), rows, set(),
+                   unmatched_notion=[])
+    assert [c.kind for c in changes] == ["push"]

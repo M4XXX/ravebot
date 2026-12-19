@@ -157,13 +157,17 @@ async def test_admin_form_note_edit_keeps_rule_values_off_hand(pool, ctx) -> Non
         pool, local_today() + WEEK, genre="Techno", location="Club"
     )
     page = SchedulePageService(ctx, SimpleNamespace(guilds=[SimpleNamespace(id=GUILD)]))
-    result = await page.set_event(event.page_id, "Techno", " Club ", "Bring earplugs")
+    result = await page.set_event(
+        event.page_id, "Rave Night", "Techno", " Club ", "Bring earplugs"
+    )
     assert result.ok
     stored = await db_events.get_event(pool, event.page_id)
     assert stored.notes == "Bring earplugs"
     assert (stored.genre, stored.genre_by_hand) == ("Techno", False)
     assert (stored.location, stored.location_by_hand) == ("Club", False)
-    changed = await page.set_event(event.page_id, "House", "Club", "Bring earplugs")
+    changed = await page.set_event(
+        event.page_id, "Rave Night", "House", "Club", "Bring earplugs"
+    )
     assert changed.ok
     stored = await db_events.get_event(pool, event.page_id)
     assert (stored.genre, stored.genre_by_hand) == ("House", True)

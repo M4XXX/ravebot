@@ -126,3 +126,20 @@ def _fake_event_reads(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(db_events, "list_events", list_events)
     monkeypatch.setattr(db_events, "get_event", fake_events.get_event)
+
+
+@pytest.fixture(autouse=True)
+def _builtin_event_name(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No default event name is stored; real-SQL tests read the database. A test sets
+    another one by patching `bot.services.event_names.get_value` itself."""
+    if request.node.get_closest_marker("pg") is not None:
+        return
+
+    async def get_value(db, guild_id, key):
+        return None
+
+    async def without_bot(db):
+        return "Rave Night"
+
+    monkeypatch.setattr("bot.services.event_names.get_value", get_value)
+    monkeypatch.setattr("bot.sync.intake.default_name_without_bot", without_bot)
