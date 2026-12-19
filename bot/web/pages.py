@@ -1169,6 +1169,30 @@ def _event_row(item) -> str:
     )
 
 
+def _first_date_field(overview: ScheduleOverview, typed: str) -> str:
+    """The first date input, or the next scheduled event once one is upcoming: new events
+    are then counted from the latest scheduled event and a first date has no effect."""
+    upcoming = next((d for d in overview.dates if d.event is not None), None)
+    if upcoming is None:
+        return labeled_input(
+            "first_date", "First date", typed, kind="date", clear=True,
+            helper="The date of the first scheduled event. Empty: as soon as the interval "
+            "allows.",
+        )
+    days = overview.interval_days
+    every = "every day" if days == 1 else f"every {days} days"
+    follow = (
+        f"New events follow {every} after the latest one."
+        if overview.enabled else "Scheduled events are off: no new ones are added."
+    )
+    # The stored value goes along unchanged, so saving the tile never changes it
+    return (
+        f'<input type="hidden" name="first_date" value="{_e(overview.first_date or "")}">'
+        f'<p>Next scheduled event: <b>{upcoming.date:%a %d.%m.%Y}</b>. {follow}</p>'
+        '<p class="muted">A first date can be set here when no scheduled event is upcoming.</p>'
+    )
+
+
 def _schedule_tile(
     overview: ScheduleOverview, csrf: str, settings: dict[str, str] | None
 ) -> str:
@@ -1199,10 +1223,7 @@ def _schedule_tile(
         + toggle("enabled", "Scheduled events", on)
         + "</span></div>"
         + number("interval", "One event every (days)", interval, MAX_INTERVAL_DAYS)
-        + labeled_input(
-            "first_date", "First date", first, kind="date", clear=True,
-            helper="Empty: as soon as the interval allows.",
-        )
+        + _first_date_field(overview, first)
         + id_row(
             [labeled_input_parts(
                 "lookahead", "Future events kept ready", lookahead,

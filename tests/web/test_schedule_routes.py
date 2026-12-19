@@ -409,7 +409,9 @@ def _changing_plan() -> SchedulePlan:
 async def test_schedule_tile_is_an_edit_form() -> None:
     sessions = SessionManager(secret=b"k" * 32)
     headers, _ = _auth(sessions)
-    async with make_client(_service(), sessions) as client:
+    service = _service()
+    service.schedule.events = [ScheduleDate(DAY, None)]  # no scheduled event yet
+    async with make_client(service, sessions) as client:
         text = await (await client.get("/schedule", headers=headers)).text()
     start = text.index('action="/schedule/settings"')
     tile = text[start:text.index("</form>", start)]
@@ -577,6 +579,7 @@ async def test_bad_settings_rerender_the_tile_and_store_nothing(fields, label) -
     sessions = SessionManager(secret=b"k" * 32)
     headers, csrf = _auth(sessions)
     service = _service()
+    service.schedule.events = [ScheduleDate(DAY, None)]  # the first date field is shown
     async with make_client(service, sessions) as client:
         for path in ("/schedule/settings", "/schedule/settings/confirm"):
             resp = await client.post(
@@ -743,3 +746,42 @@ async def test_clean_old_messages_switch_is_saved(fields, on) -> None:
     assert resp.status == 303 and ("clean", on) in service.schedule.calls
     assert (schedule_page.CLEAN_ON if on else schedule_page.CLEAN_OFF) in page
     assert "Clean old messages in the DJ channel" in page
+
+
+async def test_schedule_tile_shows_the_next_event_instead_of_the_first_date() -> None:
+    """Once a scheduled event is upcoming a first date has no effect; the stored value is
+    sent along unchanged."""
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    service.schedule.events = [
+        ScheduleDate(DAY - datetime.timedelta(7), None), ScheduleDate(DAY, EVENT)
+    ]
+    async with make_client(service, sessions) as client:
+        text = await (await client.get("/schedule", headers=headers)).text()
+        # A refused save keeps the stored date, whatever was posted
+        refused = await client.post(
+            "/schedule/settings", headers=headers,
+            data=_form(csrf, interval="x", lookahead="6", first_date="1999-01-01"),
+        )
+        again = await refused.text()
+    assert refused.status == 400
+    for page in (text, again):
+        assert 'type="date" id="f-first_date"' not in page
+        assert '<input type="hidden" name="first_date" value="2026-12-05">' in page
+        assert "Next scheduled event: <b>Sat 05.12.2026</b>." in page
+        assert "New events follow every 7 days after the latest one." in page
+
+
+@pytest.mark.parametrize(("enabled", "interval", "text"), [
+    (True, 1, "New events follow every day after the latest one."),
+    (False, 7, "Scheduled events are off: no new ones are added."),
+])
+def test_next_event_line(enabled, interval, text) -> None:
+    from bot.web.pages import render_schedule
+
+    overview = ScheduleOverview(
+        enabled, interval, None, 6, {}, [], [ScheduleDate(DAY, EVENT)], [], 0
+    )
+    page = render_schedule(overview, [], "t")
+    assert text in page and '<input type="hidden" name="first_date" value="">' in page
