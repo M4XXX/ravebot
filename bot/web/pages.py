@@ -1220,6 +1220,24 @@ def _schedule_tile(
     )
 
 
+def _lineup_tile(overview: ScheduleOverview, csrf: str) -> str:
+    return (
+        '<section class="card">'
+        f'<form method="post" action="/schedule/lineup">{_csrf_field(csrf)}'
+        + _switch_head(
+            "Lineup updates", "clean_old", "Clean old messages in the DJ channel",
+            overview.clean_old,
+        )
+        + '<p class="muted">On: only the newest lineup update stays. The bot deletes all its '
+        "older ones, also when people wrote in between; other messages are never deleted. Off: "
+        "old lineup updates stay, and the latest one of each upcoming event is kept current. "
+        "To find old posts it has no record of, the bot needs Read Message History in the DJ "
+        "channel.</p>"
+        '<div class="actions"><button class="btn" type="submit">Save</button></div>'
+        "</form></section>"
+    )
+
+
 def render_schedule(
     overview: ScheduleOverview,
     anchor_options: list[tuple[str, str]],
@@ -1273,7 +1291,7 @@ def render_schedule(
     events = "".join(_event_row(d) for d in overview.dates) or '<p class="muted">None.</p>'
     return _page(
         f"{_sub_head(csrf)}"
-        f"{_message(message)}{banner}{summary}{defaults}{rules}"
+        f"{_message(message)}{banner}{summary}{_lineup_tile(overview, csrf)}{defaults}{rules}"
         f'<section class="card"><h3>Next events</h3>{events}</section>'
     )
 

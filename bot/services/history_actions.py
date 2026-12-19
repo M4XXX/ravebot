@@ -164,6 +164,7 @@ _ENTRIES: tuple[Action, ...] = (
     # Saves directly when the grid is unchanged, otherwise shows the confirmation page.
     Action("web:POST /schedule/settings", SCHEDULE),
     Action("web:POST /schedule/settings/confirm", SCHEDULE),
+    Action("web:POST /schedule/lineup", SCHEDULE),
     # Admin page: data, backup and Notion sync
     Action("web:POST /backup/import", DATA),
     Action("web:POST /notion/recreate", DATA),

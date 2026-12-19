@@ -19,6 +19,7 @@ from bot.guild import home_guild_id
 from bot.results import ActionResult, Change, field_change, settings_change
 from bot.services import schedule_settings
 from bot.services.history import read_quietly
+from bot.services.lineup import clean_old_enabled, set_clean_old
 from bot.services.schedule import FIELDS, UNSET, RuleConflict, ScheduleDate
 from bot.services.schedule_rules import Rule
 from bot.services.schedule_settings import GridSettings, SchedulePlan
@@ -33,6 +34,10 @@ SAVE_FAILED = "Could not save the change. Try again."
 BAD_FIELD = "Choose genre or location."
 ANCHORS = 25
 SHOWN_EVENTS = 10
+CLEAN_ON = (
+    "Saved. Only the newest lineup update stays in the DJ channel; older ones are being deleted."
+)
+CLEAN_OFF = "Saved. Old lineup updates stay in the DJ channel."
 SCHEDULE_CHANGED = "The schedule changed in the meantime. Please review again."
 CHOOSE_ALL = "Choose which rule to keep for every conflict."
 
@@ -54,6 +59,7 @@ class ScheduleOverview:
     dates: list[ScheduleDate]  # the upcoming events shown in the table
     anchors: list[ScheduleDate]  # the dates a rule can start on
     pending: int
+    clean_old: bool = False  # only the newest lineup post stays in the DJ channel
 
 
 @dataclass(frozen=True)
@@ -216,7 +222,26 @@ class SchedulePageService:
             dates=dates[:SHOWN_EVENTS],
             anchors=dates,
             pending=len(await self._service.pending_changes(guild_id)),
+            clean_old=await clean_old_enabled(db, guild_id),
         )
+
+    async def set_clean_old(self, on: bool) -> ActionResult:
+        """Switch "clean old messages" of the DJ channel; on cleans up right away."""
+        guild_id = self._guild_id()
+        if guild_id is None:
+            return ActionResult(False, NOT_READY)
+        db = self._ctx.db
+        try:
+            was = await clean_old_enabled(db, guild_id)
+            if was != on:
+                await set_clean_old(db, guild_id, on)
+        except Exception:
+            logger.exception("Saving the lineup clean switch failed")
+            return ActionResult(False, SAVE_FAILED)
+        if on and not was and self._ctx.lineup_service is not None:
+            self._ctx.lineup_service.schedule_clean()
+        change = settings_change([("the clean old lineup messages switch", was, on)])
+        return ActionResult(True, CLEAN_ON if on else CLEAN_OFF, change=change)
 
     async def has_pending(self) -> bool:
         guild_id = self._guild_id()

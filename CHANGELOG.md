@@ -11,10 +11,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Poster template: **Logo size (%)** (50 to 200) for the DJ logos, and **Wide logos use free width**, which lets logos wider than tall grow sideways up to the text
 - Poster template: **Poster format** 9:16 (default), 2:3, 5:7, 3:4 or 4:5; changing it moves and scales all elements
 - Discord events page: **Event picture font** for all Discord event pictures, with **Reset to poster font**
+- Schedule page: **Clean old messages in the DJ channel** (off by default). When on, only the newest lineup update stays; the bot deletes all its older ones, also when people wrote in between. Database migration 0034
 
 ### Changed
 
 - Discord event pictures use the title font of the poster template instead of always Michroma; pictures of existing Discord events are updated without a new poster review
+
+### Fixed
+
+- Lineup updates: when the last open slot of an event is booked, the event's post now shows it as taken before the next event is posted. The latest post of every upcoming event is kept current
 
 ## [1.5.0-rc4] - 2026-12-13
 

@@ -370,3 +370,31 @@ async def test_rule_writes_wait_for_the_schedule_change_lock(action, monkeypatch
         write.assert_not_called()
     assert (await task).ok
     write.assert_awaited_once()
+
+
+async def test_clean_old_switch_cleans_once_when_switched_on(monkeypatch) -> None:
+    from bot.services import lineup
+
+    values: dict[str, str] = {}
+
+    async def get_value(db, guild_id, key):
+        return values.get(key)
+
+    async def set_value(db, guild_id, key, value):
+        values[key] = value
+
+    monkeypatch.setattr(lineup, "get_value", get_value)
+    monkeypatch.setattr(lineup, "set_value", set_value)
+    monkeypatch.setattr(lineup, "delete_value", AsyncMock())
+    page, _ = _page()
+    cleaner = SimpleNamespace(calls=0)
+    cleaner.schedule_clean = lambda: setattr(cleaner, "calls", cleaner.calls + 1)
+    page._ctx.lineup_service = cleaner
+    first = await page.set_clean_old(True)
+    assert first.ok and first.change is not None
+    assert (first.change.old, first.change.new) == ("off", "on") and cleaner.calls == 1
+    again = await page.set_clean_old(True)
+    assert again.ok and again.change is None and cleaner.calls == 1
+    off = await page.set_clean_old(False)
+    assert off.message == schedule_page.CLEAN_OFF and values[lineup.CLEAN_KEY] == "false"
+    assert cleaner.calls == 1

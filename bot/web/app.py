@@ -93,6 +93,8 @@ from bot.web.pages import (
     safe_url,
 )
 from bot.web.schedule_page import (
+    CLEAN_OFF,
+    CLEAN_ON,
     SCHEDULE_CHANGED,
     drops_from_choices,
     earlier_choices,
@@ -175,6 +177,8 @@ _DONE_TEXT = {
     "kept": texts.APPLY_KEPT,
     "settings": schedule_settings.SAVED,
     "settings-later": schedule_settings.SAVED_EVENTS_LATER,
+    "clean-on": CLEAN_ON,
+    "clean-off": CLEAN_OFF,
 }
 # Announcements page: ?done= keys and their fixed texts (nothing user-made is echoed)
 _ANN_DONE = {
@@ -1068,6 +1072,19 @@ def create_app(
         kept = choices if await _digest(fresh, new) == digest else {}
         return await settings_confirm_page(request, new, fresh, values, kept, result, 400)
 
+    async def post_schedule_lineup(request: web.Request) -> web.Response:
+        if refused := _maintenance(service):
+            return await schedule_page(request, refused, 503)
+        schedule = _schedule_service()
+        if schedule is None:
+            return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
+        on = _field(await _read_form(request), "clean_old") is not None
+        result = await schedule.set_clean_old(on)
+        await record_change(service, request, result.change)
+        if not result.ok:
+            return await schedule_page(request, result, 400)
+        return _redirect(f"/schedule?done=clean-{'on' if on else 'off'}")
+
     async def _rule_or_none(request: web.Request) -> Any:
         schedule = _schedule_service()
         if schedule is None:
@@ -1642,6 +1659,7 @@ def create_app(
     app.router.add_get("/schedule/apply", get_schedule_apply)
     app.router.add_post("/schedule/apply", post_schedule_apply)
     app.router.add_post("/schedule/settings", post_schedule_settings)
+    app.router.add_post("/schedule/lineup", post_schedule_lineup)
     app.router.add_post(SETTINGS_CONFIRM_PATH, post_schedule_settings_confirm)
     app.router.add_get("/backup/export", get_backup_export)
     app.router.add_get(BACKUP_PATH, get_backup_import)
