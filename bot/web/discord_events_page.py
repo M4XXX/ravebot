@@ -1,5 +1,5 @@
 """The Discord events page of the admin page: the on/off switch with the permission line,
-and the template of the Discord event description."""
+the template of the Discord event description and the font of the event picture."""
 from __future__ import annotations
 
 from bot.services.announcement_template import (
@@ -17,6 +17,7 @@ from bot.web.pages import (
     _ann_check_panel,
     _csrf_field,
     _e,
+    _labeled,
     _message,
     _page,
     _sub_head,
@@ -34,6 +35,7 @@ PERMISSION_HINT = (
 _SAVE = "/discord-events/template/save"
 _CHECK = "/discord-events/template/check"
 _PREVIEW = "/discord-events/preview"
+_FONT = "/discord-events/font"
 SCRIPT_PATH = "/static/discord-events.js"
 
 
@@ -110,6 +112,42 @@ def _template_card(
     )
 
 
+def _font_card(data: DiscordEventsPageData, csrf: str) -> str:
+    chosen = data.settings.cover_font
+    gone = bool(chosen) and chosen not in data.fonts
+    default = f"Poster title font ({data.poster_font})"
+    if gone:
+        state = f"The chosen font was removed, so the {default[0].lower()}{default[1:]} is used."
+    elif chosen:
+        state = f"Own choice: {data.fonts[chosen]}. Poster title font: {data.poster_font}."
+    else:
+        state = f"In use: {default[0].lower()}{default[1:]}."
+    options = "".join(
+        f'<option value="{_e(font_id)}"{" selected" if font_id == chosen else ""}>'
+        f"{_e(name)}</option>"
+        for font_id, name in [("", default), *data.fonts.items()]
+    )
+    reset = (
+        f'<form method="post" action="{_FONT}">{_csrf_field(csrf)}'
+        '<input type="hidden" name="font" value="">'
+        '<button class="btn red" type="submit">Reset to poster font</button></form>'
+        if chosen else ""
+    )
+    return (
+        '<section class="card"><h3>Event picture font</h3>'
+        f'<p class="kv">{_e(state)}</p>'
+        '<p class="muted">The font on the cover picture of all Discord events. It follows the '
+        "title font of the poster template until you choose another one here. The poster "
+        "template and the lineup posters are never changed. Pictures of existing Discord events "
+        "are updated without a new poster review.</p>"
+        f'<form method="post" action="{_FONT}">{_csrf_field(csrf)}'
+        + _labeled("Font", "f-de-font", f'<select class="in" id="f-de-font" name="font">{options}'
+                   "</select>")
+        + '<div class="actions"><button class="btn" type="submit">Save</button></div></form>'
+        f"{reset}</section>"
+    )
+
+
 def _preview_card() -> str:
     box = "border:1px solid #ffffff22;border-radius:8px;padding:12px;max-width:420px"
     cover = (
@@ -146,6 +184,7 @@ def render_discord_events(
         f"{_sub_head(csrf)}{_message(message)}"
         f"{_switch_card(data, csrf)}"
         f"{_template_card(data, csrf, draft, checked)}"
+        f"{_font_card(data, csrf)}"
         f"{_preview_card()}"
         f'<script src="{SCRIPT_PATH}" defer></script>'
     )

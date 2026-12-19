@@ -160,6 +160,9 @@ ANN_EMPTY_WARNING = (
 DE_SETTINGS_SAVED = "The Discord events setting is saved."
 DE_TEMPLATE_SAVED = "The Discord event template is saved."
 DE_TEMPLATE_RESET = "The Discord event template is back to the default."
+DE_FONT_SAVED = "The font of the Discord event picture is saved."
+DE_FONT_RESET = "The Discord event picture uses the poster title font again."
+DE_FONT_UNKNOWN = "This font does not exist any more. Choose another one."
 # sync issue choice -> what the admin history says was kept
 _ISSUE_KEPT = {
     "postgres": "kept the bot's value",
@@ -265,6 +268,8 @@ class DiscordEventsPageData:
     settings: DiscordEventSettings
     permission_ok: bool
     event: EventInfo | None
+    poster_font: str = ""  # name of the poster title font, used without an own choice
+    fonts: dict[str, str] = dataclasses.field(default_factory=dict)  # id -> name
 
 
 HISTORY_PAGE_SIZE = 25
@@ -904,11 +909,41 @@ class AdminPageService:
         target = self._ann_target()
         if target is None:
             return None
+        poster_font, fonts = await self.poster.cover_fonts()
         return DiscordEventsPageData(
             settings=await de_settings.load(*target),
             permission_ok=can_manage_events(home_guild(self._bot)),
             event=await self._next_event(),
+            poster_font=poster_font,
+            fonts=fonts,
         )
+
+    async def save_discord_event_font(self, font_id: str) -> ActionResult:
+        """The font of all Discord event pictures; "" goes back to the poster title font.
+        The poster template is never changed."""
+        target = self._ann_target()
+        if target is None:
+            return ActionResult(False, texts.SCHEDULE_NOT_READY)
+        poster_font, fonts = await self.poster.cover_fonts()
+        if font_id and font_id not in fonts:
+            return ActionResult(False, DE_FONT_UNKNOWN)
+        try:
+            old = (await de_settings.load(*target)).cover_font
+            if old != font_id:
+                await de_settings.set_cover_font(*target, font_id)
+        except Exception:
+            logger.exception("Could not save the Discord event picture font")
+            return ActionResult(False, ANN_SAVE_FAILED)
+        change = None
+        if old != font_id:
+            default = f"poster title font ({poster_font})"
+            change = Change(
+                "changed the font of the Discord event picture" if font_id
+                else "reset the font of the Discord event picture to the poster title font",
+                fonts.get(old, "a removed font") if old else default,
+                fonts[font_id] if font_id else default,
+            )
+        return ActionResult(True, DE_FONT_SAVED if font_id else DE_FONT_RESET, change=change)
 
     async def save_discord_events_enabled(self, raw: dict[str, str]) -> ActionResult:
         """The on/off switch: the key ``enabled`` present means on."""

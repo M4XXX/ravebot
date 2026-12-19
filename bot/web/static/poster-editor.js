@@ -1,6 +1,6 @@
 // Poster template editor of the admin page ("Poster"). Plain JavaScript, no libraries.
 // Reads the template from the JSON block #poster-template, lets the admin move and resize
-// one box per element on the 9:16 canvas, and writes the edited template into the hidden
+// one box per element on the poster canvas, and writes the edited template into the hidden
 // `template` field of the save form. The server checks every value again.
 // Texts are set with textContent only.
 (function () {
@@ -8,7 +8,10 @@
 
   // Mirrors bot/poster/template.py.
   var CANVAS_W = 1080;
-  var CANVAS_H = 1920;
+  var DEFAULT_RATIO = "9:16";
+  var RATIOS = { "9:16": 1920, "2:3": 1620, "5:7": 1512, "3:4": 1440, "4:5": 1350 }; // height
+  var MIN_LOGO_SCALE = 50;
+  var MAX_LOGO_SCALE = 200;
   var MIN_BOX = 20;
   var MIN_SIZE = 8;
   var MAX_SIZE = 300;
@@ -92,6 +95,7 @@
   var addImageButton = document.getElementById("pe-add-image");
   var darken = document.getElementById("pe-darken");
   var outline = document.getElementById("pe-outline");
+  var ratio = document.getElementById("pe-ratio");
   var fontAll = document.getElementById("pe-font-all");
   var fontAllApply = document.getElementById("pe-font-all-apply");
   var background = document.getElementById("pe-bg");
@@ -146,6 +150,11 @@
       result.textContent = text;
     }
     return result;
+  }
+
+  // The height of the poster in the chosen format; the width is always CANVAS_W.
+  function canvasH() {
+    return RATIOS[template.ratio] || RATIOS[DEFAULT_RATIO];
   }
 
   function clamp(value, low, high) {
@@ -231,9 +240,9 @@
   // centred in the box.
   function fit(element) {
     element.w = clamp(Math.round(element.w), MIN_BOX, CANVAS_W);
-    element.h = clamp(Math.round(element.h), MIN_BOX, CANVAS_H);
+    element.h = clamp(Math.round(element.h), MIN_BOX, canvasH());
     element.x = clamp(Math.round(element.x), 0, CANVAS_W - element.w);
-    element.y = clamp(Math.round(element.y), 0, CANVAS_H - element.h);
+    element.y = clamp(Math.round(element.y), 0, canvasH() - element.h);
     capThickness(element);
   }
 
@@ -256,9 +265,9 @@
   function place(element) {
     var box = boxes[element.id];
     box.style.left = (element.x / CANVAS_W) * 100 + "%";
-    box.style.top = (element.y / CANVAS_H) * 100 + "%";
+    box.style.top = (element.y / canvasH()) * 100 + "%";
     box.style.width = (element.w / CANVAS_W) * 100 + "%";
-    box.style.height = (element.h / CANVAS_H) * 100 + "%";
+    box.style.height = (element.h / canvasH()) * 100 + "%";
     box.classList.toggle("off", !element.enabled);
     box.classList.toggle("sel", element.id === selectedId);
     box.classList.toggle("ph", element.type === IMAGE_TYPE && imageName(element.asset) === null);
@@ -266,6 +275,7 @@
   }
 
   function drawCanvas() {
+    canvas.style.setProperty("--pe-h", String(canvasH()));
     Object.keys(boxes).forEach(function (id) {
       boxes[id].remove();
     });
@@ -343,19 +353,19 @@
     var dy = (event.clientY - drag.startY) / drag.scale;
     if (drag.resize) {
       e.w = clamp(Math.round(drag.w + dx), MIN_BOX, CANVAS_W - e.x);
-      e.h = clamp(Math.round(drag.h + dy), MIN_BOX, CANVAS_H - e.y);
+      e.h = clamp(Math.round(drag.h + dy), MIN_BOX, canvasH() - e.y);
       // Only the moved edges (right, bottom) snap.
       e.w = clamp(Math.round(e.w + snap("x", [e.x + e.w], e.w, MIN_BOX, CANVAS_W - e.x)),
         MIN_BOX, CANVAS_W - e.x);
-      e.h = clamp(Math.round(e.h + snap("y", [e.y + e.h], e.h, MIN_BOX, CANVAS_H - e.y)),
-        MIN_BOX, CANVAS_H - e.y);
+      e.h = clamp(Math.round(e.h + snap("y", [e.y + e.h], e.h, MIN_BOX, canvasH() - e.y)),
+        MIN_BOX, canvasH() - e.y);
     } else {
       e.x = clamp(Math.round(drag.x + dx), 0, CANVAS_W - e.w);
-      e.y = clamp(Math.round(drag.y + dy), 0, CANVAS_H - e.h);
+      e.y = clamp(Math.round(drag.y + dy), 0, canvasH() - e.h);
       e.x = clamp(Math.round(e.x + snap("x", [e.x, e.x + e.w / 2, e.x + e.w], e.x, 0,
         CANVAS_W - e.w)), 0, CANVAS_W - e.w);
       e.y = clamp(Math.round(e.y + snap("y", [e.y, e.y + e.h / 2, e.y + e.h], e.y, 0,
-        CANVAS_H - e.h)), 0, CANVAS_H - e.h);
+        canvasH() - e.h)), 0, canvasH() - e.h);
     }
     if (e.x !== drag.x || e.y !== drag.y || e.w !== drag.w || e.h !== drag.h) {
       if (capThickness(e)) {
@@ -412,7 +422,7 @@
   // Candidate lines in canvas pixels: the canvas centre lines and the edges and centre
   // lines of every other shown box.
   function snapLines(moving) {
-    var lines = { x: [CANVAS_W / 2], y: [CANVAS_H / 2] };
+    var lines = { x: [CANVAS_W / 2], y: [canvasH() / 2] };
     template.elements.forEach(function (other) {
       if (other.id === moving.id || !other.enabled) {
         return;
@@ -484,7 +494,7 @@
       style.left = "0";
       style.right = "0";
       style.height = "1px";
-      style.top = (line / CANVAS_H) * 100 + "%";
+      style.top = (line / canvasH()) * 100 + "%";
     }
     canvas.appendChild(guide);
     return guide;
@@ -883,7 +893,7 @@
 
   function positionField(element, key, labelText) {
     var horizontal = key === "x" || key === "w";
-    var limit = horizontal ? CANVAS_W : CANVAS_H;
+    var limit = horizontal ? CANVAS_W : canvasH();
     var input = numberInput(element[key], key === "w" || key === "h" ? MIN_BOX : 0, limit,
       function (v) {
         element[key] = v;
@@ -1139,6 +1149,17 @@
       });
       props.appendChild(split);
     }
+    field("Logo size (%)", numberInput(style.logo_scale, MIN_LOGO_SCALE, MAX_LOGO_SCALE,
+      function (v) {
+        style.logo_scale = v;
+        return v;
+      }));
+    field("Wide logos use free width", checkbox(style.wide_logos, function (v) {
+      style.wide_logos = v;
+    }));
+    props.appendChild(node("p", { "class": "muted" },
+      "Bigger logos never touch the row above or below, so with many DJs they grow only a "
+      + "little. Wide logos grow sideways up to the text."));
     field("Two columns above (DJs)", numberInput(style.two_column_above, 1,
       MAX_TWO_COLUMN_ABOVE, function (v) {
         style.two_column_above = v;
@@ -1206,6 +1227,49 @@
   outline.addEventListener("change", function () {
     template.outline = outline.checked;
     changed();
+  });
+
+  // Changing the format moves and scales every element with the height. The layout before
+  // the first change is kept, so trying several formats and going back loses nothing;
+  // moving a box or another edit of the positions starts from the new layout.
+  var ratioStart = null; // { ratio, boxes, result } of the last format change
+
+  function boxValues() {
+    return template.elements.map(function (e) {
+      return { id: e.id, x: e.x, y: e.y, w: e.w, h: e.h, thickness: e.thickness };
+    });
+  }
+
+  function layoutKey() {
+    return template.ratio + JSON.stringify(boxValues());
+  }
+
+  function changeRatio(next) {
+    if (!ratioStart || ratioStart.result !== layoutKey()) {
+      ratioStart = { ratio: template.ratio, boxes: boxValues() };
+    }
+    var factor = RATIOS[next] / RATIOS[ratioStart.ratio];
+    template.ratio = next;
+    template.elements.forEach(function (element, index) {
+      var start = ratioStart.boxes[index];
+      element.x = start.x;
+      element.w = start.w;
+      element.y = start.y * factor;
+      element.h = start.h * factor;
+      element.thickness = start.thickness;
+      fit(element);
+    });
+    ratioStart.result = layoutKey();
+    background.hidden = true; // the old picture has the old format; the preview follows
+    drawCanvas();
+    refresh();
+    rescale();
+    changed();
+  }
+
+  ratio.value = template.ratio;
+  ratio.addEventListener("change", function () {
+    changeRatio(ratio.value);
   });
 
   fontOptions().forEach(function (option) {
@@ -1482,6 +1546,8 @@
     selectedId = null;
     darken.value = String(template.darken);
     outline.checked = template.outline;
+    ratio.value = template.ratio;
+    background.hidden = true; // until the preview of this template is there
     drawCanvas();
     refresh();
   }

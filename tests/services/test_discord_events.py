@@ -105,6 +105,9 @@ class FakePosters:
         self.covers: dict[int, bytes | None] = {}
         self.cover_calls: list[int] = []
         self.state_error: Exception | None = None
+        self.title_font = "michroma"
+        self.font_error: Exception | None = None
+        self.fonts_drawn: list[str] = []
 
     def add(self, poster_id: int, approved: bool, fresh: bool = True) -> None:
         self.versions[poster_id] = PosterState(poster_id, approved, fresh)
@@ -116,8 +119,14 @@ class FakePosters:
         key = self.latest if poster_id is None else poster_id
         return None if key is None else self.versions.get(key)
 
-    async def cover_for(self, poster_id, event):
+    async def cover_font(self, chosen=""):
+        if self.font_error is not None:
+            raise self.font_error
+        return chosen or self.title_font
+
+    async def cover_for(self, poster_id, event, font):
         self.cover_calls.append(poster_id)
+        self.fonts_drawn.append(font)
         return self.covers.get(poster_id, f"cover-{poster_id}".encode())
 
 
@@ -149,19 +158,23 @@ class Env:
             self.rows[event_id] = DiscordEventRow(event_id, None, de_db.CLAIMED, "", None)
             return True
 
-        async def set_created(db, event_id, discord_event_id, digest, poster_id):
+        async def set_created(
+            db, event_id, discord_event_id, digest, poster_id, cover_font=None
+        ):
             if self.set_created_error is not None:
                 raise self.set_created_error
             self.rows[event_id] = DiscordEventRow(
-                event_id, discord_event_id, de_db.CREATED, digest, poster_id
+                event_id, discord_event_id, de_db.CREATED, digest, poster_id, cover_font
             )
 
         async def delete_row(db, event_id):
             self.rows.pop(event_id, None)
 
-        async def set_edited(db, event_id, digest, poster_id):
+        async def set_edited(db, event_id, digest, poster_id, cover_font=None):
             row = self.rows[event_id]
-            self.rows[event_id] = dataclasses.replace(row, digest=digest, poster_id=poster_id)
+            self.rows[event_id] = dataclasses.replace(
+                row, digest=digest, poster_id=poster_id, cover_font=cover_font
+            )
 
         async def set_state(db, event_id, state):
             self.rows[event_id] = dataclasses.replace(self.rows[event_id], state=state)
@@ -845,7 +858,7 @@ async def test_cover_render_error_does_not_fail_edit(env):
     await _created(env)
     env.posters.add(1, approved=True)
 
-    async def broken(poster_id, event):
+    async def broken(poster_id, event, font):
         raise RuntimeError("render")
 
     env.posters.cover_for = broken
@@ -865,6 +878,88 @@ async def test_poster_off_never_adds_cover_on_edit(env):
     assert len(env.edits()) == 1
     assert "image" not in env.edits()[0]
     assert env.posters.cover_calls == []
+
+
+# --- cover font ------------------------------------------------------------------------
+
+
+def _choose(env, font: str) -> None:
+    env.settings = dataclasses.replace(env.settings, cover_font=font)
+
+
+async def test_cover_uses_the_poster_title_font(env):
+    env.posters.title_font = "audiowide"
+    env.posters.add(1, approved=True)
+    await _created(env)
+    assert env.posters.fonts_drawn == ["audiowide"]
+    assert env.rows["page-1"].cover_font == "audiowide"
+
+
+async def test_choosing_and_resetting_the_font_redraws_the_cover_once_each(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    _choose(env, "orbitron")
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    assert [e["image"] for e in env.edits()] == [b"cover-1"]
+    assert env.posters.fonts_drawn == ["michroma", "orbitron"]
+    row = env.rows["page-1"]
+    assert (row.poster_id, row.cover_font) == (1, "orbitron")
+    _choose(env, "")
+    await env.service.tick(NOW)
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 2 and env.posters.fonts_drawn[-1] == "michroma"
+    assert env.rows["page-1"].cover_font == "michroma"
+
+
+async def test_a_cover_from_before_the_font_column_counts_as_the_default_font(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.rows["page-1"] = dataclasses.replace(env.rows["page-1"], cover_font=None)
+    await env.service.tick(NOW)
+    assert env.edits() == []
+    env.posters.title_font = "audiowide"
+    await env.service.tick(NOW)
+    assert len(env.edits()) == 1 and env.rows["page-1"].cover_font == "audiowide"
+
+
+async def test_font_change_with_an_outdated_poster_keeps_the_cover(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.posters.add(1, approved=True, fresh=False)
+    _choose(env, "orbitron")
+    await env.service.tick(NOW)
+    assert env.edits() == []
+    row = env.rows["page-1"]
+    assert (row.poster_id, row.cover_font) == (1, "michroma")
+
+
+async def test_font_change_without_a_cover_edits_nothing(env):
+    await _created(env)
+    _choose(env, "orbitron")
+    await env.service.tick(NOW)
+    assert env.edits() == []
+
+
+async def test_other_edits_keep_the_cover_font(env):
+    env.settings = dataclasses.replace(env.settings, template=LINEUP_TEMPLATE)
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.events(gap_event())
+    await env.service.tick(NOW)
+    assert "image" not in env.edits()[0]
+    assert env.rows["page-1"].cover_font == "michroma"
+
+
+async def test_unreadable_font_keeps_the_cover(env):
+    env.posters.add(1, approved=True)
+    await _created(env)
+    env.posters.font_error = RuntimeError("db down")
+    await env.service.tick(NOW)
+    assert env.edits() == [] and env.rows["page-1"].poster_id == 1
+    env.posters.add(1, approved=False)  # blocked: the cover goes even so
+    await env.service.tick(NOW)
+    assert env.edits()[0]["image"] is None and env.rows["page-1"].poster_id is None
 
 
 # --- refused cover ---------------------------------------------------------------------

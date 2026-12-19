@@ -12,14 +12,23 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from bot.poster.data import PosterData, SlotData, image_key
 from bot.poster.effects import Effects, effects_of, paint_behind, paint_gradient
 from bot.poster.fonts import FontCache, FontLibrary
-from bot.poster.template import CANVAS, Element, LineupPart, LineupStyle, Template
+from bot.poster.template import (
+    CANVAS,
+    Element,
+    LineupPart,
+    LineupStyle,
+    Template,
+    canvas_size,
+)
 
 JPEG_QUALITY = 92
 FALLBACK_BACKGROUND = (0x1A, 0x1A, 0x2E)
 COLUMN_GAP = 32
 MAX_ROW_H = 230
 LOGO_GAP = 16
+LOGO_MIN_GAP = 4  # what an enlarged logo leaves of its row height
 LOGO_MAX_SHARE = 0.35
+LOGO_BIG_SHARE = 0.5  # of the row width, for an enlarged logo next to the text
 MIN_DETAIL = 7
 MIN_TEXT = 4  # smallest size any text shrinks to before it is cut or left out
 LINE_GAP = 2
@@ -101,6 +110,16 @@ def _line_height(size: int) -> int:
     return math.ceil(size * 1.1) + 2 * max(1, size // 18)
 
 
+def _normal_logo(row_h: int, column_w: int, style: LineupStyle) -> int:
+    """Side of the square a DJ logo is drawn in at 100 percent; 0 without logos."""
+    if not style.parts:
+        share = int(column_w * LOGO_MAX_SHARE) if style.show_logos else 0
+    else:
+        part = next((p for p in style.parts if p.kind == "logo" and p.enabled), None)
+        share = 0 if part is None else _column(Box("row", 0, 0, column_w, row_h), part)[1]
+    return max(0, min(row_h - LOGO_GAP, share))
+
+
 def lineup_layout(count: int, element: Element, style: LineupStyle) -> LineupLayout:
     count = max(count, 0)
     columns = 2 if count > style.two_column_above else 1
@@ -109,7 +128,16 @@ def lineup_layout(count: int, element: Element, style: LineupStyle) -> LineupLay
     row_h = min(element.h // per_column, MAX_ROW_H)
     detail = max(int(row_h * 0.22), MIN_DETAIL)
     name = min(2 * detail, style.max_name_size)
-    logo = max(0, min(row_h - LOGO_GAP, int(column_w * LOGO_MAX_SHARE)))
+    logo = _normal_logo(row_h, column_w, style)
+    if logo and style.logo_scale != 100:
+        wanted = round(logo * style.logo_scale / 100)
+        if style.logo_scale > 100:
+            if not style.parts:
+                wanted = max(logo, min(wanted, int(column_w * LOGO_BIG_SHARE)))
+            # Rows get taller for bigger logos while the lineup box has room.
+            row_h = max(row_h, min(element.h // per_column, wanted + LOGO_GAP))
+            wanted = max(logo, min(wanted, row_h - LOGO_MIN_GAP))
+        logo = wanted
     top = element.y + (element.h - per_column * row_h) // 2
     rows = tuple(
         Box(
@@ -125,7 +153,7 @@ def lineup_layout(count: int, element: Element, style: LineupStyle) -> LineupLay
         row_h=row_h,
         name_size=name,
         detail_size=detail,
-        logo_size=logo if style.show_logos else 0,
+        logo_size=logo,
         columns=columns,
         rows=rows,
         show_logos=style.show_logos,
@@ -155,13 +183,14 @@ def _column(row: Box, part: LineupPart) -> tuple[int, int]:
 
 
 def part_boxes(
-    row: Box, style: LineupStyle, name_size: int, detail_size: int
+    row: Box, style: LineupStyle, name_size: int, detail_size: int, logo_size: int | None = None
 ) -> tuple[PartBox, ...]:
     """The enabled parts of one row, all inside the row.
 
     Column parts are centred vertically. Stacked time and genre parts share the name
     column (above items, the name, below items; time before genre), follow the name's
     alignment and are scaled down with the name when the stack is taller than the row.
+    The logo box is the square inside the logo column; _logo_box grows it from there.
     """
     parts = {part.kind: part for part in style.parts}
     name = parts.get("name")
@@ -183,7 +212,7 @@ def part_boxes(
             continue
         x, w = _column(row, part)
         if part.kind == "logo":
-            side = max(0, min(w, row.h - LOGO_GAP))
+            side = max(0, min(w, row.h - LOGO_GAP if logo_size is None else logo_size))
             shift = {"left": 0, "center": (w - side) // 2, "right": w - side}[part.align]
             boxes.append(PartBox(
                 "logo", x + shift, row.y + (row.h - side) // 2, side, side, 0, part.align,
@@ -338,6 +367,12 @@ class _Text:
         return x, min(max(y, box.y - top), box.y + box.h - bottom)
 
     @staticmethod
+    def span(line: _Line, box: Box, align: str = "left") -> tuple[int, int]:
+        """Left and right end of the drawn line inside box."""
+        x, _ = _Text._origin(line, box, False, None, align)
+        return x + line.ink[0], x + line.ink[2]
+
+    @staticmethod
     def draw(
         draw: ImageDraw.ImageDraw,
         line: _Line,
@@ -400,7 +435,7 @@ def _open(
 def _background(
     data: bytes | None, darken: int, size: tuple[int, int] = CANVAS
 ) -> Image.Image:
-    """Background filled and centre-cropped to size (default: the poster canvas)."""
+    """Background filled and centre-cropped to size (default: the 9:16 poster)."""
     image = _open(data, BACKGROUND_MAX_PIXELS, size)
     if image is None:
         canvas = Image.new("RGB", size, FALLBACK_BACKGROUND)
@@ -431,6 +466,49 @@ def _paste_fitted(
     position = (box.x + (box.w - size[0]) // 2, box.y + (box.h - size[1]) // 2)
     canvas.paste(image, position, image)
     return True
+
+
+def _aspect(data: bytes | None) -> float:
+    """Width / height of an image as it is shown, from its header; 1 when unreadable."""
+    if not data:
+        return 1.0
+    try:
+        image = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
+        turned = image.getexif().get(0x0112) in (5, 6, 7, 8)
+        width, height = image.size
+        return height / width if turned else width / height
+    except Exception:
+        return 1.0
+
+
+def _logo_box(
+    data: bytes | None, row: Box, start: Box, size: int, align: str,
+    texts: list[tuple[int, int]], wide: bool,
+) -> Box:
+    """The box one DJ logo is fitted into: `size` high, and for a wide logo with `wide`
+    as wide as its shape needs.
+
+    It grows from `start` (the square inside the logo's own column) into the free width
+    of the row: up to LOGO_GAP before the drawn texts (left, right), never out of the row.
+    A text that already reaches into `start` stops the growth.
+    """
+    aspect = _aspect(data) if wide else 1.0
+    wanted = max(size, round(size * aspect))
+    if size <= 0 or wanted <= start.w:
+        return start
+    end = start.x + start.w
+    left, right = row.x, row.x + row.w
+    for text_left, text_right in texts:
+        if text_right <= start.x:
+            left = max(left, min(text_right + LOGO_GAP, start.x))
+        elif text_left >= end:
+            right = min(right, max(text_left - LOGO_GAP, end))
+        else:
+            left, right = start.x, end
+    width = min(wanted, right - left)
+    x = {"left": start.x, "center": start.x - (width - start.w) // 2, "right": end - width}[align]
+    x = min(max(x, left), right - width)
+    return Box("logo", x, row.y + (row.h - size) // 2, width, size)
 
 
 def _frost(canvas: Image.Image, element: Element) -> None:
@@ -484,8 +562,8 @@ def render_image(
     assets: Mapping[str, bytes],
     fonts: FontLibrary,
 ) -> Image.Image:
-    """The poster as an RGB image of CANVAS size."""
-    canvas = _background(background, template.darken)
+    """The poster as an RGB image of the template's canvas size."""
+    canvas = _background(background, template.darken, canvas_size(template))
     for element in template.elements:
         if element.enabled and element.frost:
             _frost(canvas, element)
@@ -594,18 +672,27 @@ def _draw_lineup(
     rows = [(slot, {part.kind: part for part in layout.parts(row)})
             for slot, row in zip(slots, layout.rows, strict=True)]
     fitted: list[tuple[_Line, Box, str, int | None]] = []
-    for slot, parts in rows:
+    logos: list[tuple[bytes | None, Box]] = []
+    for (slot, parts), row in zip(rows, layout.rows, strict=True):
+        spans: list[tuple[int, int]] = []
         name = text.fit(
             slot.name, style.name_font, layout.name_size, layout.detail_size, parts["name"], True
         )
         if name is not None:
             fitted.append((name, parts["name"], "name", layout.name_size))
+            spans.append(text.span(name, parts["name"]))
         detail = text.fit(
             _detail(slot, style), style.detail_font, layout.detail_size, MIN_TEXT,
             parts["detail"], False,
         )
         if detail is not None:
             fitted.append((detail, parts["detail"], "detail", None))
+            spans.append(text.span(detail, parts["detail"]))
+        if "logo" in parts:
+            logos.append((slot.logo, _logo_box(
+                slot.logo, row, parts["logo"], layout.logo_size, style.logo_side, spans,
+                style.wide_logos,
+            )))
 
     def draw_text(target_draw: ImageDraw.ImageDraw, target: str) -> None:
         for line, box, _, baseline in fitted:
@@ -618,9 +705,8 @@ def _draw_lineup(
         draw_text(draw, "canvas")
     else:
         _with_effects(canvas, element, fx, draw_text)
-    for slot, parts in rows:
-        if "logo" in parts:
-            _paste_fitted(canvas, slot.logo, parts["logo"], Image.Resampling.LANCZOS)
+    for logo, box in logos:
+        _paste_fitted(canvas, logo, box, Image.Resampling.LANCZOS)
 
 
 def _time_color(style: LineupStyle, element: Element, index: int) -> str:
@@ -654,10 +740,14 @@ def _draw_lineup_parts(
     fitted: list[tuple[_Line, Box, str, int, str]] = []
     logos: list[tuple[bytes | None, Box]] = []
     for index, (slot, row) in enumerate(zip(slots, layout.rows, strict=True)):
-        for part in part_boxes(row, style, layout.name_size, layout.detail_size):
+        spans: list[tuple[int, int]] = []
+        logo_part: tuple[Box, str] | None = None
+        for part in part_boxes(
+            row, style, layout.name_size, layout.detail_size, layout.logo_size
+        ):
             box = Box(part.kind, part.x, part.y, part.w, part.h)
             if part.kind == "logo":
-                logos.append((slot.logo, box))
+                logo_part = box, part.align
                 continue
             if part.kind == "name":
                 line = text.fit(
@@ -669,6 +759,12 @@ def _draw_lineup_parts(
             if line is not None:
                 color = _part_color(style, element, part.kind, index)
                 fitted.append((line, box, color, part.size, part.align))
+                spans.append(text.span(line, box, part.align))
+        if logo_part is not None:
+            start, align = logo_part
+            logos.append((slot.logo, _logo_box(
+                slot.logo, row, start, layout.logo_size, align, spans, style.wide_logos
+            )))
 
     def draw_text(target_draw: ImageDraw.ImageDraw, target: str) -> None:
         for line, box, color, baseline, align in fitted:

@@ -135,6 +135,7 @@ _ENTRIES: tuple[Action, ...] = (
     Action("web:POST /discord-events/settings", DISCORD_EVENTS),
     Action("web:POST /discord-events/template/check", DISCORD_EVENTS, CHECK_ONLY),
     Action("web:POST /discord-events/template/save", DISCORD_EVENTS),
+    Action("web:POST /discord-events/font", DISCORD_EVENTS),
     Action("web:POST /discord-events/preview", DISCORD_EVENTS, PREVIEW_ONLY),
     # Admin page: DJ applications
     Action("web:POST /dj-applications/settings", DJ_APPLICATIONS),

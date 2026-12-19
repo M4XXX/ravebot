@@ -1,6 +1,6 @@
 """Poster template: elements, default layout, JSON and validation.
 
-Boxes are pixels on CANVAS. The lineup element is styled by LineupStyle, so its
+Boxes are pixels on the canvas (canvas_size). The lineup element is styled by LineupStyle, so its
 text and size are unused; club_logo, qr and image ignore text, font, color and size.
 """
 import json
@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
 
-CANVAS = (1080, 1920)
+DEFAULT_RATIO = "9:16"
+# Upright poster formats (width:height) and their height; the width is always the same.
+RATIOS = {"9:16": 1920, "2:3": 1620, "5:7": 1512, "3:4": 1440, "4:5": 1350}
+# The default format, also the size of stored backgrounds. No other format is taller.
+CANVAS = (1080, RATIOS[DEFAULT_RATIO])
 
 SINGLE_TYPES = ("title", "date", "subtitle", "lineup", "club_logo", "qr", "footer")
 TEXT_TYPE = "text"
@@ -44,6 +48,7 @@ MIN_SIZE, MAX_SIZE = 8, 300
 MIN_BOX = 20
 MAX_DARKEN = 90
 MAX_TWO_COLUMN_ABOVE = 100
+MIN_LOGO_SCALE, MAX_LOGO_SCALE = 50, 200
 MAX_FROST_BLUR = 40
 MIN_FROST_TONE, MAX_FROST_TONE = -100, 100
 
@@ -112,6 +117,8 @@ class LineupStyle:
     time_colors: tuple[str, ...] = ()
     time_run: int = 1
     genre_follows_time: bool = False
+    logo_scale: int = 100  # percent of the normal DJ logo size
+    wide_logos: bool = False  # wide logos may use the free width of their row
 
 
 @dataclass(frozen=True)
@@ -122,6 +129,12 @@ class Template:
     outline: bool = True
     date_format: str = "weekday_dmy"
     time_format: str = "24h"
+    ratio: str = DEFAULT_RATIO  # one of RATIOS
+
+
+def canvas_size(t: Template) -> tuple[int, int]:
+    """Width and height of the template's poster in pixels."""
+    return CANVAS[0], RATIOS[t.ratio]
 
 
 def default_template() -> Template:
@@ -147,6 +160,7 @@ def to_json(t: Template) -> str:
     for element in data["elements"]:
         _drop_defaults(element, Element)
     _drop_defaults(data["lineup"], LineupStyle)
+    _drop_defaults(data, Template)
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -158,7 +172,9 @@ _OPTIONAL_KEYS = {
     ),
     LineupStyle: (
         "detail_above", "parts", "time_colors", "time_run", "genre_follows_time",
+        "logo_scale", "wide_logos",
     ),
+    Template: ("ratio",),
 }
 
 
@@ -246,9 +262,10 @@ def _validate(t: Template) -> None:
     _require(0 <= t.darken <= MAX_DARKEN, f"darken must be 0 to {MAX_DARKEN}.")
     _require(t.date_format in DATE_FORMATS, "Unknown date format.")
     _require(t.time_format in TIME_FORMATS, "Unknown time format.")
+    _require(t.ratio in RATIOS, "Unknown poster format.")
     _validate_lineup(t.lineup)
     for element in t.elements:
-        _validate_element(element)
+        _validate_element(element, canvas_size(t))
     _require(len({e.id for e in t.elements}) == len(t.elements), "Element ids must be unique.")
     counts = Counter(e.type for e in t.elements)
     _require(
@@ -263,8 +280,8 @@ def _validate(t: Template) -> None:
         _require(counts[element_type] == 1, f"Exactly one {element_type} element is required.")
 
 
-def _validate_element(e: Element) -> None:
-    width, height = CANVAS
+def _validate_element(e: Element, canvas: tuple[int, int]) -> None:
+    width, height = canvas
     _require(
         e.type in (TEXT_TYPE, IMAGE_TYPE) or e.type in SINGLE_TYPES or e.type in SHAPE_TYPES,
         f"Unknown element type: {e.type}",
@@ -351,6 +368,10 @@ def _validate_lineup(style: LineupStyle) -> None:
     _require(
         1 <= style.two_column_above <= MAX_TWO_COLUMN_ABOVE,
         f"The two column threshold must be 1 to {MAX_TWO_COLUMN_ABOVE}.",
+    )
+    _require(
+        MIN_LOGO_SCALE <= style.logo_scale <= MAX_LOGO_SCALE,
+        f"Logo size must be {MIN_LOGO_SCALE} to {MAX_LOGO_SCALE} percent.",
     )
     _require(1 <= style.time_run <= MAX_TIME_RUN, f"Time run must be 1 to {MAX_TIME_RUN}.")
     _require(

@@ -7,7 +7,7 @@ import json
 from dataclasses import asdict
 from typing import Any
 
-from bot.poster.template import from_json
+from bot.poster.template import DEFAULT_RATIO, RATIOS, from_json
 from bot.results import ActionResult
 from bot.web.pages import (
     _BRAND,
@@ -21,7 +21,7 @@ from bot.web.pages import (
     labeled_input,
     toggle,
 )
-from bot.web.poster_service import PosterPageData
+from bot.web.poster_service import PosterPageData, font_names
 
 ASSET_IMAGE_PATH = "/poster/assets/image"  # the stored club logo, QR code or image
 
@@ -189,14 +189,8 @@ def _assets_card(data: PosterPageData, csrf: str) -> str:
     return f'{_ASSETS_CSS}<div class="agrid">{cards}</div>'
 
 
-_FONT_NAMES = {
-    "michroma": "Michroma",
-    "orbitron": "Orbitron",
-    "audiowide": "Audiowide",
-    "russo_one": "Russo One",
-}
 EDITOR_SCRIPT = "/static/poster-editor.js"
-# The editor is wider than the other pages: list, 9:16 canvas, settings side by side.
+# The editor is wider than the other pages: list, canvas, settings side by side.
 _EDITOR_CSS = """<style>
 .space{max-width:1120px}
 .ed{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
@@ -215,7 +209,7 @@ border:1px solid #ffffff22;border-radius:6px}
 cursor:pointer;padding:2px 0}
 .ed-list .x{background:none;border:0;color:#ff9fb1;font:inherit;cursor:pointer}
 .ed-mid{flex:0 1 360px;min-width:0}
-.ed-canvas{position:relative;flex:none;width:360px;max-width:100%;aspect-ratio:9/16;
+.ed-canvas{position:relative;flex:none;width:360px;max-width:100%;aspect-ratio:1080/var(--pe-h,1920);
 background:#1a1d40;border-radius:4px;overflow:hidden;touch-action:none;user-select:none}
 .ed-canvas img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .ed-box{position:absolute;border:1.5px dashed #ffd600;color:#fff;font-size:10px;
@@ -264,7 +258,7 @@ padding:12px;background:#05060f;overflow:hidden}
 .ed-prev{width:360px;max-width:100%}
 .ed-wrap.fs .ed-mid{flex:1 1 auto;display:flex;flex-direction:column;align-items:center}
 .ed-wrap.fs .ed-canvas{width:auto;max-width:none;
-height:max(200px,min(calc(100vh - 200px),calc((100vw - 580px) * 16 / 9)))}
+height:max(200px,min(calc(100vh - 200px),calc((100vw - 580px) * var(--pe-h,1920) / 1080)))}
 body.pe-lock{overflow:hidden}
 /* a filter on the card would pin the fixed overlay to the card, not the window */
 body.pe-lock .card{backdrop-filter:none}
@@ -278,11 +272,8 @@ def _json_block(element_id: str, value: Any) -> str:
 
 
 def _fonts(data: PosterPageData) -> list[dict[str, str]]:
-    names = {f"upload:{a.id}": a.name for a in data.assets if a.kind == "font"}
-    return [
-        {"id": font_id, "name": _FONT_NAMES.get(font_id) or names.get(font_id, font_id)}
-        for font_id in data.font_ids
-    ]
+    names = font_names(data.assets)
+    return [{"id": font_id, "name": names.get(font_id, font_id)} for font_id in data.font_ids]
 
 
 def _based_on(data: PosterPageData, preset_ref: str | None) -> dict[str, Any]:
@@ -305,6 +296,12 @@ _PRESET_BAR = (
     '<button class="btn g sm" type="button" id="pe-preset-update">Update preset</button>'
     '<button class="btn red sm" type="button" id="pe-preset-delete">Delete preset</button>'
     "</div></div>"
+)
+
+
+_RATIO_OPTIONS = "".join(
+    f'<option value="{ratio}">{ratio}{" (default)" if ratio == DEFAULT_RATIO else ""}</option>'
+    for ratio in RATIOS
 )
 
 
@@ -347,6 +344,8 @@ def _editor_card(
         '<button class="btn g" type="button" id="pe-add-frame">+ Add frame</button>'
         '<button class="btn g" type="button" id="pe-add-image">+ Add image</button>'
         "<h4>Whole poster</h4>"
+        '<label class="ed-f"><span>Poster format</span>'
+        f'<select class="in" id="pe-ratio">{_RATIO_OPTIONS}</select></label>'
         '<label class="ed-f"><span>Darken background (%)</span>'
         '<input class="in" type="number" id="pe-darken" min="0" max="90" step="1"></label>'
         '<label class="ed-f"><span>Text outline</span>'

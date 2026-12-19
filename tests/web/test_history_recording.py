@@ -22,7 +22,13 @@ from bot.services.history import OWNER
 from bot.services.history_actions import ACTIONS
 from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.web.auth import SessionManager
-from bot.web.service import ANN_SETTINGS_SAVED, DE_SETTINGS_SAVED, DE_TEMPLATE_SAVED, DJA_SAVED
+from bot.web.service import (
+    ANN_SETTINGS_SAVED,
+    DE_FONT_SAVED,
+    DE_SETTINGS_SAVED,
+    DE_TEMPLATE_SAVED,
+    DJA_SAVED,
+)
 from tests.web import test_poster_routes as poster_tests
 from tests.web.test_app import PASSWORD, FakeService, _auth, make_client
 
@@ -258,6 +264,9 @@ class ChangeService(FakeService, Recorder):
     async def save_discord_event_template(self, text: str) -> ActionResult:
         return await self._r(text, message=DE_TEMPLATE_SAVED)
 
+    async def save_discord_event_font(self, font_id: str) -> ActionResult:
+        return await self._r(font_id, message=DE_FONT_SAVED)
+
     async def dj_applications(self) -> None:
         return None
 
@@ -317,6 +326,7 @@ CASES: list[tuple[str, str, dict[str, Any], bool]] = [
     ("web:POST /discord-events/settings", "/discord-events/settings", {"enabled": "on"}, True),
     ("web:POST /discord-events/template/save", "/discord-events/template/save",
      {"text": "Hello"}, True),
+    ("web:POST /discord-events/font", "/discord-events/font", {"font": "orbitron"}, True),
     ("web:POST /dj-applications/settings", "/dj-applications/settings", {"enabled": "on"}, True),
     ("web:POST /dj-applications/clear", "/dj-applications/clear", {"id": "12"}, True),
     ("web:POST /events/book", "/events/book", {"uid": "u", "slot": "2", "dj": "5"}, True),

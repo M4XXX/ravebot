@@ -16,14 +16,14 @@ async def test_list_rows_maps_records() -> None:
     pool.fetch = AsyncMock(
         return_value=[
             {"event_id": "e1", "discord_event_id": 5, "state": "created",
-             "digest": "d", "poster_id": 3},
+             "digest": "d", "poster_id": 3, "cover_font": "orbitron"},
             {"event_id": "e2", "discord_event_id": None, "state": "claimed",
-             "digest": "", "poster_id": None},
+             "digest": "", "poster_id": None, "cover_font": None},
         ]
     )
     rows = await de.list_rows(pool)
     assert rows == [
-        de.DiscordEventRow("e1", 5, "created", "d", 3),
+        de.DiscordEventRow("e1", 5, "created", "d", 3, "orbitron"),
         de.DiscordEventRow("e2", None, "claimed", "", None),
     ]
     (sql,) = pool.fetch.await_args.args
@@ -47,19 +47,20 @@ async def test_claim(tag: str, expected: bool) -> None:
 async def test_set_created() -> None:
     pool = MagicMock()
     pool.execute = AsyncMock()
-    await de.set_created(pool, "e1", 99, "dg", 4)
+    await de.set_created(pool, "e1", 99, "dg", 4, "orbitron")
     sql, *args = pool.execute.await_args.args
     flat = " ".join(sql.split())
     # An upsert: a row that vanished (restore, manual delete) does not lose the link
     assert (
-        "INSERT INTO discord_events (event_id, discord_event_id, state, digest, poster_id)"
+        "INSERT INTO discord_events (event_id, discord_event_id, state, digest, poster_id, "
+        "cover_font)"
         in flat
     )
-    assert "VALUES ($1, $2, 'created', $3, $4)" in flat
+    assert "VALUES ($1, $2, 'created', $3, $4, $5)" in flat
     assert "ON CONFLICT (event_id) DO UPDATE SET state = 'created'" in flat
     assert "discord_event_id = EXCLUDED.discord_event_id" in flat
     assert "digest = EXCLUDED.digest" in flat and "poster_id = EXCLUDED.poster_id" in flat
-    assert args == ["e1", 99, "dg", 4]
+    assert args == ["e1", 99, "dg", 4, "orbitron"]
 
 
 @pytest.mark.asyncio
@@ -70,7 +71,8 @@ async def test_set_edited() -> None:
     sql, *args = pool.execute.await_args.args
     assert "UPDATE discord_events" in sql and "digest = $2" in sql and "poster_id = $3" in sql
     assert "state" not in sql
-    assert args == ["e1", "dg", None]
+    assert "cover_font = $4" in sql
+    assert args == ["e1", "dg", None, None]
 
 
 @pytest.mark.asyncio
