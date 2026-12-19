@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0-rc5] - 2026-12-19
+
 ### Added
 
 - Poster template: **Logo size (%)** (50 to 200) for the DJ logos, and **Wide logos use free width**, which lets logos wider than tall grow sideways up to the text
