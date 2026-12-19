@@ -249,7 +249,7 @@ async def test_create_event_records_name_and_date(monkeypatch) -> None:
     )
     cog = AdminCog(ctx)
     await cog.create_event.callback(
-        cog, _inter(), day.isoformat(), None, None, None, None, None, None
+        cog, _inter(), day.isoformat(), None, None, None, None, None, None, name=None,
     )
     rec.assert_awaited_once_with(
         ADMIN, "create event", f"created event Rave Night on {day.isoformat()}"
@@ -267,8 +267,12 @@ async def test_create_event_refused_records_nothing(monkeypatch) -> None:
     insert.side_effect = DuplicateEventError("dup")
     cog = AdminCog(ctx)
     day = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
-    await cog.create_event.callback(cog, _inter(), day, None, None, None, None, None, None)
-    await cog.create_event.callback(cog, _inter(), "2000-01-01", None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, _inter(), day, None, None, None, None, None, None, name=None
+    )
+    await cog.create_event.callback(
+        cog, _inter(), "2000-01-01", None, None, None, None, None, None, name=None
+    )
     rec.assert_not_awaited()
 
 
@@ -288,7 +292,9 @@ def _edit_cog(monkeypatch, before: dict, after: dict, error=None):
 
 async def test_edit_event_one_field_records_old_and_new(monkeypatch) -> None:
     cog, _, rec, eid = _edit_cog(monkeypatch, {"genre": "House"}, {"genre": "Techno"})
-    await cog.edit_event.callback(cog, _inter(), eid, "Techno", None, None, None)
+    await cog.edit_event.callback(
+        cog, _inter(), eid, "Techno", None, None, None, name=None
+    )
     rec.assert_awaited_once_with(
         ADMIN, "edit event", f"changed genre of {eid}", old="House", new="Techno"
     )
@@ -298,25 +304,35 @@ async def test_edit_event_several_fields_has_no_values(monkeypatch) -> None:
     cog, _, rec, eid = _edit_cog(
         monkeypatch, {"genre": "House"}, {"genre": "Techno", "location": "Club A"}
     )
-    await cog.edit_event.callback(cog, _inter(), eid, "Techno", "Club A", None, None)
+    await cog.edit_event.callback(
+        cog, _inter(), eid, "Techno", "Club A", None, None, name=None
+    )
     rec.assert_awaited_once_with(ADMIN, "edit event", f"changed genre, location of {eid}")
 
 
 async def test_edit_event_note_uses_the_field_name_note(monkeypatch) -> None:
     cog, _, rec, eid = _edit_cog(monkeypatch, {"notes": None}, {"notes": "Bring ID"})
-    await cog.edit_event.callback(cog, _inter(), eid, None, None, "Bring ID", None)
+    await cog.edit_event.callback(
+        cog, _inter(), eid, None, None, "Bring ID", None, name=None
+    )
     assert rec.await_args.args[2] == f"changed note of {eid}"
     assert rec.await_args.kwargs == {"new": "Bring ID"}
 
 
 async def test_edit_event_no_change_or_error_records_nothing(monkeypatch) -> None:
     cog, _, rec, eid = _edit_cog(monkeypatch, {"genre": "House"}, {"genre": "House"})
-    await cog.edit_event.callback(cog, _inter(), eid, "House", None, None, None)
+    await cog.edit_event.callback(
+        cog, _inter(), eid, "House", None, None, None, name=None
+    )
     cog, _, rec2, eid = _edit_cog(
         monkeypatch, {}, {}, error=ValueError("too long")
     )
-    await cog.edit_event.callback(cog, _inter(), eid, "x", None, None, None)
-    await cog.edit_event.callback(cog, _inter(), eid, None, None, None, None)  # needs an option
+    await cog.edit_event.callback(
+        cog, _inter(), eid, "x", None, None, None, name=None
+    )
+    await cog.edit_event.callback(
+        cog, _inter(), eid, None, None, None, None, name=None
+    )  # needs an option
     rec.assert_not_awaited()
     rec2.assert_not_awaited()
 

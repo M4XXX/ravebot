@@ -38,6 +38,7 @@ from bot.notion.models import (
     _title,
     parse_dj,
 )
+from bot.services.event_names import default_name_without_bot
 from bot.services.schedule import recompute_hand_markers, schedule_guild_id
 from bot.sync.botdata import restore_botdata
 from bot.sync.payloads import (
@@ -301,6 +302,7 @@ async def _write(
         )
     await _mirror_djs(conn, djs)
 
+    default_name = await default_name_without_bot(conn)
     uid_by_page = {e.page_id: e.uid for e in new_events}
     id_by_dj_page: dict[str, int | None] = {d.page_id: d.discord_id for d in djs}
     slots = 0
@@ -310,6 +312,7 @@ async def _write(
             event.draft,
             genre_by_hand=event.draft.genre is not None,
             location_by_hand=event.draft.location is not None,
+            name_by_hand=texts.name_of_id(event.draft.event_id) != default_name,
         )
         await insert_event(conn, draft, uid=event.uid)
         await mirror.set_synced(conn, "event", event.uid, event.page_id, event.payload)

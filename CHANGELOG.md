@@ -12,9 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Poster template: **Poster format** 9:16 (default), 2:3, 5:7, 3:4 or 4:5; changing it moves and scales all elements
 - Discord events page: **Event picture font** for all Discord event pictures, with **Reset to poster font**
 - Schedule page: **Clean old messages in the DJ channel** (off by default). When on, only the newest lineup update stays; the bot deletes all its older ones, also when people wrote in between. Database migration 0034
+- Event names: a default **Event name** on the Schedule page (before, always "Rave Night"), and an own name for a single event (Schedule page, `/edit event`, `/create event`). A new default is offered for upcoming events without their own name. Database migration 0035
 
 ### Changed
 
+- Discord events, their pictures, announcements and invites show the event name without the date; `{title}` in templates is the name only. Announcements that are already out and existing Discord events are updated once
+- The scheduler never creates an event on a date that already has one, whatever its name
 - Discord event pictures use the title font of the poster template instead of always Michroma; pictures of existing Discord events are updated without a new poster review
 - Schedule page: while a scheduled event is upcoming, the page shows the next scheduled event and the interval instead of an empty **First date** field, which has no effect then
 

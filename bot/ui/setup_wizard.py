@@ -42,10 +42,12 @@ from bot.services import (
     schedule_settings,
 )
 from bot.services.announcement_settings import ANNOUNCE_CHANNEL_KEY
+from bot.services.event_names import default_name
 from bot.services.event_replenish import replenish_events
 from bot.services.history import record_for_user, shorten
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.services.outreach import parse_outreach_enabled
+from bot.services.schedule import date_label, date_labels
 from bot.services.schedule_rules import Rule
 from bot.services.schedule_settings import GridSettings
 from bot.timezone import DEFAULT_TIMEZONE, is_valid_timezone, set_timezone
@@ -464,7 +466,8 @@ async def _moved_rule_lines(ctx: "BotContext", guild_id: int, data: dict[str, An
     if moved is None:
         return [refusal] if refusal else []
     label = texts.schedule_date_label
-    name = texts.PROJECTED_EVENT_NAME
+    assert ctx.db is not None
+    name = await default_name(ctx.db, guild_id)
     return [
         texts.setup_rule_moved(i, label(name, old.anchor), label(name, new.anchor))
         for i, (old, new) in enumerate(moved, 1)
@@ -703,7 +706,7 @@ async def _grid_dates(
 
 
 def _anchor_label(labels: dict[datetime.date, str], day: datetime.date) -> str:
-    return labels.get(day) or texts.schedule_date_label(texts.PROJECTED_EVENT_NAME, day)
+    return date_label(labels, day)
 
 
 async def _render_rules(ctx: "BotContext", draft: SetupDraft) -> StepView:
@@ -721,7 +724,7 @@ async def _render_rules(ctx: "BotContext", draft: SetupDraft) -> StepView:
             options=[(texts.option_label(d.label), d.date.isoformat()) for d in dates],
         )
     dates = await _grid_dates(ctx, draft.guild_id, data, RULE_LABEL_DATES)
-    labels = {d.date: d.label for d in dates}
+    labels = date_labels(dates)
     lines = [
         texts.rule_line(
             rule.id, rule.field, rule.value, rule.every, _anchor_label(labels, rule.anchor)
@@ -1481,7 +1484,7 @@ class SetupWizardView(disnake.ui.View):
                 await self._show(inter, draft)
                 return
             dates = await _grid_dates(self.ctx, draft.guild_id, data, RULE_START_CHOICES)
-            labels = {d.date: d.label for d in dates}
+            labels = date_labels(dates)
             try:
                 anchor = datetime.date.fromisoformat(chosen[0])
             except ValueError:

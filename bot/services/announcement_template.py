@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from bot.notion.models import EventInfo, SlotInfo
 from bot.timezone import local_today
-from bot.ui.texts import escape_text, slot_time, ts
+from bot.ui.texts import escape_text, event_name, slot_time, ts
 
 GENERAL = "general"
 START = "start"
@@ -125,7 +125,7 @@ def _values(event: EventInfo, now: datetime.datetime) -> dict[str, str]:
         next_up = _slot_name(event, current + 1) if current + 1 < event.slot_count else ""
     notes = escape_text(event.notes or "")
     return {
-        "title": escape_text(event.event_id),
+        "title": escape_text(event_name(event)),
         "date": ts(event.slot_start(0), "F"),
         "countdown": ts(event.slot_start(0), "R"),
         "description": notes,

@@ -507,7 +507,7 @@ async def test_add_event_creates_event_and_replies(monkeypatch: pytest.MonkeyPat
     shape_mock.side_effect = lambda *a: inter.order.append("shape") or shape
 
     await cog.create_event.callback(
-        cog, inter, future_date.isoformat(), None, None, None, None, None, None
+        cog, inter, future_date.isoformat(), None, None, None, None, None, None, name=None,
     )
     assert inter.order[:2] == ["defer", "shape"]
     inter.order.remove("shape")
@@ -533,6 +533,7 @@ async def test_add_event_duplicate_id_replies_message(monkeypatch: pytest.Monkey
     import bot.services.event_replenish as replenish
     from bot.cogs.admin import AdminCog
     from bot.db.events import DuplicateEventError
+    from bot.ui import texts
 
     ctx = make_mock_ctx(frozenset({1}))
     _, insert = _add_event_patches(monkeypatch)
@@ -542,11 +543,13 @@ async def test_add_event_duplicate_id_replies_message(monkeypatch: pytest.Monkey
     inter = make_mock_inter(user_id=1, guild_id=111)
 
     future_date = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
-    await cog.create_event.callback(cog, inter, future_date, None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter, future_date, None, None, None, None, None, None, name=None
+    )
 
     assert_deferred_reply(inter)
     inter.followup.send.assert_awaited_once_with(
-        "An event with that ID already exists.", ephemeral=True
+        texts.NAME_TAKEN, ephemeral=True
     )
     replenish.changed.assert_not_called()
 
@@ -565,7 +568,9 @@ async def test_add_event_past_date_replies_error(monkeypatch: pytest.MonkeyPatch
     inter = make_mock_inter(user_id=1, guild_id=111)
 
     past_date = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-    await cog.create_event.callback(cog, inter, past_date, None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter, past_date, None, None, None, None, None, None, name=None
+    )
 
     insert.assert_not_called()
     reply = inter.response.send_message.call_args[0][0].lower()
@@ -585,7 +590,9 @@ async def test_add_event_invalid_format_replies_error(monkeypatch: pytest.Monkey
     cog = AdminCog(ctx)
     inter = make_mock_inter(user_id=1, guild_id=111)
 
-    await cog.create_event.callback(cog, inter, "not-a-date", None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter, "not-a-date", None, None, None, None, None, None, name=None
+    )
 
     insert.assert_not_called()
     reply = inter.response.send_message.call_args[0][0].lower()
@@ -609,7 +616,9 @@ async def test_add_event_works_without_notion(monkeypatch: pytest.MonkeyPatch) -
     inter = make_mock_inter(user_id=1, guild_id=111)
 
     future_date = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
-    await cog.create_event.callback(cog, inter, future_date, None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter, future_date, None, None, None, None, None, None, name=None
+    )
 
     insert.assert_awaited_once()
     reply, _ = assert_deferred_reply(inter)
@@ -629,7 +638,9 @@ async def test_add_event_not_ready_without_db() -> None:
     inter = make_mock_inter(user_id=1, guild_id=111)
 
     future_date = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
-    await cog.create_event.callback(cog, inter, future_date, None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter, future_date, None, None, None, None, None, None, name=None
+    )
 
     reply = inter.response.send_message.call_args[0][0].lower()
     assert "not ready" in reply
@@ -654,7 +665,9 @@ async def test_add_event_db_error_replies_error(
     inter = make_mock_inter(user_id=1, guild_id=111)
 
     future_date = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
-    await cog.create_event.callback(cog, inter, future_date, None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter, future_date, None, None, None, None, None, None, name=None
+    )
 
     reply, _ = assert_deferred_reply(inter)
     assert reply == "Could not create the event. Please try again in a moment."
@@ -1343,7 +1356,7 @@ async def _create(
     inter = make_mock_inter(user_id=1, guild_id=111)
     await cog.create_event.callback(
         cog, inter, date_str or future_date.isoformat(), slots, start, slot_minutes,
-        genre, location, note,
+        genre, location, note, name=None,
     )
     return ctx, inter, future_date, insert
 
@@ -1416,7 +1429,9 @@ async def test_create_event_survives_marker_failure(monkeypatch: pytest.MonkeyPa
     import datetime
 
     day = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
-    await cog.create_event.callback(cog, inter2, day, None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter2, day, None, None, None, None, None, None, name=None
+    )
     reply, _ = assert_deferred_reply(inter2)
     assert reply.startswith("Event created for")
 
@@ -1461,7 +1476,7 @@ async def test_create_event_holds_replenish_lock_while_creating_and_marking(
     cog = AdminCog(ctx)
     await cog.create_event.callback(
         cog, make_mock_inter(user_id=1, guild_id=111), day.isoformat(), None, None, None,
-        None, None, None,
+        None, None, None, name=None,
     )
     assert seen == {"create": True, "mark": True}
     assert not _replenish_lock().locked()
@@ -1481,7 +1496,9 @@ async def test_create_event_tells_organizer_when_marker_fails(
     cog = AdminCog(ctx)
     inter = make_mock_inter(user_id=1, guild_id=111)
     day = (datetime.date.today() + datetime.timedelta(days=4)).isoformat()
-    await cog.create_event.callback(cog, inter, day, None, None, None, None, None, None)
+    await cog.create_event.callback(
+        cog, inter, day, None, None, None, None, None, None, name=None
+    )
     reply, _ = assert_deferred_reply(inter)
     assert reply.startswith("Event created for")
     assert "scheduled" in reply and "could not" in reply.lower()
@@ -1887,7 +1904,7 @@ async def _edit(monkeypatch, error=None, **options):
     cog = AdminCog(ctx)
     inter = make_mock_inter(user_id=1, guild_id=111)
     args = {"genre": None, "location": None, "note": None, "clear": None, **options}
-    await cog.edit_event.callback(cog, inter, stored.event_id, **args)
+    await cog.edit_event.callback(cog, inter, stored.event_id, **{"name": None, **args})
     return ctx.schedule_service, inter
 
 
@@ -1897,7 +1914,7 @@ async def test_edit_event_sets_values(monkeypatch: pytest.MonkeyPatch) -> None:
 
     service, inter = await _edit(monkeypatch, genre="Techno", note="Bring ID")
     service.set_event_values.assert_awaited_once_with(
-        111, "uid-1", genre="Techno", location=UNSET, note="Bring ID"
+        111, "uid-1", name=UNSET, genre="Techno", location=UNSET, note="Bring ID"
     )
     assert_deferred_reply(inter)
 
@@ -1908,7 +1925,7 @@ async def test_edit_event_clear_passes_none(monkeypatch: pytest.MonkeyPatch) -> 
 
     service, _ = await _edit(monkeypatch, clear="location")
     service.set_event_values.assert_awaited_once_with(
-        111, "uid-1", genre=UNSET, location=None, note=UNSET
+        111, "uid-1", name=UNSET, genre=UNSET, location=None, note=UNSET
     )
 
 
@@ -1959,7 +1976,7 @@ async def test_create_event_with_genre_location_note(monkeypatch: pytest.MonkeyP
     cog = AdminCog(ctx)
     inter = make_mock_inter(user_id=1)
     await cog.create_event.callback(
-        cog, inter, day.isoformat(), None, None, None, "Techno", "Club A", "Doors 20:00"
+        cog, inter, day.isoformat(), None, None, None, "Techno", "Club A", "Doors 20:00", name=None,
     )
     ctx.schedule_service.set_event_values.assert_awaited_once_with(
         111, "manual-page", genre="Techno", location="Club A", note="Doors 20:00"
@@ -2000,7 +2017,7 @@ async def test_create_event_warns_when_values_not_saved(
     cog = AdminCog(ctx)
     inter = make_mock_inter(user_id=1)
     await cog.create_event.callback(
-        cog, inter, day.isoformat(), None, None, None, "Techno", None, None
+        cog, inter, day.isoformat(), None, None, None, "Techno", None, None, name=None,
     )
     reply, _ = assert_deferred_reply(inter)
     assert reply.startswith("Event created for")
@@ -2280,3 +2297,58 @@ async def test_lineup_post_all_full(monkeypatch: pytest.MonkeyPatch) -> None:
     await cog.post_lineup_update.callback(cog, inter, None)
     ctx.lineup_service.post_event.assert_not_awaited()
     assert assert_deferred_reply(inter)[0] == texts.NO_OPEN_LINEUP
+
+
+@pytest.mark.asyncio
+async def test_edit_event_sets_and_clears_the_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bot.services.schedule import UNSET
+
+    service, _ = await _edit(monkeypatch, name="Rave Night x Club Vortex")
+    rest = {"genre": UNSET, "location": UNSET, "note": UNSET}
+    service.set_event_values.assert_awaited_once_with(
+        111, "uid-1", name="Rave Night x Club Vortex", **rest
+    )
+    service, _ = await _edit(monkeypatch, clear="name")
+    service.set_event_values.assert_awaited_once_with(111, "uid-1", name=None, **rest)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "shown", "by_hand"), [
+    (" Special ", "Special", True), (None, "House Nation", False), ("  ", "House Nation", False),
+])
+async def test_create_event_uses_its_name_or_the_default(
+    monkeypatch: pytest.MonkeyPatch, name, shown, by_hand
+) -> None:
+    import datetime
+
+    from bot.cogs.admin import AdminCog
+
+    _, insert = _add_event_patches(monkeypatch)
+    monkeypatch.setattr(
+        "bot.services.event_names.get_value", AsyncMock(return_value="House Nation")
+    )
+    day = datetime.date.today() + datetime.timedelta(days=2)
+    cog = AdminCog(make_mock_ctx(frozenset({1})))
+    await cog.create_event.callback(
+        cog, make_mock_inter(user_id=1, guild_id=111), day.isoformat(),
+        None, None, None, None, None, None, name=name,
+    )
+    draft = insert.await_args.args[1]
+    assert (draft.event_id, draft.name_by_hand) == (f"{day.isoformat()} {shown}", by_hand)
+
+
+@pytest.mark.asyncio
+async def test_create_event_refuses_too_long_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    import datetime
+
+    from bot.cogs.admin import AdminCog
+    from bot.ui import texts
+
+    _, insert = _add_event_patches(monkeypatch)
+    day = datetime.date.today() + datetime.timedelta(days=2)
+    cog, inter = AdminCog(make_mock_ctx(frozenset({1}))), make_mock_inter(user_id=1, guild_id=111)
+    await cog.create_event.callback(
+        cog, inter, day.isoformat(), None, None, None, None, None, None, name="x" * 61
+    )
+    insert.assert_not_awaited()
+    assert inter.response.send_message.call_args.args[0] == texts.NAME_TOO_LONG

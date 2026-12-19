@@ -413,9 +413,9 @@ async def test_schedule_defaults(rule_store) -> None:
             rule_store.defaults.pop(field, None)
 
     page, _ = schedule_tests._page(set_default=AsyncMock(side_effect=set_default))
-    changed = await page.set_defaults("Techno", "")
-    same = await page.set_defaults("Techno", "")
-    both = await page.set_defaults("House", "Club")
+    changed = await page.set_defaults("", "Techno", "")
+    same = await page.set_defaults("", "Techno", "")
+    both = await page.set_defaults("", "House", "Club")
     assert changed.change == Change("changed the default genre", "House", "Techno")
     assert same.ok and same.change is None
     assert both.change == Change(
@@ -461,9 +461,9 @@ async def test_schedule_event_values() -> None:
     after = make_event(event_id="2026-12-05 Rave", page_id="u", genre="Techno")
     page, schedule = schedule_tests._page(set_event_values=AsyncMock(return_value=after))
     page.get_event = AsyncMock(return_value=before)  # type: ignore[method-assign]
-    changed = await page.set_event("u", "Techno", before.location or "", before.notes or "")
+    changed = await page.set_event("u", "Rave", "Techno", before.location or "", before.notes or "")
     schedule.set_event_values.return_value = before
-    same = await page.set_event("u", "House", before.location or "", before.notes or "")
+    same = await page.set_event("u", "Rave", "House", before.location or "", before.notes or "")
     assert changed.change == Change("changed genre of 2026-12-05 Rave", "House", "Techno")
     assert same.ok and same.change is None
 

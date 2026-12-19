@@ -1030,8 +1030,12 @@ def _text_field(name: str, label: str, value: str, maxlen: int, hint: str) -> st
     )
 
 
-def _defaults_row(genre: str, location: str) -> str:
-    """Default genre and location side by side, Save level beside them, at the right."""
+def _defaults_row(name: str, genre: str, location: str) -> str:
+    """The default name, below it genre and location side by side with Save at the right."""
+    name_field = labeled_input(
+        "name", "Event name", name, helper="Empty: Rave Night \u00b7 max. 60 characters",
+        maxlength=60, check="maxlen", clear=True,
+    )
     parts = [
         labeled_input_parts(
             "genre", "Default genre", genre, helper="Optional \u00b7 max. 40 characters",
@@ -1043,7 +1047,7 @@ def _defaults_row(genre: str, location: str) -> str:
             maxlength=80, check="maxlen", clear=True,
         ),
     ]
-    return id_row(parts, '<button class="btn" type="submit">Save</button>', end=True)
+    return name_field + id_row(parts, '<button class="btn" type="submit">Save</button>', end=True)
 
 
 def _rule_inputs(
@@ -1149,7 +1153,7 @@ def _event_row(item) -> str:
             f'<div class="row"><div class="who"><b>{_e(item.label)}</b>'
             '<small>Not created yet</small></div></div>'
         )
-    parts = []
+    parts = ['<span class="tag">own name</span>'] if event.name_by_hand else []
     for field in ("genre", "location"):
         value = getattr(event, field)
         if value:
@@ -1269,7 +1273,7 @@ def render_schedule(
 ) -> str:
     values = values or {}
     shown_defaults = {
-        f: values.get(f, overview.defaults.get(f, "")) for f in ("genre", "location")
+        f: values.get(f, overview.defaults.get(f, "")) for f in ("name", "genre", "location")
     }
     banner = ""
     if overview.pending:
@@ -1282,10 +1286,13 @@ def render_schedule(
     defaults = (
         '<section class="card"><h3>Defaults</h3>'
         f'<form method="post" action="/schedule/defaults">{_csrf_field(csrf)}'
-        + _defaults_row(shown_defaults["genre"], shown_defaults["location"])
+        + _defaults_row(
+            shown_defaults["name"], shown_defaults["genre"], shown_defaults["location"]
+        )
         + "</form>"
         '<p class="muted">Used by scheduled events when no rule sets the value. '
-        "Empty means none.</p></section>"
+        "An empty genre or location means none. Events without their own name carry the event "
+        "name; give a single event its own name with Edit below.</p></section>"
     )
     items = [_rule_row(v, i) for i, v in enumerate(overview.rules, 1)]
     field_options = "".join(
@@ -1455,6 +1462,7 @@ def render_edit_event(
     """The event form. ``original`` holds the values the form first showed (hidden
     fields), so a save only touches the fields the admin changed."""
     stored = {
+        "name": texts.event_name(event),
         "genre": event.genre or "",
         "location": event.location or "",
         "note": event.notes or "",
@@ -1463,7 +1471,7 @@ def render_edit_event(
     first = original or stored
     hidden = "".join(
         f'<input type="hidden" name="orig_{name}" value="{_e(first[name])}">'
-        for name in ("genre", "location", "note")
+        for name in ("name", "genre", "location", "note")
     )
     return _page(
         f"{_TOP}{_message(message)}"
@@ -1471,6 +1479,7 @@ def render_edit_event(
         f"{_e(event.date.strftime('%d.%m.%Y'))}</h3>"
         f'<form method="post" action="/schedule/events/{_e(quote(event.page_id, safe=""))}">'
         f"{_csrf_field(csrf)}{hidden}"
+        + _text_field("name", "Name", shown["name"], 60, "Empty: the default event name")
         + _text_field("genre", "Genre", shown["genre"], 40, "")
         + _text_field("location", "Location", shown["location"], 80, "")
         + labeled_textarea(
@@ -1478,7 +1487,8 @@ def render_edit_event(
             helper="Optional \u00b7 max. 300 characters",
         )
         + '<p class="muted">An empty genre or location goes back to the rules (or stays empty '
-        "on a manual event). A value you enter is kept even when rules change.</p>"
+        "on a manual event). A value you enter is kept even when rules or the default name change. "
+        "If the event has a poster, a new name can make a new one that needs a review.</p>"
         '<div class="actions"><button class="btn" type="submit">Save</button>'
         '<a class="btn g cancel" href="/schedule">Cancel</a></div></form></section>'
     )
@@ -1600,6 +1610,19 @@ def render_schedule_confirm(
     )
 
 
+def _review_hint(changes: list[PendingView]) -> str:
+    count = len({c.uid for c in changes if c.new_review})
+    if not count:
+        return ""
+    events = "1 of the renamed events has a poster" if count == 1 else (
+        f"{count} of the renamed events have a poster"
+    )
+    return (
+        f'<p class="msg err" role="status">{events}. A new name can make a new poster, which '
+        "needs a new review.</p>"
+    )
+
+
 def render_apply(
     changes: list[PendingView], csrf: str, message: ActionResult | None = None
 ) -> str:
@@ -1616,7 +1639,7 @@ def render_apply(
             for c in changes
         )
         body = (
-            f'<p>{_e(texts.APPLY_HEADING)}</p>'
+            f'<p>{_e(texts.APPLY_HEADING)}</p>{_review_hint(changes)}'
             f'<form method="post" action="/schedule/apply">{_csrf_field(csrf)}{items}'
             '<div class="actions">'
             '<button class="btn" type="submit" name="choice" value="all">'

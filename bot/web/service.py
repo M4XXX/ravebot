@@ -993,7 +993,7 @@ class AdminPageService:
         return DiscordEventPreview(
             ok=check.ok,
             problems=list(check.problems),
-            name=fit_text(event.event_id, DISCORD_NAME_LIMIT),
+            name=fit_text(texts.event_name(event), DISCORD_NAME_LIMIT),
             when=when,
             location=fit_text(event.location or NO_LOCATION, DISCORD_LOCATION_LIMIT),
             description=fit_description(check.preview),

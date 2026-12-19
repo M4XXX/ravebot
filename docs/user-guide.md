@@ -418,7 +418,7 @@ Run `/setup` in the channel where you want to set up (admins only). The bot post
    - **First event.** Pick the date of the first scheduled event, for example next Saturday; the next ones follow every interval days. Choose "As soon as the interval allows" to start one interval after the day of setup. The date must be today or later.
    - **Events kept ready** (future scheduled events the bot keeps, 1 to 52).
    - **Default genre** and **Default location** (optional). Scheduled events get them when no rule sets a value.
-   - **Rules** (optional). Add rules such as "every 2nd event: location Hall B", see [7.3](#73-commands) and [7.8](#78-genre-location-notes-and-rules).
+   - **Rules** (optional). Add rules such as "every 2nd event: location Hall B", see [7.3](#73-commands) and [7.8](#78-event-names-genre-location-notes-and-rules).
    - **Time zone** (default `Europe/Berlin`).
 6. **Automatic invites.** Turn invites on or off, how many days before an event the bot starts asking, and the hours it waits between two invites to the same DJ.
 7. **DJ Management channel (optional).** Pick a channel for the lineup of each fully booked event. Use a staff-only channel. Skip it or press **Clear** to keep the feature off. If fully booked events already exist, the wizard asks whether to post all of them or only new ones, see [7.9](#79-dj-management-lineup-message).
@@ -445,8 +445,8 @@ All commands are for admins: the user IDs in `ADMIN_USER_IDS` plus the admins ad
 |---|---|
 | `/setup` | Guided setup; re-run it with **Change settings** to edit settings. Works while idle. |
 | `/config show` | Shows every setting (stored value or default) and the bot status. Works while idle. |
-| `/create event date:<YYYY-MM-DD> [slots] [start] [slot_minutes] [genre] [location] [note]` | Creates an event by hand. `slots`, `start` (`HH:MM`) and `slot_minutes` are optional and default to the setup values, so each event can differ. `genre`, `location` and `note` are optional; rules never apply to hand-created events. Works with scheduling on or off; scheduled events ignore it: it neither counts toward the events kept ready nor moves the schedule. |
-| `/edit event event:<event> [genre] [location] [note] [clear]` | Sets the genre, location or note of an event. `clear` removes one value: a scheduled event then goes back to the rules, a manual event gets an empty field. |
+| `/create event date:<YYYY-MM-DD> [slots] [start] [slot_minutes] [name] [genre] [location] [note]` | Creates an event by hand. `slots`, `start` (`HH:MM`) and `slot_minutes` are optional and default to the setup values, so each event can differ. `name` is optional and defaults to the event name set on the Schedule page. `genre`, `location` and `note` are optional; rules never apply to hand-created events. Works with scheduling on or off; scheduled events ignore it: it neither counts toward the events kept ready nor moves the schedule. |
+| `/edit event event:<event> [name] [genre] [location] [note] [clear]` | Sets the name, genre, location or note of an event. `clear` removes one value: the name goes back to the default name; for the genre and location a scheduled event goes back to the rules, a manual event gets an empty field. |
 | `/schedule show` | Shows the defaults, the rules and the next 10 events with their genre and location (`set by hand` marks hand values). |
 | `/schedule default field:<genre/location> [value]` | Sets the default; no value clears it. |
 | `/schedule rule add field value every start` | Adds a rule: every `every`-th scheduled event (1 to 52), counted from the event picked in `start`, gets the value. |
@@ -591,7 +591,15 @@ Sessions end when the bot restarts; you log in again. Every wrong password is an
 - **Kept for 3 months.** Older entries are deleted automatically. Nothing can be edited or deleted from the page.
 - **Restore:** restoring a backup keeps the history; the restore itself is one entry.
 
-### 7.8 Genre, location, notes and rules
+### 7.8 Event names, genre, location, notes and rules
+
+**Event names.** Every event has a name that people see in lineup posts, posters, Discord events and their pictures, announcements and invites. Admin lists, commands and Notion show it with the date in front (`2026-12-26 Rave Night`), because names can repeat.
+
+- **Default name:** the **Event name** field in the Defaults tile of the Schedule page (up to 60 characters; empty means `Rave Night`). New scheduled events use it, and `/create event` without a name.
+- **Own name** for a special event, collaboration or brand event: **Edit** on the Schedule page, `/edit event name:`, or `/create event name:`. A later change of the default never touches it. Clear the name (`/edit event clear:name` or an empty field) to bring the default back.
+- **Changing the default** does not rename upcoming events by itself: those without their own name are listed in the apply flow below. The page says how many of them have a poster, because a new name can make a new poster that needs a new review.
+- A rename updates the Discord event and the announcements that are out; the lineup follows as for any other change of an event. Bookings stay. Two events on the same day need different names.
+- Rename events in the bot, not in Notion: a changed title in Notion is not applied and shows as a warning.
 
 Every event can have a **genre** (up to 40 characters), a **location** (up to 80 characters, one line) and a **note** (up to 300 characters, line breaks allowed). Values are trimmed; an empty value means none. The lineup shows each of them only when it is set.
 
@@ -672,7 +680,7 @@ The bot can announce events in a Discord channel. There are two kinds, each with
 
 | Placeholder | Content |
 |---|---|
-| `{title}` | event name |
+| `{title}` | event name, without the date |
 | `{date}` | start as a Discord timestamp, full (shown in each reader's time zone) |
 | `{countdown}` | start as a relative Discord timestamp |
 | `{description}`, `{notes}` | the event's notes (empty when none) |

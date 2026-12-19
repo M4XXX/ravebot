@@ -358,7 +358,7 @@ class OutreachService:
 
         embed = LineupUpdateEmbed(event)
         view = OutreachView(ctx=ctx, event=event, discord_user_id=discord_user_id)
-        opener = texts.invite_opener(event.event_id)
+        opener = texts.invite_opener(texts.event_name(event))
 
         # Send DM
         try:

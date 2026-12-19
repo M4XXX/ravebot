@@ -898,7 +898,7 @@ class PosterService:
         return await asyncio.to_thread(
             render_cover,
             background,
-            event.event_id,
+            texts.event_name(event),
             event.genre or "",
             event.location or "",
             inputs.fonts,

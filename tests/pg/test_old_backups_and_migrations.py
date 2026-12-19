@@ -54,13 +54,16 @@ async def _seed(pool, revision: str) -> None:  # noqa: ANN001
         )
         await pool.execute("INSERT INTO config (guild_id, key, value) VALUES (1, 'k', 'v')")
     if revision == EVENTS_FROM:
-        from bot.db.events import EventDraft, insert_event
+        # Plain SQL: the repository writes columns that later migrations add
+        from bot.db.bookings import init_event_slots
 
-        await insert_event(
-            pool,
-            EventDraft("E1", datetime.date(2030, 1, 2), datetime.time(20, 0), 60, 3),
-            uid="u1",
+        await pool.execute(
+            "INSERT INTO events (uid, event_id, date, start, slot_minutes, slot_count,"
+            " location, genre_by_hand, location_by_hand)"
+            " VALUES ('u1', 'E1', $1, '20:00', 60, 3, NULL, false, false)",
+            datetime.date(2030, 1, 2),
         )
+        await init_event_slots(pool, "u1", 3)
 
 
 async def _backups_from_every_revision() -> dict[str, bytes]:

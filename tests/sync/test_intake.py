@@ -315,6 +315,7 @@ async def test_new_event_gets_uid_and_bot_id_pushed(env) -> None:
     assert ("event", uid) in env.store.changed
     assert not any(entity == "slot" for entity, _ in env.store.changed)
     assert env.store.manual == [uid]
+    assert env.store.inserted[0].name_by_hand is True  # "Special" is its own name
 
 
 async def test_new_event_duplicate_id_rejected(env) -> None:

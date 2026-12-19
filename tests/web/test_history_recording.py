@@ -101,7 +101,7 @@ class FakeSchedule:
     async def has_pending(self) -> bool:
         return False
 
-    async def set_defaults(self, genre: str, location: str) -> ActionResult:
+    async def set_defaults(self, name: str, genre: str, location: str) -> ActionResult:
         return self._r()
 
     async def add_rule(self, *args: Any) -> ActionResult:

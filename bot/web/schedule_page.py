@@ -14,13 +14,24 @@ from dataclasses import dataclass
 from typing import Any
 
 from bot.db import events as db_events
+from bot.db import posters as db_posters
 from bot.db import schedule_rules as db_rules
 from bot.guild import home_guild_id
 from bot.results import ActionResult, Change, field_change, settings_change
-from bot.services import schedule_settings
+from bot.services import poster_settings, schedule_settings
+from bot.services.event_names import default_name
 from bot.services.history import read_quietly
 from bot.services.lineup import clean_old_enabled, set_clean_old
-from bot.services.schedule import FIELDS, UNSET, RuleConflict, ScheduleDate
+from bot.services.schedule import (
+    APPLY_FIELDS,
+    FIELDS,
+    UNSET,
+    RuleConflict,
+    ScheduleDate,
+    clean_value,
+    date_label,
+    date_labels,
+)
 from bot.services.schedule_rules import Rule
 from bot.services.schedule_settings import GridSettings, SchedulePlan
 from bot.ui import texts
@@ -67,6 +78,7 @@ class PendingView:
     uid: str
     field: str
     text: str
+    new_review: bool = False  # a rename that makes a new poster, which needs a review
 
 
 def pick_key(uid: str, field: str) -> str:
@@ -75,7 +87,7 @@ def pick_key(uid: str, field: str) -> str:
 
 def parse_pick(raw: str) -> tuple[str, str] | None:
     uid, _, field = raw.rpartition(":")
-    return (uid, field) if uid and field in FIELDS else None
+    return (uid, field) if uid and field in APPLY_FIELDS else None
 
 
 def _grid_key(grid: GridSettings | None) -> str:
@@ -191,11 +203,11 @@ class SchedulePageService:
 
     async def _labels(self, guild_id: int) -> tuple[list[ScheduleDate], dict[datetime.date, str]]:
         dates = await self._service.upcoming_dates(guild_id, ANCHORS)
-        return dates, {d.date: d.label for d in dates}
+        return dates, date_labels(dates)
 
     @staticmethod
     def _label(labels: dict[datetime.date, str], day: datetime.date) -> str:
-        return labels.get(day) or texts.schedule_date_label(texts.PROJECTED_EVENT_NAME, day)
+        return date_label(labels, day)
 
     async def overview(self) -> ScheduleOverview | None:
         guild_id = self._guild_id()
@@ -207,7 +219,7 @@ class SchedulePageService:
         grid = await schedule_settings.load_grid(db, guild_id)
         dates, labels = await self._labels(guild_id)
         rules = await db_rules.list_rules(db, guild_id)
-        defaults = {}
+        defaults = {"name": await default_name(db, guild_id)}
         for field in FIELDS:
             value = await db_rules.get_default(db, guild_id, field)
             if value:
@@ -336,12 +348,16 @@ class SchedulePageService:
 
     # --- defaults ---
 
-    async def set_defaults(self, genre: str, location: str) -> ActionResult:
+    async def set_defaults(self, name: str, genre: str, location: str) -> ActionResult:
         guild_id = self._guild_id()
         if guild_id is None:
             return ActionResult(False, NOT_READY)
         before = await read_quietly(lambda: self._defaults(guild_id))
         try:
+            # All are checked before the first is stored
+            for field, value in (("name", name), ("genre", genre), ("location", location)):
+                clean_value(field, value)
+            await self._service.set_default(guild_id, "name", name)
             await self._service.set_default(guild_id, "genre", genre)
             await self._service.set_default(guild_id, "location", location)
         except ValueError as exc:
@@ -354,13 +370,17 @@ class SchedulePageService:
             change: Change | None = Change("changed the defaults")
         else:
             change = settings_change(
-                (f"the default {field}", before[field], after[field]) for field in FIELDS
+                (f"the default {label}", before[field], after[field])
+                for field, label in (
+                    ("name", "event name"), ("genre", "genre"), ("location", "location")
+                )
             )
         return ActionResult(True, "The defaults are saved.", change=change)
 
     async def _defaults(self, guild_id: int) -> dict[str, str | None]:
         db = self._ctx.db
-        return {field: await db_rules.get_default(db, guild_id, field) for field in FIELDS}
+        defaults = {field: await db_rules.get_default(db, guild_id, field) for field in FIELDS}
+        return {"name": await default_name(db, guild_id), **defaults}
 
     # --- rules ---
 
@@ -502,6 +522,7 @@ class SchedulePageService:
     async def set_event(
         self,
         uid: str,
+        name: str,
         genre: str,
         location: str,
         note: str,
@@ -518,6 +539,7 @@ class SchedulePageService:
             if stored is None:
                 return ActionResult(False, NO_EVENT)
             before = original or {
+                "name": texts.event_name(stored),
                 "genre": stored.genre or "",
                 "location": stored.location or "",
                 "note": stored.notes or "",
@@ -525,6 +547,7 @@ class SchedulePageService:
             event = await self._service.set_event_values(
                 guild_id,
                 uid,
+                name=_changed(name, before["name"]),
                 genre=_changed(genre, before["genre"]),
                 location=_changed(location, before["location"]),
                 note=_changed(note, before["note"]),
@@ -538,6 +561,7 @@ class SchedulePageService:
             return ActionResult(False, SAVE_FAILED)
         change = field_change(
             [
+                ("name", texts.event_name(stored), texts.event_name(event)),
                 ("genre", stored.genre or "", event.genre or ""),
                 ("location", stored.location or "", event.location or ""),
                 ("note", stored.notes or "", event.notes or ""),
@@ -552,12 +576,29 @@ class SchedulePageService:
         guild_id = self._guild_id()
         if guild_id is None:
             return []
+        changes = await self._service.pending_changes(guild_id)
+        renamed = {p.event.page_id for p in changes if p.field == "name"}
+        posters = await self._with_poster(guild_id, renamed)
         return [
             PendingView(
-                p.event.page_id, p.field, texts.change_text(p.event, p.field, p.old, p.new)
+                p.event.page_id, p.field, texts.change_text(p.event, p.field, p.old, p.new),
+                p.field == "name" and p.event.page_id in posters,
             )
-            for p in await self._service.pending_changes(guild_id)
+            for p in changes
         ]
+
+    async def _with_poster(self, guild_id: int, uids: set[str]) -> set[str]:
+        """Those of the events that have a poster, while posters are on."""
+        if not uids:
+            return set()
+        db = self._ctx.db
+        try:
+            if not (await poster_settings.load(db, guild_id, False)).enabled:
+                return set()
+            return {u for u in uids if await db_posters.latest_poster(db, u) is not None}
+        except Exception:
+            logger.warning("Could not read the posters of renamed events", exc_info=True)
+            return set()
 
     async def apply(self, choice: str, picks: list[str], shown: list[str]) -> ActionResult:
         """`all`: the changes that were shown; `selected`: the picked ones; `keep`: none."""

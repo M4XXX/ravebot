@@ -23,6 +23,7 @@ __all__ = [
     "EventDraft",
     "SlotsBookedError",
     "edit_event",
+    "date_taken",
     "event_id_exists",
     "get_event",
     "insert_event",
@@ -62,12 +63,13 @@ class EventDraft:
     location: str | None = None
     genre_by_hand: bool = False
     location_by_hand: bool = False
+    name_by_hand: bool = False
 
 
 _FIELDS = tuple(f.name for f in dataclasses.fields(EventDraft))
 _COLUMNS = (
     "uid, event_id, date, start, slot_minutes, slot_count, status, genre, notes, "
-    "location, genre_by_hand, location_by_hand"
+    "location, genre_by_hand, location_by_hand, name_by_hand"
 )
 
 
@@ -104,6 +106,7 @@ def _event(row: asyncpg.Record, slots: tuple[SlotInfo, ...]) -> EventInfo:
         location=row["location"],
         genre_by_hand=row["genre_by_hand"],
         location_by_hand=row["location_by_hand"],
+        name_by_hand=row["name_by_hand"],
     )
 
 
@@ -174,8 +177,8 @@ async def _insert(db: Executor, draft: EventDraft, uid: str) -> None:
             """
             INSERT INTO events
                 (uid, event_id, date, start, slot_minutes, slot_count, status, genre, notes,
-                 location, genre_by_hand, location_by_hand)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 location, genre_by_hand, location_by_hand, name_by_hand)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             """,
             uid,
             draft.event_id,
@@ -189,6 +192,7 @@ async def _insert(db: Executor, draft: EventDraft, uid: str) -> None:
             draft.location,
             draft.genre_by_hand,
             draft.location_by_hand,
+            draft.name_by_hand,
         )
     except asyncpg.UniqueViolationError as exc:
         raise DuplicateEventError(draft.event_id) from exc
@@ -220,11 +224,14 @@ async def insert_event(
         location=draft.location,
         genre_by_hand=draft.genre_by_hand,
         location_by_hand=draft.location_by_hand,
+        name_by_hand=draft.name_by_hand,
     )
 
 
 async def update_event(db: Executor, uid: str, **fields: object) -> bool:
-    """Update the given EventDraft fields; True when the event exists."""
+    """Update the given EventDraft fields; True when the event exists.
+
+    DuplicateEventError when another event has the new event_id."""
     unknown = set(fields) - set(_FIELDS)
     if unknown:
         raise ValueError(f"Unknown event field(s): {', '.join(sorted(unknown))}")
@@ -237,9 +244,12 @@ async def update_event(db: Executor, uid: str, **fields: object) -> bool:
     for name, value in fields.items():
         values.append(_format_start(value) if name == "start" else value)  # type: ignore[arg-type]
         sets.append(f"{name} = ${len(values)}")
-    result = await db.execute(
-        f"UPDATE events SET {', '.join(sets)}, updated_at = now() WHERE uid = $1", *values
-    )
+    try:
+        result = await db.execute(
+            f"UPDATE events SET {', '.join(sets)}, updated_at = now() WHERE uid = $1", *values
+        )
+    except asyncpg.UniqueViolationError as exc:
+        raise DuplicateEventError(str(fields.get("event_id"))) from exc
     return result.endswith(" 1")
 
 
@@ -252,6 +262,13 @@ async def set_event_status(db: Executor, uid: str, status: str | None) -> None:
 async def event_id_exists(db: Executor, event_id: str) -> bool:
     return bool(
         await db.fetchval("SELECT EXISTS (SELECT 1 FROM events WHERE event_id = $1)", event_id)
+    )
+
+
+async def date_taken(db: Executor, day: datetime.date) -> bool:
+    """True when any event, whatever its name or status, is on this date."""
+    return bool(
+        await db.fetchval("SELECT EXISTS (SELECT 1 FROM events WHERE date = $1)", day)
     )
 
 

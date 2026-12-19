@@ -261,7 +261,7 @@ The landing page shows the server, a checklist of the bot's permissions and a ti
 
 - **Admins:** add admins by Discord user ID, remove them again, see who can use the commands. Each added admin has an **Edit** button with one switch per command (owners can always do everything); a **Default rights** tile covers admins without custom rights.
 - **DJs:** search the list, add, edit and remove DJs, also guests without Discord, with logo upload. Enter either a Discord user ID or the unique Discord user name (never both); **Check** asks Discord whether the member is on the server. A name that is not on the server is saved as a guest and linked automatically when that member joins. Live previews show the DJ on the poster and in the lineup post.
-- **Schedule:** switch scheduled events on or off, change the interval, the first date (date picker) and the number of future events (a new interval or first date shows its effects and rule conflicts first, with a choice per conflict or *Resolve all: keep the earlier rule*), set the default genre and location, add, edit and remove rules, edit genre, location and note of upcoming events, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
+- **Schedule:** switch scheduled events on or off, change the interval, the first date (date picker) and the number of future events (a new interval or first date shows its effects and rule conflicts first, with a choice per conflict or *Resolve all: keep the earlier rule*), set the default event name, genre and location, add, edit and remove rules, edit name, genre, location and note of upcoming events, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
 - **Event overview:** all upcoming events in one table (date, event, status, genre, location, one column per slot with its time, notes), hand-made events in a second table. Click an open slot to book a DJ from a searchable list, a DJ name to see the DJ's bookings and cancel the booking, or the status to cancel the whole event like `/cancel event`. **Show past events** and **Soonest first** / **Latest first** are remembered in the browser; past events are read only.
 - **Booking rules:** the slot limit per DJ and the cancellation cutoff, each with an on/off switch.
 - **Announcements:** channel and on/off switches, then a page each for the general announcement (posting rules and template) and the start announcement (template), with a check and preview before saving.
@@ -283,7 +283,7 @@ All admin commands work on the server only (not in DMs).
 |---|---|---|
 | `/setup` | Admin | Guided setup; run it again to change settings |
 | `/config show` | Admin | Show all settings and the bot status |
-| `/create event` | Admin | Create an event for a date, optionally with genre, location and note |
+| `/create event` | Admin | Create an event for a date, optionally with its own name, genre, location and note |
 | `/edit event` | Admin | Set or clear the genre, location and note of an event |
 | `/schedule show`, `/schedule default`, `/schedule apply` | Admin | Show defaults, rules and next events; set a default genre or location; review rule changes for upcoming events |
 | `/schedule rule add`, `/schedule rule edit`, `/schedule rule remove` | Admin | Manage rules that set the genre or location of every n-th scheduled event |
