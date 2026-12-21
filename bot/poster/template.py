@@ -49,6 +49,7 @@ MIN_BOX = 20
 MAX_DARKEN = 90
 MAX_TWO_COLUMN_ABOVE = 100
 MIN_LOGO_SCALE, MAX_LOGO_SCALE = 50, 200
+MIN_LOGO_WIDTH, MAX_LOGO_WIDTH = 10, 60
 MAX_FROST_BLUR = 40
 MIN_FROST_TONE, MAX_FROST_TONE = -100, 100
 
@@ -118,7 +119,8 @@ class LineupStyle:
     time_run: int = 1
     genre_follows_time: bool = False
     logo_scale: int = 100  # percent of the normal DJ logo size
-    wide_logos: bool = False  # wide logos may use the free width of their row
+    wide_logos: bool = False  # balanced logos: same area, one centre line, no margins
+    logo_max_width: int = 35  # percent of the row width, with wide_logos
 
 
 @dataclass(frozen=True)
@@ -172,7 +174,7 @@ _OPTIONAL_KEYS = {
     ),
     LineupStyle: (
         "detail_above", "parts", "time_colors", "time_run", "genre_follows_time",
-        "logo_scale", "wide_logos",
+        "logo_scale", "wide_logos", "logo_max_width",
     ),
     Template: ("ratio",),
 }
@@ -372,6 +374,10 @@ def _validate_lineup(style: LineupStyle) -> None:
     _require(
         MIN_LOGO_SCALE <= style.logo_scale <= MAX_LOGO_SCALE,
         f"Logo size must be {MIN_LOGO_SCALE} to {MAX_LOGO_SCALE} percent.",
+    )
+    _require(
+        MIN_LOGO_WIDTH <= style.logo_max_width <= MAX_LOGO_WIDTH,
+        f"Largest logo width must be {MIN_LOGO_WIDTH} to {MAX_LOGO_WIDTH} percent.",
     )
     _require(1 <= style.time_run <= MAX_TIME_RUN, f"Time run must be 1 to {MAX_TIME_RUN}.")
     _require(

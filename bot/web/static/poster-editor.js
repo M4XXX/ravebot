@@ -12,6 +12,8 @@
   var RATIOS = { "9:16": 1920, "2:3": 1620, "5:7": 1512, "3:4": 1440, "4:5": 1350 }; // height
   var MIN_LOGO_SCALE = 50;
   var MAX_LOGO_SCALE = 200;
+  var MIN_LOGO_WIDTH = 10;
+  var MAX_LOGO_WIDTH = 60;
   var MIN_BOX = 20;
   var MIN_SIZE = 8;
   var MAX_SIZE = 300;
@@ -1154,12 +1156,21 @@
         style.logo_scale = v;
         return v;
       }));
-    field("Wide logos use free width", checkbox(style.wide_logos, function (v) {
+    field("Balance logo sizes", checkbox(style.wide_logos, function (v) {
       style.wide_logos = v;
+      drawProps();
     }));
+    if (style.wide_logos) {
+      field("Largest logo width (%)", numberInput(style.logo_max_width, MIN_LOGO_WIDTH,
+        MAX_LOGO_WIDTH, function (v) {
+          style.logo_max_width = v;
+          return v;
+        }));
+    }
     props.appendChild(node("p", { "class": "muted" },
       "Bigger logos never touch the row above or below, so with many DJs they grow only a "
-      + "little. Wide logos grow sideways up to the text."));
+      + "little. Balanced logos cover about the same area, are centred on each other and lose "
+      + "their transparent margins."));
     field("Two columns above (DJs)", numberInput(style.two_column_above, 1,
       MAX_TWO_COLUMN_ABOVE, function (v) {
         style.two_column_above = v;

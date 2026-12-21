@@ -36,10 +36,17 @@ def fonts() -> FontLibrary:
     return FontLibrary()
 
 
-def _logo(width: int, height: int) -> bytes:
+def _logo(width: int, height: int, margin: int = 0, color=RED) -> bytes:
+    """A filled box, with a transparent margin on the left and top."""
     out = io.BytesIO()
-    Image.new("RGB", (width, height), RED).save(out, "PNG")
+    image = Image.new("RGBA", (width + margin, height + margin))
+    image.paste(color, (margin, margin, width + margin, height + margin))
+    image.save(out, "PNG")
     return out.getvalue()
+
+
+def _area(box: tuple[int, int, int, int]) -> int:
+    return (box[2] - box[0]) * (box[3] - box[1])
 
 
 def _template(**style) -> Template:
@@ -120,23 +127,63 @@ def test_bigger_and_smaller_logos_are_drawn(fonts, parts) -> None:
 
 
 @pytest.mark.parametrize("parts", [(), PARTS])
-def test_wide_logo_grows_sideways_only(fonts, parts) -> None:
+def test_wide_logo_gets_the_area_of_a_square_one(fonts, parts) -> None:
     logo = [_logo(300, 100)]
     square = _red_box(_template(parts=parts), fonts, [_logo(100, 100)])
     off = _red_box(_template(parts=parts), fonts, logo)
-    on = _red_box(_template(parts=parts, wide_logos=True), fonts, logo)
+    on = _red_box(_template(parts=parts, wide_logos=True, logo_max_width=60), fonts, logo)
     assert on[2] - on[0] > off[2] - off[0]
-    assert on[3] - on[1] > off[3] - off[1]
-    assert on[3] - on[1] <= square[3] - square[1]
+    assert off[3] - off[1] < on[3] - on[1] < square[3] - square[1]
+    assert _area(on) == pytest.approx(_area(square), rel=0.03)
 
 
 @pytest.mark.parametrize("parts", [(), PARTS])
-@pytest.mark.parametrize("size", [(100, 100), (50, 100)])
-def test_square_and_tall_logos_do_not_change(fonts, parts, size) -> None:
-    logo = [_logo(*size)]
+def test_square_logos_do_not_change(fonts, parts) -> None:
+    logo = [_logo(100, 100)]
     assert _red_box(_template(parts=parts), fonts, logo) == _red_box(
         _template(parts=parts, wide_logos=True), fonts, logo
     )
+
+
+@pytest.mark.parametrize("parts", [(), PARTS])
+def test_transparent_margins_do_not_count(fonts, parts) -> None:
+    t = _template(parts=parts, wide_logos=True)
+    assert _red_box(t, fonts, [_logo(300, 100, margin=80)]) == _red_box(
+        t, fonts, [_logo(300, 100)]
+    )
+
+
+def test_an_invisible_logo_is_skipped(fonts) -> None:
+    out = io.BytesIO()
+    Image.new("RGBA", (50, 50)).save(out, "PNG")
+    assert _red_box(_template(wide_logos=True), fonts, [out.getvalue()]) is None
+
+
+@pytest.mark.parametrize("parts", [(), PARTS])
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_logos_share_one_centre_line(fonts, parts, side) -> None:
+    t = _template(parts=parts, wide_logos=True, logo_side=side)
+    shapes = [_logo(400, 100), _logo(100, 100), _logo(60, 100)]
+    centres = []
+    for index, logo in enumerate(shapes):
+        # The others stay in the picture (green) and take part in the alignment.
+        logos: list[bytes | None] = [_logo(400, 100, color=(0, 255, 0))] * 3
+        logos[index] = logo
+        left, _, right, _ = _red_box(t, fonts, logos)
+        centres.append((left + right) / 2)
+        if index == 0 and not parts:
+            row = lineup_layout(3, _lineup(t), t.lineup).rows[0]
+            assert (left == row.x) if side == "left" else (right == row.x + row.w)
+    assert max(centres) - min(centres) <= 1
+
+
+@pytest.mark.parametrize("parts", [(), PARTS])
+def test_the_largest_width_limits_wide_logos(fonts, parts) -> None:
+    for percent in (10, 20, 30):
+        t = _template(parts=parts, wide_logos=True, logo_scale=200, logo_max_width=percent)
+        left, _, right, _ = _red_box(t, fonts, [_logo(1000, 100)])
+        row_w = lineup_layout(1, _lineup(t), t.lineup).rows[0].w
+        assert right - left == pytest.approx(row_w * percent / 100, abs=2)
 
 
 @pytest.mark.parametrize("parts", [(), PARTS, tuple(
@@ -158,7 +205,7 @@ def test_wide_logo_stays_in_its_row(fonts, parts, count) -> None:
 
 @pytest.mark.parametrize("parts", [(), PARTS])
 def test_a_longer_name_leaves_less_room(fonts, parts) -> None:
-    t = _template(parts=parts, wide_logos=True)
+    t = _template(parts=parts, wide_logos=True, logo_scale=200, logo_max_width=60)
     logo = [_logo(1000, 100)]
     short = _red_box(t, fonts, logo, "DJ")
     long = _red_box(t, fonts, logo, "A long DJ name here")
@@ -218,9 +265,11 @@ def test_a_box_below_a_shorter_poster_is_refused() -> None:
 def test_defaults_are_not_stored_so_digests_hold(fonts) -> None:
     stored = json.loads(to_json(default_template()))
     assert "ratio" not in stored
-    assert not {"logo_scale", "wide_logos"} & stored["lineup"].keys()
+    assert not {"logo_scale", "wide_logos", "logo_max_width"} & stored["lineup"].keys()
     t = default_template()
-    changed = replace(t, lineup=replace(t.lineup, logo_scale=150, wide_logos=True))
+    changed = replace(t, lineup=replace(
+        t.lineup, logo_scale=150, wide_logos=True, logo_max_width=50
+    ))
     assert from_json(to_json(changed)) == changed
     data = sample_data(2, t)
     assert input_digest(data, t, {}, fonts) != input_digest(data, changed, {}, fonts)
@@ -228,7 +277,8 @@ def test_defaults_are_not_stored_so_digests_hold(fonts) -> None:
 
 @pytest.mark.parametrize("change", [
     {"ratio": "16:9"}, {"lineup": {"logo_scale": 49}}, {"lineup": {"logo_scale": 201}},
-    {"lineup": {"wide_logos": 1}},
+    {"lineup": {"wide_logos": 1}}, {"lineup": {"logo_max_width": 9}},
+    {"lineup": {"logo_max_width": 61}},
 ])
 def test_invalid_values_are_refused(change) -> None:
     data = json.loads(to_json(default_template()))

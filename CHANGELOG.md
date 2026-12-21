@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Poster template: **Wide logos use free width** is now **Balance logo sizes**: all DJ logos cover about the same area, are centred on each other and lose their transparent margins. New: **Largest logo width (%)** (10 to 60, default 35). Templates with the old option on use the new look
+
 ### Fixed
 
 - DJ names, VRChat names and stream links: control, invisible and text direction characters are removed before saving. They could make a name display as another one, and some made the save fail (DM conversation, admin page, `/dj` commands, DJ import, Notion)
