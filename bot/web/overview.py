@@ -47,6 +47,7 @@ class Tile:
     href: str
     status: str
     dot: str | None  # "on" | "off" | "warn" | None
+    more: tuple[tuple[str, str | None], ...] = ()  # further (status, dot) rows
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,8 @@ class OverviewFacts:
     djs: int | None = None
     next_event: datetime.date | None = None
     rules: BookingRules | None = None
-    announcements_on: bool | None = None
+    general_announcements_on: bool | None = None
+    start_announcements_on: bool | None = None
     poster_on: bool | None = None
     discord_events_on: bool | None = None
     history_count: int | None = None
@@ -208,7 +210,8 @@ async def gather_facts(ctx: Any, bot: Any, dj_count: int | None) -> OverviewFact
         djs=dj_count,
         next_event=events[0].date if events else None,
         rules=await current_rules(db, bot),
-        announcements_on=announce.general_enabled or announce.start_enabled,
+        general_announcements_on=announce.general_enabled,
+        start_announcements_on=announce.start_enabled,
         poster_on=poster.enabled,
         discord_events_on=discord_events.enabled,
         history_count=history_count,
@@ -282,6 +285,18 @@ def _switch(on: bool | None) -> tuple[str, str | None]:
     return ("On", "on") if on else ("Off", "off")
 
 
+def _announcements_tile(facts: OverviewFacts) -> Tile:
+    """One row per announcement kind, each with its own dot."""
+    rows = []
+    for label, on in (
+        ("General announcements", facts.general_announcements_on),
+        ("Start announcements", facts.start_announcements_on),
+    ):
+        status, dot = _switch(on)
+        rows.append((f"{label}: {status.lower()}" if status else "", dot))
+    return Tile("Announcements", "/announcements", *rows[0], more=(rows[1],))
+
+
 def _dj_apply_tile(facts: OverviewFacts) -> Tile:
     on = facts.dj_apply_on
     if on is None:
@@ -313,7 +328,6 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
         schedule = "No upcoming event"
     else:
         schedule = f"Next event {facts.next_event.strftime('%a %d.%m.%Y')}"
-    ann, ann_dot = _switch(facts.announcements_on)
     post, post_dot = _switch(facts.poster_on)
     de, de_dot = _switch(facts.discord_events_on)
     tiles = [
@@ -322,7 +336,7 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
         Tile("Schedule", "/schedule", schedule, None),
         Tile("Event overview", "/events", schedule, None),
         Tile("Booking rules", "/booking-rules", _rules_text(facts.rules), None),
-        Tile("Announcements", "/announcements", ann, ann_dot),
+        _announcements_tile(facts),
         Tile("Discord events", "/discord-events", de, de_dot),
         Tile("Poster", "/poster", post, post_dot),
         _dj_apply_tile(facts),
@@ -349,11 +363,14 @@ def _permission_html(perm: Permission) -> str:
 
 
 def _tile_html(tile: Tile) -> str:
-    extra = "" if tile.dot in (None, "on") else f" {tile.dot}"
-    dot = f'<span class="dot{extra}"></span>' if tile.dot else ""
+    rows = ""
+    for status, dot in ((tile.status, tile.dot), *tile.more):
+        extra = "" if dot in (None, "on") else f" {dot}"
+        mark = f'<span class="dot{extra}"></span>' if dot else ""
+        rows += f'<div class="s">{mark}{_e(status)}</div>'
     return (
         f'<a class="tile" href="{_e(tile.href)}"><div class="t">{_e(tile.title)} <i>→</i></div>'
-        f'<div class="s">{dot}{_e(tile.status)}</div></a>'
+        f"{rows}</a>"
     )
 
 

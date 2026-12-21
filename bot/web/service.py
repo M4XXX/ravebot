@@ -1124,7 +1124,7 @@ class AdminPageService:
         return channel_id
 
     async def save_dj_applications(self, raw: dict[str, str]) -> ActionResult:
-        """The page form: the keys ``enabled`` and ``review`` present mean on."""
+        """The page form: the keys ``enabled``, ``review`` and ``text`` present mean on."""
         target = self._ann_target()
         guild = home_guild(self._bot)
         if target is None or guild is None:
@@ -1135,7 +1135,7 @@ class AdminPageService:
             channel = self._check_apply_channel(raw.get("channel") or "", current.channel_id)
             if isinstance(channel, str):
                 return ActionResult(False, channel)
-            wanted, review = "enabled" in raw, "review" in raw
+            wanted, review, text = "enabled" in raw, "review" in raw, "text" in raw
             missing = await dj_apply_missing(db, guild, channel, review) if wanted else []
             # Only the flip from off to on is refused; the other values are saved anyway.
             refused = wanted and not current.enabled and bool(missing)
@@ -1144,6 +1144,8 @@ class AdminPageService:
                 await dj_apply_settings.set_channel(db, guild_id, channel)
             if review != current.review:
                 await dj_apply_settings.set_review(db, guild_id, review)
+            if text != current.text:
+                await dj_apply_settings.set_text(db, guild_id, text)
             if enabled != current.enabled:
                 await dj_apply_settings.set_enabled(db, guild_id, enabled)
         except Exception:
@@ -1156,6 +1158,7 @@ class AdminPageService:
             ("the DJ application channel", channel_text(guild, current.channel_id),
              channel_text(guild, channel)),
             ("the DJ application review", current.review, review),
+            ("the DJ application text", current.text, text),
         ])
         if refused:
             return ActionResult(False, dja_still_off(missing), change=change)

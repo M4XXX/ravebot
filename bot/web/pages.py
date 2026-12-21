@@ -256,6 +256,7 @@ transform:translateY(-1px);outline:none}
 font-weight:600;display:flex;justify-content:space-between}
 .tile .t i{font-style:normal;opacity:.6}
 .tile .s{margin-top:6px;font-size:12.5px;opacity:.75}
+.tile .s+.s{margin-top:3px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#4cd9a0;
 margin-right:6px;vertical-align:middle}
 .dot.off{background:#ffffff55}.dot.warn{background:#ffb86b}

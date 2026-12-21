@@ -17,7 +17,9 @@ STARTUP_ADMIN_DM = "RaveBot is not set up yet. Run /setup in the channel where y
 NOT_YOUR_MENU = "This menu belongs to someone else."
 
 
-async def _reply(interaction: disnake.MessageInteraction, text: str) -> None:
+async def _reply(
+    interaction: disnake.MessageInteraction | disnake.ModalInteraction, text: str
+) -> None:
     try:
         if interaction.response.is_done():
             await interaction.followup.send(text, ephemeral=True)

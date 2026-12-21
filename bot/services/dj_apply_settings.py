@@ -8,6 +8,7 @@ from bot.db import config
 ENABLED_KEY = "dj_apply_enabled"
 CHANNEL_KEY = "dj_apply_channel"
 REVIEW_KEY = "dj_apply_review"
+TEXT_KEY = "dj_apply_text"
 MESSAGE_KEY = "dj_apply_message"
 
 REVIEW_RIGHT = "button:dj-application-review"
@@ -20,6 +21,37 @@ class DjApplySettings:
     channel_id: int | None
     review: bool  # an admin accepts or declines; off means the role is given at once
     message: tuple[int, int] | None  # (channel id, message id) of the apply message
+    text: bool = False  # the applicant fills in a popup first (only used with review)
+
+
+@dataclass(frozen=True)
+class ApplyQuestion:
+    """One field of the application popup (Discord: label 45, hint 100 characters).
+
+    ``max_length`` stays at or below 500, so an escaped answer fits an embed field
+    (1024 characters)."""
+
+    key: str
+    label: str
+    hint: str
+    max_length: int
+    long: bool
+
+
+QUESTIONS = (
+    ApplyQuestion(
+        "about", "About you", "Who are you, and why do you want to play here?", 500, True
+    ),
+    ApplyQuestion("genres", "Genres", "Which genres do you play?", 200, False),
+    ApplyQuestion(
+        "experience", "Experience", "How long have you been a DJ, and where have you played?",
+        500, True,
+    ),
+    ApplyQuestion(
+        "style", "Live or presets", "Do you mix live, or do you play prepared (preset) sets?",
+        200, False,
+    ),
+)
 
 
 def _flag(raw: str | None, default: bool) -> bool:
@@ -45,6 +77,7 @@ async def load(db: asyncpg.Pool, guild_id: int) -> DjApplySettings:
         channel_id=_int(await config.get_value(db, guild_id, CHANNEL_KEY)),
         review=_flag(await config.get_value(db, guild_id, REVIEW_KEY), True),
         message=_message(await config.get_value(db, guild_id, MESSAGE_KEY)),
+        text=_flag(await config.get_value(db, guild_id, TEXT_KEY), False),
     )
 
 
@@ -61,6 +94,10 @@ async def set_channel(db: asyncpg.Pool, guild_id: int, channel_id: int | None) -
 
 async def set_review(db: asyncpg.Pool, guild_id: int, on: bool) -> None:
     await config.set_value(db, guild_id, REVIEW_KEY, "true" if on else "false")
+
+
+async def set_text(db: asyncpg.Pool, guild_id: int, on: bool) -> None:
+    await config.set_value(db, guild_id, TEXT_KEY, "true" if on else "false")
 
 
 async def set_message(db: asyncpg.Pool, guild_id: int, channel_id: int, message_id: int) -> None:

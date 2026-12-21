@@ -82,3 +82,12 @@ async def test_the_index_rejects_a_second_active_row(pool) -> None:
         await pool.execute(
             "INSERT INTO dj_applications (guild_id, user_id, status) VALUES (1, 3, 'bogus')"
         )
+
+
+async def test_answers_are_stored_with_the_application(pool) -> None:
+    answers = {"about": "Zeile 1\n\"Zitat\" \U0001f3a7", "genres": "Techno"}
+    app, _ = await d.open_application(pool, G, U, answers)
+    assert app.answers == answers
+    assert (await d.list_open(pool, G))[0].answers == answers
+    plain, _ = await d.open_application(pool, G, U + 1)
+    assert plain.answers == {}

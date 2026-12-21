@@ -47,6 +47,10 @@ def _settings_card(data: DjApplicationsPageData, csrf: str) -> str:
         + _switch_row("review", "Require admin review", current.review)
         + '<p class="muted">On: an admin accepts or declines in the DJ management channel. '
         "Off: the DJ role is given at once.</p>"
+        + _switch_row("text", "Require application text from DJ", current.text)
+        + '<p class="muted">On: Apply as DJ opens a form (about you, genres, experience, live '
+        "or presets). The answers are shown with the application in the DJ management channel. "
+        "Used only while admin review is on.</p>"
         f"{_status_lines(data)}"
         f'<p class="kv">{_e(str(data.open_count))} open</p>'
         '<div class="actions"><button class="btn" type="submit">Save</button></div>'

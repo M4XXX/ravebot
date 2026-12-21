@@ -6,7 +6,7 @@ import pytest
 
 from bot.services.dj_apply_settings import CLEAR_RIGHT, REVIEW_RIGHT
 from bot.ui import texts
-from bot.ui.dj_apply import ApplicationReviewView, ApplyView, ClearDeclineView
+from bot.ui.dj_apply import ApplicationReviewView, ApplyModal, ApplyView, ClearDeclineView
 from tests.conftest import make_real_ctx
 
 ADMIN = 111
@@ -19,6 +19,7 @@ def _ctx():
     ctx.maintenance = None
     ctx.dj_application_service = MagicMock()
     ctx.dj_application_service.apply = AsyncMock(return_value="applied")
+    ctx.dj_application_service.wants_text = AsyncMock(return_value=False)
     ctx.dj_application_service.decide = AsyncMock(return_value="decided")
     ctx.dj_application_service.clear = AsyncMock(return_value="cleared")
     return ctx
@@ -32,6 +33,7 @@ def _inter(author_id=ADMIN, member=True):
     inter.response.is_done = MagicMock(return_value=False)
     inter.response.send_message = AsyncMock()
     inter.response.defer = AsyncMock()
+    inter.response.send_modal = AsyncMock()
     inter.followup.send = AsyncMock()
     return inter
 
@@ -169,3 +171,49 @@ async def test_review_failure_answers_with_the_failed_text() -> None:
     inter = _inter(ADMIN)
     await _button(ApplicationReviewView(ctx), "djapply:accept").callback(inter)
     inter.followup.send.assert_awaited_once_with(texts.DJ_APPLY_FAILED, ephemeral=True)
+
+
+# --- the application form --------------------------------------------------------------
+
+
+async def test_apply_opens_the_form_before_any_other_answer() -> None:
+    ctx = _ctx()
+    ctx.dj_application_service.wants_text.return_value = True
+    inter = _inter(USER)
+    await _button(ApplyView(ctx), "djapply:apply").callback(inter)
+    modal = inter.response.send_modal.await_args.args[0]
+    assert isinstance(modal, ApplyModal)
+    inter.response.defer.assert_not_awaited()
+    ctx.dj_application_service.apply.assert_not_awaited()
+
+
+async def test_the_form_respects_the_discord_limits() -> None:
+    data = ApplyModal(_ctx()).to_components()
+    assert len(data["title"]) <= 45 and len(data["components"]) == 5
+    labels = data["components"][1:]
+    assert [c["component"]["custom_id"] for c in labels] == [
+        "about", "genres", "experience", "style"
+    ]
+    for label in labels:
+        assert len(label["label"]) <= 45 and len(label["description"]) <= 100
+        assert label["component"]["required"] is True
+        assert label["component"]["max_length"] <= 500
+
+
+async def test_submitting_the_form_applies_with_the_answers() -> None:
+    ctx = _ctx()
+    inter = _inter(USER)
+    inter.text_values = {"about": "a", "genres": "b", "experience": "c", "style": "d"}
+    await ApplyModal(ctx).callback(inter)
+    ctx.dj_application_service.apply.assert_awaited_once_with(inter.author, inter.text_values)
+    inter.followup.send.assert_awaited_once_with("applied", ephemeral=True)
+
+
+async def test_the_form_is_refused_in_maintenance_and_for_non_members() -> None:
+    ctx = _ctx()
+    inter = _inter(USER, member=False)
+    inter.text_values = {}
+    await ApplyModal(ctx).callback(inter)
+    ctx.maintenance = "restore"
+    await ApplyModal(ctx).callback(_inter(USER))
+    ctx.dj_application_service.apply.assert_not_awaited()

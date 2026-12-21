@@ -793,13 +793,15 @@ Members can apply for the DJ role with a button. It is off by default.
 
 **Needs.** The DJ role (setup step 4, Roles), an application channel and, while review is on, the DJ management channel (setup step 7). Without them the switch stays off and the setup step and the admin page say what is missing. The bot also needs to send messages in the application channel.
 
-**Switch.** Turn it on in the optional **DJ applications** step of `/setup` or on the **DJ applications** page of the [admin page](#77-the-admin-page) (`/dj-applications`, tile **DJ applications**): the switch, the application channel, **Require admin review**, the number of open applications and the list of declined applicants, each with a **Clear** button.
+**Switch.** Turn it on in the optional **DJ applications** step of `/setup` or on the **DJ applications** page of the [admin page](#77-the-admin-page) (`/dj-applications`, tile **DJ applications**): the switch, the application channel, **Require admin review**, **Require application text from DJ**, the number of open applications and the list of declined applicants, each with a **Clear** button.
 
 **Saving.** If you turn the switch on while a required setting is missing, the page still saves the channel and the review switch, keeps the feature off and names what is missing. If the feature is already on and a setting went missing later (for example the DJ role was deleted), the page saves your values and shows a warning that names what is missing; the landing tile then shows a warning dot and "on, missing: ...".
 
 **Apply message.** The bot posts one message with an **Apply as DJ** button in the application channel. It removes the message when the feature is switched off, the channel changes or the bot is idle, and posts it again when the feature is available and the bot is active. A member who already has the DJ role is told so.
 
 **With review (default).** Pressing the button posts a review message with **Accept** and **Decline** in the DJ management channel. The first decision wins. Nobody can decide their own application. Accept gives the DJ role, and the existing onboarding then sends the member the DJ profile questions in DMs. If the role cannot be given, the review stays open and shows why, and the admin log gets an entry. **Decline** is silent: the member gets no message and cannot apply again, and the Apply button answers that the application cannot be submitted right now. The decline stays until it is cleared with **Clear decline** on the review message or **Clear** on the admin page. After that the member can apply again.
+
+**Application text.** With **Require application text from DJ** on (admin page only, off by default, used only while review is on), **Apply as DJ** opens a form with four required fields: about you, genres, experience, and live or presets. The answers are shown under the review message in the DJ management channel; the bot needs **Embed Links** there. They are stored with the application, so a deleted review message comes back with them. Turning this switch or the review on or off keeps the existing Apply message; no second one is posted.
 
 **Without review.** The role is given at once, the admin log gets an entry, and onboarding starts as for any new DJ.
 

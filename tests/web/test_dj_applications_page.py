@@ -326,6 +326,21 @@ async def test_review_switch_round_trips_and_turning_off_works(store) -> None:
     assert resp.status == 303 and store.config[settings_mod.ENABLED_KEY] == "false"
 
 
+async def test_text_switch_is_shown_and_round_trips(store) -> None:
+    _ready(store)
+    service = DjaService()
+    both = {"enabled": "on", "review": "on", "channel": str(CHANNEL_ID)}
+    resp, _ = await _post(service, {**both, "text": "on"})
+    assert resp.status == 303 and store.config[settings_mod.TEXT_KEY] == "true"
+    sessions, headers, _ = await _session()
+    async with make_client(service, sessions) as client:
+        text = await (await client.get("/dj-applications", headers=headers)).text()
+    assert "Require application text from DJ" in text
+    assert "checked" in text.split('name="text"')[1].split(">")[0]
+    resp, _ = await _post(service, both)
+    assert resp.status == 303 and store.config[settings_mod.TEXT_KEY] == "false"
+
+
 async def test_turning_off_works_with_missing_settings(store) -> None:
     store.config[settings_mod.ENABLED_KEY] = "true"
     store.dj_role = None

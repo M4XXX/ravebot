@@ -11,6 +11,7 @@ def _row(**kw):
     base = {
         "id": 1, "guild_id": 2, "user_id": 3, "status": "open", "review_channel_id": None,
         "review_message_id": None, "decided_by": None, "created_at": NOW,
+        "answers": "{}",
     }
     return {**base, **kw}
 

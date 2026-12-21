@@ -272,7 +272,7 @@ async def test_a_session_without_csrf_cannot_post() -> None:
 # bound to one user by GatedView, and show no data of other people.
 USER_VIEWS = {
     "bot.ui.dj_profile": {"OnboardingIntroView", "QuestionView", "SummaryView", "OverviewView"},
-    "bot.ui.dj_apply": {"ApplyView"},
+    "bot.ui.dj_apply": {"ApplyView", "ApplyModal"},
     "bot.ui.gates": {"GatedView"},
     "bot.ui.views": {
         "FlowView", "FallbackMenuView", "LineupEventPickView", "LineupPostView",

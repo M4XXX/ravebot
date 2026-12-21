@@ -1432,7 +1432,7 @@ def create_app(
         if refused := _maintenance(service):
             return await dj_applications_page(request, refused, 503)
         form = await _read_form(request)
-        raw = {name: value for name in ("enabled", "review", "channel")
+        raw = {name: value for name in ("enabled", "review", "text", "channel")
                if (value := _field(form, name)) is not None}
         result = await service.save_dj_applications(raw)
         await record_change(service, request, result.change)

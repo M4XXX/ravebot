@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import disnake
 
+from bot.services.dj_apply_settings import QUESTIONS
 from bot.services.history import record_for_user
 from bot.ui import texts
 from bot.ui.gates import GatedView, _reply, refuse_in_maintenance, require_right
@@ -14,10 +15,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+FORM_TIMEOUT = 3600  # seconds to write the application
+
 
 async def _call(
     ctx: "BotContext",
-    inter: disnake.MessageInteraction,
+    inter: disnake.MessageInteraction | disnake.ModalInteraction,
     call: Callable[[Any], Awaitable[str]],
     record: tuple[str, str] | None = None,
 ) -> None:
@@ -46,6 +49,47 @@ async def _call(
         logger.info("DJ application: the reply could not be sent")
 
 
+class ApplyModal(disnake.ui.Modal):
+    """The questions for the applicant; acts only for the member who submits it. The
+    service checks everything again, the form may have been open for a while."""
+
+    def __init__(self, ctx: "BotContext") -> None:
+        self._ctx = ctx
+        super().__init__(
+            title=texts.DJ_APPLY_FORM_TITLE,
+            custom_id="djapply:form",
+            timeout=FORM_TIMEOUT,
+            components=[
+                disnake.ui.TextDisplay(texts.DJ_APPLY_FORM_INTRO),
+                *(
+                    disnake.ui.Label(
+                        question.label,
+                        disnake.ui.TextInput(
+                            custom_id=question.key,
+                            style=disnake.TextInputStyle.paragraph
+                            if question.long
+                            else disnake.TextInputStyle.short,
+                            max_length=question.max_length,
+                            required=True,
+                        ),
+                        description=question.hint,
+                    )
+                    for question in QUESTIONS
+                ),
+            ],
+        )
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        if await refuse_in_maintenance(inter, self._ctx):
+            return
+        member = inter.author
+        if not isinstance(member, disnake.Member):
+            await _reply(inter, texts.DJ_APPLY_UNAVAILABLE)
+            return
+        answers = {q.key: inter.text_values.get(q.key) or "" for q in QUESTIONS}
+        await _call(self._ctx, inter, lambda s: s.apply(member, answers))
+
+
 class ApplyView(GatedView):
     """Public: anyone on the server may apply."""
 
@@ -62,6 +106,11 @@ class ApplyView(GatedView):
         member = inter.author
         if not isinstance(member, disnake.Member):
             await _reply(inter, texts.DJ_APPLY_UNAVAILABLE)
+            return
+        service = getattr(self.ctx, "dj_application_service", None)
+        # A popup must be the first answer to the press, so this check runs before the defer
+        if service is not None and await service.wants_text(member):
+            await inter.response.send_modal(ApplyModal(self.ctx))
             return
         await _call(self.ctx, inter, lambda s: s.apply(member))
 
