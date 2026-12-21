@@ -360,6 +360,21 @@ async def test_check_and_preview_shows_ok_length_and_the_filled_preview(store) -
     assert GENERAL_KEY not in store.config  # a check never saves
 
 
+async def test_the_preview_shows_the_markdown_like_discord(store) -> None:
+    store.events = [_event("Moon & <Party>")]
+    sessions, headers, csrf = await _session()
+    async with make_client(AnnService(), sessions) as client:
+        resp = await client.post(
+            "/announcements/templates/general/check", headers=headers,
+            data=_form(csrf, text="## **{title}**\n[site](<https://x.de/>) <script>"),
+        )
+        text = await resp.text()
+    preview = text.split('<div class="dc">')[1].split("<details")[0]
+    assert '<div class="dc-h2"><strong>Moon &amp; &lt;' in preview
+    assert 'href="https://x.de/"' in preview and "&lt;script&gt;" in preview
+    assert "**" not in preview and "<script" not in preview
+
+
 async def test_check_shows_length_of_the_filled_text(store) -> None:
     sessions, headers, csrf = await _session()
     async with make_client(AnnService(), sessions) as client:

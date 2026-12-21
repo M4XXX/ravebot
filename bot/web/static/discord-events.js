@@ -2,7 +2,8 @@
    Switch: a change posts the form data as a request answered with JSON; on a refusal or
    a network error the switch is put back and the message is shown.
    Preview: the editor text is sent (debounced) and the answer fills the mock card.
-   All DOM is written with textContent; nothing is inserted as HTML. */
+   All DOM is written with textContent, except the description: the server renders its
+   markdown to escaped HTML (discord_markdown.py), which is parsed and moved in. */
 (function () {
   "use strict";
 
@@ -92,7 +93,9 @@
       parts.name.textContent = data.name || "";
       parts.when.textContent = data.when || "";
       parts.location.textContent = data.location || "";
-      parts.description.textContent = data.description || "";
+      var parsed = new DOMParser().parseFromString(data.description_html || "", "text/html");
+      parts.description.replaceChildren.apply(
+        parts.description, Array.from(parsed.body.childNodes));
       var problems = data.problems || [];
       parts.problems.textContent = problems.join(" ");
       parts.problems.hidden = problems.length === 0;

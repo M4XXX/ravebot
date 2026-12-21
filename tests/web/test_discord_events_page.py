@@ -493,7 +493,8 @@ async def test_preview_route_answers_json(store) -> None:
         )
         data = await resp.json()
     assert resp.status == 200
-    assert set(data) == {"ok", "problems", "name", "when", "location", "description"}
+    assert set(data) == {"ok", "problems", "name", "when", "location", "description",
+                         "description_html"}
     assert data["ok"] is True and data["name"] in data["description"]
     assert store.config == {}
 
@@ -542,7 +543,7 @@ async def test_page_has_the_preview_card(store) -> None:
     async with make_client(DeService(), sessions) as client:
         text = await (await client.get("/discord-events", headers=headers)).text()
     card = text.split("<section class=\"card\" data-de-preview")[1]
-    assert "white-space:pre-wrap" in card
+    assert 'class="dc"' in card
     assert (
         "Preview with the next upcoming event, or sample data when there is none. "
         "Nothing is sent to Discord." in card

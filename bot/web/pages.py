@@ -33,7 +33,9 @@ from bot.services.schedule_settings import (
     GridSettings,
     SchedulePlan,
 )
+from bot.timezone import get_timezone
 from bot.ui import texts
+from bot.web.discord_markdown import Names, render_markdown
 from bot.web.schedule_page import PendingView, RuleView, ScheduleOverview, pick_key
 from bot.web.service import (
     ActionResult,
@@ -201,6 +203,32 @@ form{margin:0}
 .ta{display:block;width:100%;margin:0 0 8px;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace}
 .pv{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;padding:10px 12px;border-radius:6px;
 background:#00000040;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace}
+.dc{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;padding:12px 14px;
+border-radius:8px;background:#1a1a1e;color:#dfe0e2;font:16px/1.375 "gg sans","Noto Sans",
+"Helvetica Neue",Helvetica,Arial,sans-serif}
+.dc strong{font-weight:700}
+.dc a{color:#7bb0f5;text-decoration:none}
+.dc a:hover,.dc a:focus-visible{text-decoration:underline}
+.dc code,.dc .dc-c{background:#111214;border-radius:4px;padding:1px 4px;
+font:.875em/1.3 ui-monospace,Menlo,Consolas,monospace}
+.dc .dc-c{margin:4px 0;padding:8px;border:1px solid #ffffff1f;white-space:pre-wrap}
+.dc blockquote{margin:0;padding:0 0 0 12px;border-left:4px solid #65666c}
+.dc-h1,.dc-h2,.dc-h3{font-weight:700;margin:8px 0 4px;color:#fff}
+.dc-h1{font-size:24px}
+.dc-h2{font-size:20px}
+.dc-h3{font-size:16px}
+.dc-s{font-size:13px;opacity:.7}
+.dc-l{display:flex;gap:8px;padding-left:8px}
+.dc-l>div{min-width:0}
+.dc-t{background:#ffffff14;border-radius:3px;padding:0 2px}
+.dc-m{background:#5865f24d;color:#c9cdfb;border-radius:3px;padding:0 2px;font-weight:500}
+.dc-e{height:1.375em;width:auto;vertical-align:bottom}
+.dc-sp{background:#46474e;border-radius:4px}
+.dc-sp>span{opacity:0}
+.dc-sp:hover,.dc-sp:focus{background:#ffffff14}
+.dc-sp:hover>span,.dc-sp:focus>span{opacity:1}
+.raw{margin:0 0 12px}
+.raw summary{cursor:pointer;font-size:12.5px;opacity:.8;margin-bottom:8px}
 .ph{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:8px 0 12px;
 font-size:12.5px}
 .ph dt{font-family:ui-monospace,Menlo,Consolas,monospace;color:#cfc6ff}
@@ -1789,7 +1817,9 @@ def _ann_rules_card(
     )
 
 
-def _ann_check_panel(check: TemplateCheck, event, limit: int = MAX_LENGTH) -> str:
+def _ann_check_panel(
+    check: TemplateCheck, event, limit: int = MAX_LENGTH, names: Names | None = None
+) -> str:
     """The check result and preview. A ``limit`` below the message limit is one Discord
     shortens to (the event description), so going over it is a note, not an error."""
     if check.ok:
@@ -1818,9 +1848,12 @@ def _ann_check_panel(check: TemplateCheck, event, limit: int = MAX_LENGTH) -> st
     return (
         f'<div class="sub"><h4>Check</h4>{verdict}{warnings}'
         f'<p class="muted">{check.length} / {limit} characters ({rest})</p>'
-        f'<p class="muted">Preview filled with {_e(source)}. Times are Discord time codes '
-        "(&lt;t:...&gt;); Discord shows them in each reader's time zone.</p>"
-        f'<pre class="pv">{_e(check.preview)}</pre></div>'
+        f'<p class="muted">Preview filled with {_e(source)}. Times are shown in '
+        f"{_e(get_timezone().key)}; Discord shows them in each reader's time zone. Point at a "
+        "spoiler to see its text.</p>"
+        f'<div class="dc">{render_markdown(check.preview, names)}</div>'
+        '<details class="raw"><summary>Show the text that is sent</summary>'
+        f'<pre class="pv">{_e(check.preview)}</pre></details></div>'
     )
 
 
@@ -1839,7 +1872,7 @@ def _ann_template_card(
         f"<dt>{_e('{' + name + '}')}</dt><dd>{_e(_PLACEHOLDER_HELP.get(name, ''))}</dd>"
         for name in PLACEHOLDERS[kind]
     )
-    panel = _ann_check_panel(check, data.event) if check is not None else ""
+    panel = _ann_check_panel(check, data.event, names=data.names) if check is not None else ""
     return (
         f'<section class="card"><h3>{_e(_KIND_TITLE[kind])} template</h3>'
         f'<p class="muted">{_e(_KIND_HELP[kind])} The stored text is {state}. '
