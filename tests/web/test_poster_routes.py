@@ -1934,6 +1934,7 @@ async def test_editor_offers_the_poster_formats_and_logo_size(store) -> None:
     assert f"var RATIOS = {{ {formats} }};" in script
     assert f"MIN_LOGO_SCALE = {MIN_LOGO_SCALE};" in script
     assert f"MAX_LOGO_SCALE = {MAX_LOGO_SCALE};" in script
-    assert "Wide logos use free width" in script
+    assert "Balance logo sizes" in script
+    assert "Largest logo width (%)" in script
     assert '<option value="9:16">9:16 (default)</option>' in page
     assert all(f'<option value="{ratio}">' in page for ratio in RATIOS)
