@@ -15,6 +15,7 @@ from bot.web.overview import (
     ChannelSettings,
     OverviewFacts,
     Permission,
+    _tile_html,
     build_alerts,
     build_tiles,
     check_permissions,
@@ -113,7 +114,8 @@ def _issue():
 def _tiles(sync=None):
     facts = OverviewFacts(
         djs=23, next_event=datetime.date(2026, 12, 5), rules=BookingRules(),
-        announcements_on=True, poster_on=False,
+        general_announcements_on=True, start_announcements_on=False,
+        poster_on=False,
     )
     return build_tiles(4, facts, sync)
 
@@ -133,7 +135,8 @@ def test_twelve_tiles_with_notion_eleven_without() -> None:
     assert tiles["Event overview"].status == "Next event Sat 05.12.2026"
     assert tiles["Event overview"].href == "/events"
     assert "2 slots" in tiles["Booking rules"].status and "60" in tiles["Booking rules"].status
-    assert (tiles["Announcements"].status, tiles["Announcements"].dot) == ("On", "on")
+    assert tiles["Announcements"].status == "General announcements: on"
+    assert tiles["Announcements"].more == (("Start announcements: off", "off"),)
     assert (tiles["Poster"].status, tiles["Poster"].dot) == ("Off", "off")
     assert "1 open conflict" in tiles["Notion sync"].status and tiles["Notion sync"].dot == "warn"
     assert tiles["Data & backup"].status == "Download or restore"
@@ -294,3 +297,18 @@ async def test_route_without_server_and_with_failing_overview() -> None:
     assert 'class="perm"' not in text
     resp, text = await _get(Fake(fail=True))
     assert resp.status == 200 and text.count('<a class="tile" href=') == 11
+
+
+@pytest.mark.parametrize(("general", "start"), [
+    (True, True), (True, False), (False, True), (False, False)
+])
+def test_announcements_tile_shows_both_kinds(general, start) -> None:
+    facts = OverviewFacts(general_announcements_on=general, start_announcements_on=start)
+    [tile] = [t for t in build_tiles(0, facts, None) if t.title == "Announcements"]
+    html = _tile_html(tile)
+
+    def row(label: str, on: bool) -> str:
+        dot = '<span class="dot"></span>' if on else '<span class="dot off"></span>'
+        return f'<div class="s">{dot}{label}: {"on" if on else "off"}</div>'
+
+    assert row("General announcements", general) + row("Start announcements", start) in html
