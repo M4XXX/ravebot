@@ -1,6 +1,7 @@
 """DJ applications: one active (open or declined) row per member and guild."""
 import datetime
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 
 import asyncpg
 
@@ -20,10 +21,12 @@ class Application:
     review_message_id: int | None
     decided_by: int | None
     created_at: datetime.datetime
+    answers: dict[str, str] = field(default_factory=dict)  # question key -> text
 
 
 _COLS = (
-    "id, guild_id, user_id, status, review_channel_id, review_message_id, decided_by, created_at"
+    "id, guild_id, user_id, status, review_channel_id, review_message_id, decided_by, "
+    "created_at, answers"
 )
 
 
@@ -37,6 +40,7 @@ def _app(row: asyncpg.Record) -> Application:
         review_message_id=row["review_message_id"],
         decided_by=row["decided_by"],
         created_at=row["created_at"],
+        answers=json.loads(row["answers"]),
     )
 
 
@@ -46,20 +50,22 @@ async def _one(db: asyncpg.Pool, where: str, *args: object) -> Application | Non
 
 
 async def open_application(
-    db: asyncpg.Pool, guild_id: int, user_id: int
+    db: asyncpg.Pool, guild_id: int, user_id: int, answers: dict[str, str] | None = None
 ) -> tuple[Application, bool]:
     """Open an application; (existing open or declined row, False) when there is one."""
     row = await db.fetchrow(
-        "INSERT INTO dj_applications (guild_id, user_id, status) VALUES ($1, $2, 'open') "
+        "INSERT INTO dj_applications (guild_id, user_id, status, answers) "
+        "VALUES ($1, $2, 'open', $3::jsonb) "
         f"ON CONFLICT DO NOTHING RETURNING {_COLS}",
         guild_id,
         user_id,
+        json.dumps(answers or {}),
     )
     if row is not None:
         return _app(row), True
     existing = await active_for(db, guild_id, user_id)
     if existing is None:  # cleared between the insert and the select: try once more
-        return await open_application(db, guild_id, user_id)
+        return await open_application(db, guild_id, user_id, answers)
     return existing, False
 
 

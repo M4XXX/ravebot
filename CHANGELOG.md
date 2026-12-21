@@ -6,11 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- DJ applications page: **Require application text from DJ** (off by default, used with admin review). **Apply as DJ** then opens a form (about you, genres, experience, live or presets), and the answers are shown with the application in the DJ management channel. Database migration 0036
+
 ### Changed
 
 - Poster template: **Wide logos use free width** is now **Balance logo sizes**: all DJ logos cover about the same area, are centred on each other and lose their transparent margins. New: **Largest logo width (%)** (10 to 60, default 35). Templates with the old option on use the new look
 - Announcements page and Discord events page: the template previews show the message as Discord does (headings, bold, links, spoilers, custom emojis, role names, times) instead of the raw markdown. The raw text is still available below the check preview
 - Schedule page, **Lineup updates**: the switch saves by itself, without a Save button. Switching it on first warns that old lineup updates are deleted; switching it off saves right away
+- Overview page: the **Announcements** tile shows general and start announcements in two rows, each on or off
 
 ### Fixed
 

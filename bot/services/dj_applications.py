@@ -1,7 +1,8 @@
 """DJ applications: members apply with the Apply as DJ button, admins accept or decline.
 
 A press of Apply (see `apply`) either grants the DJ role at once (review off) or opens
-one application and posts one review message in the DJ management channel. The
+one application and posts one review message in the DJ management channel. With the text
+setting on (review only) the button first opens a popup, see `wants_text`. The
 partial unique index of `dj_applications` allows one open or declined row per member,
 so parallel presses and restarts never open a second application: the loser of the
 race gets created False and the "in review" reply.
@@ -24,7 +25,14 @@ from bot.db import dj_applications as db_apps
 from bot.db.dj_applications import APPROVED, CLOSED, DECLINED, OPEN, Application
 from bot.guild import home_guild
 from bot.services import activation, dj_apply_settings, roles
-from bot.services.dj_apply_settings import CLEAR_RIGHT, REVIEW_RIGHT, DjApplySettings
+from bot.services.announcement_template import fit_text
+from bot.services.dj_apply_settings import (
+    CLEAR_RIGHT,
+    QUESTIONS,
+    REVIEW_RIGHT,
+    DjApplySettings,
+)
+from bot.services.dj_validation import clean_text
 from bot.services.history import Reply
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.ui import texts
@@ -37,6 +45,26 @@ _KEEP = object()  # edit: leave the view as it is
 
 def _name(member: Any) -> str | None:
     return getattr(member, "display_name", None) or getattr(member, "name", None)
+
+
+def _clean_answers(answers: dict[str, str]) -> dict[str, str] | None:
+    """Every question with its answer as storable text; None when one is empty."""
+    out: dict[str, str] = {}
+    for question in QUESTIONS:
+        lines = [clean_text(line) for line in (answers.get(question.key) or "").splitlines()]
+        text = "\n".join(line for line in lines if line)[: question.max_length].strip()
+        if not text:
+            return None
+        out[question.key] = text
+    return out
+
+
+def _answers_embed(answers: dict[str, str]) -> disnake.Embed:
+    embed = disnake.Embed()
+    for question in QUESTIONS:
+        if text := answers.get(question.key):
+            embed.add_field(question.label, fit_text(texts.escape_text(text), 1024), inline=False)
+    return embed
 
 
 _ROLE_KEY: tuple[Any, ...] = ("role",)
@@ -92,19 +120,40 @@ class DjApplicationService:
 
     # --- apply ----------------------------------------------------------------------------
 
-    async def apply(self, member: Any) -> str:
-        """A press of Apply as DJ; returns the private reply. Never raises."""
+    async def wants_text(self, member: Any) -> bool:
+        """True when this member has to fill in the popup before applying. Never raises;
+        in doubt False, then `apply` answers why it does not work."""
+        try:
+            guild = self._guild()
+            if guild is None or getattr(member.guild, "id", None) != guild.id:
+                return False
+            settings = await dj_apply_settings.load(self.db, guild.id)
+            if not (settings.text and settings.review):
+                return False
+            if not await activation.bot_is_active(self.bot, self.db):
+                return False
+            role = await self._available(guild, settings)
+            if role is None or role in member.roles:
+                return False
+            return await db_apps.active_for(self.db, guild.id, member.id) is None
+        except Exception:
+            logger.exception("DjApplicationService: form check of %s failed", member.id)
+            return False
+
+    async def apply(self, member: Any, answers: dict[str, str] | None = None) -> str:
+        """A press of Apply as DJ, or its submitted popup with ``answers`` (question key ->
+        text); returns the private reply. Never raises."""
         if getattr(self.ctx, "maintenance", None):
             return texts.MAINTENANCE
         try:
             if not await activation.bot_is_active(self.bot, self.db):
                 return texts.DJ_APPLY_IDLE
-            return await self._apply(member)
+            return await self._apply(member, answers)
         except Exception:
             logger.exception("DjApplicationService: apply of %s failed", member.id)
             return texts.DJ_APPLY_FAILED
 
-    async def _apply(self, member: Any) -> str:
+    async def _apply(self, member: Any, answers: dict[str, str] | None) -> str:
         guild = self._guild()
         if guild is None or getattr(member.guild, "id", None) != guild.id:
             return texts.DJ_APPLY_UNAVAILABLE
@@ -126,7 +175,12 @@ class DjApplicationService:
                 return texts.DJ_APPLY_ROLE_FAILED
             await self._notice(texts.log_dj_apply_granted(member.id))
             return texts.DJ_APPLY_ROLE_GIVEN
-        app, created = await db_apps.open_application(self.db, guild.id, member.id)
+        if answers is None and settings.text:  # switched on after the press was checked
+            return texts.DJ_APPLY_FORM_NEEDED
+        cleaned = _clean_answers(answers) if answers is not None else {}
+        if cleaned is None:
+            return texts.DJ_APPLY_FORM_EMPTY
+        app, created = await db_apps.open_application(self.db, guild.id, member.id, cleaned)
         if not created:  # a parallel press won the race, or a decline came in between
             return self._blocked_reply(app)
         await self._post_review(app, _name(member))
@@ -341,11 +395,14 @@ class DjApplicationService:
                 if gone:
                     await self._report_channel(channel_id, "review")
                 return
+            # Later edits change only the text and the buttons, so the answers stay.
+            answers = {"embed": _answers_embed(app.answers)} if app.answers else {}
             try:
                 message = await channel.send(
                     content=texts.dj_review_text(app.user_id, name),
                     view=self.review_view,
                     allowed_mentions=_NO_MENTIONS,
+                    **answers,
                 )
             except disnake.Forbidden:
                 await self._report_channel(channel_id, "review")

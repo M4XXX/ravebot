@@ -2179,6 +2179,14 @@ DJ_APPLY_ROLE_FAILED = (
 DJ_APPLY_FAILED = "Sorry, that did not work. Please try again."
 DJ_APPLY_ADMINS_ONLY = "Only bot admins can review DJ applications."
 
+# The popup of Apply as DJ when a text is required (questions: dj_apply_settings.QUESTIONS)
+DJ_APPLY_FORM_TITLE = "Apply as DJ"
+DJ_APPLY_FORM_INTRO = (
+    "Tell us a bit about yourself. The organizers read your answers before they decide."
+)
+DJ_APPLY_FORM_EMPTY = "Please fill in every field. Press **Apply as DJ** to try again."
+DJ_APPLY_FORM_NEEDED = "Please press **Apply as DJ** again and fill in the form."
+
 # The review message in the DJ management channel
 DJ_REVIEW_QUESTION = "Should this member get the DJ role?"
 DJ_REVIEW_RULE = "The first Accept or Decline decides."
@@ -2217,7 +2225,7 @@ LOG_DJ_APPLY_ROLE_FAILED_TODO = (
 )
 LOG_DJ_APPLY_CHANNEL_TODO = (
     "Check the application channel and the DJ management channel on the admin page, and "
-    "give the bot permission to view and send messages there."
+    "give the bot permission to view and send messages and to embed links there."
 )
 
 

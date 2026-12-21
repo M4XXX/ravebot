@@ -161,13 +161,17 @@ class FakeRepo:
             None,
         )
 
-    def add(self, user_id: int, status: str = "open", message: tuple | None = None) -> int:
+    def add(
+        self, user_id: int, status: str = "open", message: tuple | None = None,
+        answers: dict | None = None,
+    ) -> int:
         app_id = next(self._next)
         self.rows[app_id] = dict(
             id=app_id, guild_id=GUILD, user_id=user_id, status=status,
             review_channel_id=message[0] if message else None,
             review_message_id=message[1] if message else None,
             decided_by=None, created_at=datetime.datetime(2026, 12, 5),
+            answers=answers or {},
         )
         return app_id
 
@@ -180,11 +184,11 @@ class FakeRepo:
     def patch(self, monkeypatch) -> None:
         repo = self
 
-        async def open_application(pool, guild_id, user_id):
+        async def open_application(pool, guild_id, user_id, answers=None):
             existing = repo._active(guild_id, user_id)
             if existing is not None:
                 return repo._app(existing), False
-            app_id = repo.add(user_id)
+            app_id = repo.add(user_id, answers=answers)
             return repo._app(repo.rows[app_id]), True
 
         async def get(pool, application_id):
@@ -884,3 +888,93 @@ async def test_refused_decisions_and_clears_have_no_subject(env) -> None:
     await env.service.decide(review.id, ADMIN, True)
     replies.append(await env.service.decide(review.id, ADMIN, False))  # already decided
     assert [getattr(r, "subject", None) for r in replies] == [None] * 4
+
+
+# --- the application text --------------------------------------------------------------
+
+ANSWERS = {"about": "I am Nova", "genres": "Techno", "experience": "5 years", "style": "Live"}
+
+
+def _fields(message: FakeMessage) -> dict[str, str]:
+    return {f.name: f.value for f in message.kwargs["embed"].fields}
+
+
+async def test_the_form_is_wanted_only_when_an_application_can_be_opened(env) -> None:
+    member = env.member()
+    assert await env.service.wants_text(member) is False  # off by default
+    env.config["dj_apply_text"] = "true"
+    assert await env.service.wants_text(member) is True
+    env.config["dj_apply_review"] = "false"
+    assert await env.service.wants_text(member) is False
+    env.config["dj_apply_review"] = "true"
+    env.active = False
+    assert await env.service.wants_text(member) is False
+    env.active = True
+    env.config["dj_apply_enabled"] = "false"
+    assert await env.service.wants_text(member) is False
+    env.config["dj_apply_enabled"] = "true"
+    member.roles.append(env.role)
+    assert await env.service.wants_text(member) is False
+    member.roles.clear()
+    env.repo.add(APPLICANT, "declined")
+    assert await env.service.wants_text(member) is False
+
+
+async def test_a_failed_form_check_never_raises(env, monkeypatch) -> None:
+    monkeypatch.setattr(db_config, "get_value", AsyncMock(side_effect=RuntimeError))
+    assert await env.service.wants_text(env.member()) is False
+
+
+async def test_the_answers_are_stored_and_shown_in_the_review(env) -> None:
+    env.config["dj_apply_text"] = "true"
+    answers = {**ANSWERS, "about": "  **Hi** \x00<@1>\r\n\r\nline two "}
+    assert await env.service.apply(env.member(), answers) == texts.DJ_APPLY_IN_REVIEW
+    [message] = env.reviews
+    fields = _fields(message)
+    assert list(fields) == ["About you", "Genres", "Experience", "Live or presets"]
+    assert fields["Genres"] == "Techno"
+    assert fields["About you"].startswith("\\*\\*Hi") and "<@1>" not in fields["About you"]
+    assert env.repo.of(APPLICANT)[0]["answers"]["about"] == "**Hi** <@1>\nline two"
+
+
+async def test_the_answers_stay_after_a_decision_and_a_repost(env) -> None:
+    env.config["dj_apply_text"] = "true"
+    await env.service.apply(env.member(), ANSWERS)
+    [first] = env.reviews
+    env.channels[MGMT].deleted.add(first.id)
+    await env.service.reconcile()
+    [second] = env.reviews
+    assert second.id != first.id and _fields(second) == _fields(first)
+    await env.service.decide(second.id, ADMIN, False)
+    assert "embed" not in second.last and "embeds" not in second.last  # an edit keeps them
+
+
+async def test_long_answers_fit_the_embed_limits(env) -> None:
+    env.config["dj_apply_text"] = "true"
+    await env.service.apply(env.member(), dict.fromkeys(ANSWERS, "*" * 4000))
+    embed = env.reviews[0].kwargs["embed"]
+    assert all(len(f.value) <= 1024 for f in embed.fields) and len(embed) <= 6000
+
+
+async def test_missing_answers_open_no_application(env) -> None:
+    env.config["dj_apply_text"] = "true"
+    member = env.member()
+    assert await env.service.apply(member) == texts.DJ_APPLY_FORM_NEEDED
+    blank = {**ANSWERS, "genres": " \n\u200b"}
+    assert await env.service.apply(member, blank) == texts.DJ_APPLY_FORM_EMPTY
+    assert env.repo.of(APPLICANT) == [] and env.reviews == []
+
+
+async def test_without_the_setting_the_review_has_no_embed(env) -> None:
+    _, message = await _applied(env)
+    assert "embed" not in message.kwargs
+
+
+async def test_switching_settings_never_posts_a_second_apply_message(env) -> None:
+    await env.service.sync_apply_message()
+    [first] = env.channels[APPLY].sent
+    for key in ("dj_apply_text", "dj_apply_review"):
+        for value in ("true", "false", "true"):
+            env.config[key] = value
+            await env.service.sync_apply_message()
+    assert env.channels[APPLY].sent == [first] and env.channels[APPLY].alive == [first]

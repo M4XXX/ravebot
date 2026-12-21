@@ -774,6 +774,7 @@ async def test_dj_application_apply_press_records_nothing() -> None:
 
     ctx = _dja_ctx(Reply("applied", "Mara"))
     ctx.dj_application_service.apply = AsyncMock(return_value=Reply("applied", "Mara"))
+    ctx.dj_application_service.wants_text = AsyncMock(return_value=False)
     inter = _button_inter()
     inter.author = MagicMock(spec=disnake.Member)
     inter.author.id = 5

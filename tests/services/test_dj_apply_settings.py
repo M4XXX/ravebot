@@ -29,8 +29,8 @@ def store(monkeypatch):
 def test_constants() -> None:
     assert s.REVIEW_RIGHT == "button:dj-application-review"
     assert s.CLEAR_RIGHT == "button:dj-application-clear"
-    keys = {s.ENABLED_KEY, s.CHANNEL_KEY, s.REVIEW_KEY, s.MESSAGE_KEY}
-    assert len(keys) == 4
+    keys = {s.ENABLED_KEY, s.CHANNEL_KEY, s.REVIEW_KEY, s.MESSAGE_KEY, s.TEXT_KEY}
+    assert len(keys) == 5
 
 
 async def test_defaults(store) -> None:
@@ -43,12 +43,18 @@ async def test_round_trips(store) -> None:
     await s.set_review(None, G, False)
     await s.set_message(None, G, 55, 99)
     assert await s.load(None, G) == s.DjApplySettings(True, 55, False, (55, 99))
+    await s.set_text(None, G, True)
+    assert (await s.load(None, G)).text is True
+    await s.set_text(None, G, False)
+    assert (await s.load(None, G)).text is False
     await s.set_enabled(None, G, False)
     await s.set_channel(None, G, None)
     await s.set_review(None, G, True)
     await s.clear_message(None, G)
     assert await s.load(None, G) == s.DjApplySettings(False, None, True, None)
-    assert store == {(G, s.ENABLED_KEY): "false", (G, s.REVIEW_KEY): "true"}
+    assert store == {
+        (G, s.ENABLED_KEY): "false", (G, s.REVIEW_KEY): "true", (G, s.TEXT_KEY): "false",
+    }
 
 
 async def test_unparsable_values_load_as_none(store) -> None:
