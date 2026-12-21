@@ -80,6 +80,7 @@ from bot.timezone import get_timezone, local_today
 from bot.ui import texts
 from bot.ui.setup_options import parse_hhmm
 from bot.ui.setup_wizard import missing_permissions
+from bot.web.discord_markdown import Names, render_markdown
 from bot.web.poster_service import PosterPageService
 
 logger = logging.getLogger(__name__)
@@ -238,6 +239,7 @@ class AnnouncementPageData:
     rules: list[AnnouncementRule]
     event: EventInfo | None
     channel_name: str | None = None
+    names: Names | None = None  # what mentions show in the preview
 
 
 @dataclass(frozen=True)
@@ -270,6 +272,7 @@ class DiscordEventsPageData:
     event: EventInfo | None
     poster_font: str = ""  # name of the poster title font, used without an own choice
     fonts: dict[str, str] = dataclasses.field(default_factory=dict)  # id -> name
+    names: Names | None = None  # what mentions show in the preview
 
 
 HISTORY_PAGE_SIZE = 25
@@ -293,6 +296,29 @@ class DiscordEventPreview:
     when: str
     location: str
     description: str
+    description_html: str  # the description as Discord shows it, escaped
+
+
+class GuildNames:
+    """The role, channel and member names of the server, for mentions in a preview."""
+
+    def __init__(self, guild: disnake.Guild) -> None:
+        self._guild = guild
+
+    def role(self, role_id: int) -> tuple[str, str | None] | None:
+        role = self._guild.get_role(role_id)
+        if role is None:
+            return None
+        value = role.color.value
+        return role.name, f"#{value:06X}" if value else None
+
+    def channel(self, channel_id: int) -> str | None:
+        channel = self._guild.get_channel(channel_id)
+        return channel.name if channel is not None else None
+
+    def user(self, user_id: int) -> str | None:
+        member = self._guild.get_member(user_id)
+        return member.display_name if member is not None else None
 
 
 def ann_template_saved(kind: str) -> str:
@@ -672,6 +698,10 @@ class AdminPageService:
             return None
         return self._ctx.db, guild_id
 
+    def _names(self) -> Names | None:
+        guild = home_guild(self._bot)
+        return GuildNames(guild) if guild is not None else None
+
     async def _next_event(self) -> EventInfo | None:
         """The next upcoming event that is not finished, for the check and the preview."""
         db = self._ctx.db
@@ -703,6 +733,7 @@ class AdminPageService:
             rules=await db_ann.list_rules(db, guild_id),
             event=await self._next_event(),
             channel_name=self._channel_name(current.channel_id),
+            names=self._names(),
         )
 
     def _check_channel(self, raw: str, stored: int | None = None) -> int | None | str:
@@ -916,6 +947,7 @@ class AdminPageService:
             event=await self._next_event(),
             poster_font=poster_font,
             fonts=fonts,
+            names=self._names(),
         )
 
     async def save_discord_event_font(self, font_id: str) -> ActionResult:
@@ -989,6 +1021,7 @@ class AdminPageService:
         check = check_template(text if text.strip() else DEFAULT_TEMPLATES[DISCORD_EVENT],
                                DISCORD_EVENT, event)
         start, end = event.slot_start(0), event_end(event)
+        description = fit_description(check.preview)
         when = f"{start:%a %d %b %Y, %H:%M} - {end:%H:%M}"
         return DiscordEventPreview(
             ok=check.ok,
@@ -996,7 +1029,8 @@ class AdminPageService:
             name=fit_text(texts.event_name(event), DISCORD_NAME_LIMIT),
             when=when,
             location=fit_text(event.location or NO_LOCATION, DISCORD_LOCATION_LIMIT),
-            description=fit_description(check.preview),
+            description=description,
+            description_html=render_markdown(description, self._names()),
         )
 
     async def save_discord_event_template(self, text: str) -> ActionResult:

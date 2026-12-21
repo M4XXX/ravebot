@@ -82,7 +82,8 @@ def _template_card(
         for name in PLACEHOLDERS[DISCORD_EVENT]
     )
     panel = (
-        _ann_check_panel(check, data.event, DISCORD_EVENT_LIMIT) if check is not None else ""
+        _ann_check_panel(check, data.event, DISCORD_EVENT_LIMIT, data.names)
+        if check is not None else ""
     )
     return (
         '<section class="card"><h3>Event description template</h3>'
@@ -162,7 +163,7 @@ def _preview_card() -> str:
         '<p class="muted" style="margin:0" data-de-pv-when></p>'
         '<p style="margin:4px 0;font-weight:600" data-de-pv-name></p>'
         '<p class="muted" style="margin:0 0 8px" data-de-pv-location></p>'
-        '<div style="white-space:pre-wrap;overflow-wrap:anywhere" '
+        '<div class="dc" style="margin:0;padding:0;background:none" '
         "data-de-pv-description></div></div>"
         '<p class="msg err" role="status" data-de-pv-problems hidden></p>'
         '<p class="muted">Preview with the next upcoming event, or sample data when there is '
