@@ -203,6 +203,13 @@ form{margin:0}
 .ta{display:block;width:100%;margin:0 0 8px;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace}
 .pv{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;padding:10px 12px;border-radius:6px;
 background:#00000040;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace}
+.ask{border:1px solid #ffffff33;border-radius:12px;background:#14172f;color:#e8eaff;
+max-width:440px;padding:20px}
+.ask::backdrop{background:#000000a6}
+.ask h3{margin:0 0 8px}
+.ask p{margin:0 0 16px}
+.ask .actions{margin:0}
+[data-autosave-status]:empty{display:none}
 .dc{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;padding:12px 14px;
 border-radius:8px;background:#1a1a1e;color:#dfe0e2;font:16px/1.375 "gg sans","Noto Sans",
 "Helvetica Neue",Helvetica,Arial,sans-serif}
@@ -1273,20 +1280,32 @@ def _schedule_tile(
     )
 
 
+# Shown by admin-forms.js before the switch is turned on; turning it off never asks.
+CLEAN_CONFIRM_TITLE = "Delete old lineup updates?"
+CLEAN_CONFIRM_TEXT = (
+    "The bot will delete all its older lineup updates in the DJ channel now and after every "
+    "new one. Only the newest stays. Deleted messages cannot be restored."
+)
+
+
 def _lineup_tile(overview: ScheduleOverview, csrf: str) -> str:
     return (
         '<section class="card">'
-        f'<form method="post" action="/schedule/lineup">{_csrf_field(csrf)}'
+        f'<form method="post" action="/schedule/lineup" data-autosave>{_csrf_field(csrf)}'
         + _switch_head(
             "Lineup updates", "clean_old", "Clean old messages in the DJ channel",
             overview.clean_old,
+            f'autocomplete="off" data-confirm-title="{_e(CLEAN_CONFIRM_TITLE)}" '
+            f'data-confirm-text="{_e(CLEAN_CONFIRM_TEXT)}" data-confirm-ok="Delete and turn on"',
         )
         + '<p class="muted">On: only the newest lineup update stays. The bot deletes all its '
         "older ones, also when people wrote in between; other messages are never deleted. Off: "
         "old lineup updates stay, and the latest one of each upcoming event is kept current. "
         "To find old posts it has no record of, the bot needs Read Message History in the DJ "
         "channel.</p>"
-        '<div class="actions"><button class="btn" type="submit">Save</button></div>'
+        '<p role="status" data-autosave-status></p>'
+        '<noscript><div class="actions"><button class="btn" type="submit">Save</button></div>'
+        "</noscript>"
         "</form></section>"
     )
 
@@ -1361,10 +1380,10 @@ def _switch_row(name: str, label: str, checked: bool) -> str:
     )
 
 
-def _switch_head(title: str, name: str, label: str, checked: bool) -> str:
+def _switch_head(title: str, name: str, label: str, checked: bool, attrs: str = "") -> str:
     """Tile heading with its on/off switch at the top right, the switch's meaning below."""
     fid = f"sw-{_e(name)}"
-    switch = toggle(name, label, checked, attrs=f'id="{fid}"')
+    switch = toggle(name, label, checked, attrs=f'id="{fid}" {attrs}'.rstrip())
     return (
         f'<div class="cardhead"><h3>{_e(title)}</h3><span class="hsw">{switch}</span></div>'
         f'<p class="muted"><label class="who" for="{fid}">{_e(label)}</label></p>'

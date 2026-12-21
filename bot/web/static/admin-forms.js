@@ -400,6 +400,100 @@
     });
   }
 
+  // --- switches that save themselves (form[data-autosave]) --------------------------
+  // Turning on a switch with data-confirm-text asks first and stays off until accepted.
+  // The answer is JSON; after a refusal or a network error the switch goes back.
+
+  function ask(box, accepted) {
+    var dialog = el("dialog", "ask");
+    var title = el("h3", "", box.dataset.confirmTitle || "Are you sure?");
+    var text = el("p", "", box.dataset.confirmText);
+    var row = el("div", "actions");
+    var cancel = el("button", "btn g", "Cancel");
+    var ok = el("button", "btn red", box.dataset.confirmOk || "OK");
+    title.id = "ask-title";
+    text.id = "ask-text";
+    dialog.setAttribute("aria-labelledby", title.id);
+    dialog.setAttribute("aria-describedby", text.id);
+    cancel.type = "button";
+    ok.type = "button";
+    row.appendChild(cancel);
+    row.appendChild(ok);
+    dialog.appendChild(title);
+    dialog.appendChild(text);
+    dialog.appendChild(row);
+    cancel.addEventListener("click", function () {
+      dialog.close();
+    });
+    ok.addEventListener("click", function () {
+      dialog.close("ok");
+    });
+    dialog.addEventListener("close", function () { // also after Escape
+      dialog.remove();
+      box.focus();
+      if (dialog.returnValue === "ok") {
+        accepted();
+      }
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal(); // the first button, Cancel, gets the focus
+  }
+
+  function bindAutosave(form) {
+    var box = form.querySelector('input[type="checkbox"]');
+    var status = form.querySelector("[data-autosave-status]");
+    var failed = "The setting could not be saved. Try again.";
+    if (!box || !status) {
+      return;
+    }
+
+    function show(text, ok) {
+      status.textContent = text;
+      status.className = "msg " + (ok ? "ok" : "err");
+    }
+
+    function save(wanted) {
+      box.checked = wanted;
+      var body = new URLSearchParams(new FormData(form)); // before the switch is disabled
+      box.disabled = true;
+      fetch(form.getAttribute("action"), {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: body,
+        credentials: "same-origin"
+      })
+        .then(function (resp) {
+          return resp.json();
+        })
+        .then(function (data) {
+          if (!data.ok) {
+            box.checked = !wanted;
+          }
+          show(data.message || (data.ok ? "Saved." : failed), data.ok);
+        })
+        .catch(function () {
+          box.checked = !wanted;
+          show(failed, false);
+        })
+        .then(function () {
+          box.disabled = false;
+          box.focus();
+        });
+    }
+
+    box.addEventListener("change", function () {
+      if (box.checked && box.dataset.confirmText) {
+        box.checked = false;
+        ask(box, function () {
+          save(true);
+        });
+      } else {
+        save(box.checked);
+      }
+    });
+  }
+
+  each("form[data-autosave]", bindAutosave);
   each("[data-check]", bindCheck);
   each("button[data-rights-all]", bindRightsAll);
   each("[data-clear]", bindClear);
