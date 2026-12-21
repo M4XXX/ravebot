@@ -207,6 +207,14 @@ async def test_djs_json_with_bom_is_accepted():
     assert [dj.name for dj in parsed.djs] == ["Nova"]
 
 
+async def test_control_and_direction_characters_are_removed_from_a_dj():
+    dj = _dj(name="No\x00va\u202e", vrchat="V\ud800R", link="https://twitch.tv/\x00nova")
+    parsed = await parse_file(_zip(_doc([dj])))
+    assert [(d.name, d.vrchat, d.link) for d in parsed.djs] == [
+        ("Nova", "VR", "https://twitch.tv/nova")
+    ]
+
+
 async def test_djs_not_a_list_is_refused():
     doc = _doc({"name": "Nova"})
     assert await _refused(_zip(doc)) == texts.DJ_FILE_NOT_DJ_EXPORT
