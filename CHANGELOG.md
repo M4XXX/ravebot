@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Poster template: **Wide logos use free width** is now **Balance logo sizes**: all DJ logos cover about the same area, are centred on each other and lose their transparent margins. New: **Largest logo width (%)** (10 to 60, default 35). Templates with the old option on use the new look
 - Announcements page and Discord events page: the template previews show the message as Discord does (headings, bold, links, spoilers, custom emojis, role names, times) instead of the raw markdown. The raw text is still available below the check preview
+- Schedule page, **Lineup updates**: the switch saves by itself, without a Save button. Switching it on first warns that old lineup updates are deleted; switching it off saves right away
 
 ### Fixed
 

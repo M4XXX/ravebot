@@ -750,6 +750,32 @@ async def test_clean_old_messages_switch_is_saved(fields, on) -> None:
     assert "Clean old messages in the DJ channel" in page
 
 
+@pytest.mark.parametrize(("fields", "on"), [({"clean_old": "on"}, True), ({}, False)])
+async def test_clean_old_messages_switch_answers_the_script_with_json(fields, on) -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, csrf = _auth(sessions)
+    service = _service()
+    async with make_client(service, sessions) as client:
+        resp = await client.post(
+            "/schedule/lineup", headers=headers | {"Accept": "application/json"},
+            data=_form(csrf, **fields), allow_redirects=False,
+        )
+        data = await resp.json()
+    assert resp.status == 200 and ("clean", on) in service.schedule.calls
+    assert data["ok"] is True and data["message"]
+
+
+async def test_clean_old_messages_tile_warns_and_needs_no_save_button() -> None:
+    sessions = SessionManager(secret=b"k" * 32)
+    headers, _ = _auth(sessions)
+    async with make_client(_service(), sessions) as client:
+        text = await (await client.get("/schedule", headers=headers)).text()
+    tile = text.split('action="/schedule/lineup"', 1)[1].split("</form>", 1)[0]
+    assert tile.startswith(" data-autosave")
+    assert "cannot be restored" in tile.split('data-confirm-text="', 1)[1].split('"', 1)[0]
+    assert "Save" not in tile.split("<noscript>", 1)[0]  # only without JavaScript
+
+
 async def test_schedule_tile_shows_the_next_event_instead_of_the_first_date() -> None:
     """Once a scheduled event is upcoming a first date has no effect; the stored value is
     sent along unchanged."""

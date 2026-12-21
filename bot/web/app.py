@@ -1075,14 +1075,22 @@ def create_app(
         return await settings_confirm_page(request, new, fresh, values, kept, result, 400)
 
     async def post_schedule_lineup(request: web.Request) -> web.Response:
+        # The page's script saves on switching and wants JSON; a plain form gets a page.
+        wants_json = "application/json" in request.headers.get("Accept", "")
         if refused := _maintenance(service):
+            if wants_json:
+                return _ok_json(refused, 503)
             return await schedule_page(request, refused, 503)
         schedule = _schedule_service()
         if schedule is None:
+            if wants_json:
+                return _ok_json(ActionResult(False, texts.SCHEDULE_NOT_READY), 503)
             return _html(render_notice(texts.SCHEDULE_NOT_READY), 503)
         on = _field(await _read_form(request), "clean_old") is not None
         result = await schedule.set_clean_old(on)
         await record_change(service, request, result.change)
+        if wants_json:
+            return _ok_json(result, 200 if result.ok else 400)
         if not result.ok:
             return await schedule_page(request, result, 400)
         return _redirect(f"/schedule?done=clean-{'on' if on else 'off'}")
