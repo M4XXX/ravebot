@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- DJ names, VRChat names and stream links: control, invisible and text direction characters are removed before saving. They could make a name display as another one, and some made the save fail (DM conversation, admin page, `/dj` commands, DJ import, Notion)
+
 ## [1.5.0-rc5] - 2026-12-19
 
 ### Added

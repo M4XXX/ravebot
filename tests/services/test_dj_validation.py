@@ -1,3 +1,5 @@
+import pytest
+
 from bot.services.dj_validation import (
     HOST_WARNING,
     MAX_LINK_LENGTH,
@@ -5,7 +7,9 @@ from bot.services.dj_validation import (
     MAX_VRCHAT_LENGTH,
     SHAPE_WARNING,
     check_link,
+    check_name,
     check_optional_link,
+    check_vrchat,
     clean_text,
     name_error,
     normalize_link,
@@ -90,3 +94,40 @@ def test_check_optional_link() -> None:
     assert check_optional_link(None).value is None and check_optional_link("  ").error is None
     res = check_optional_link("two words")
     assert res.value == "https://two words" and res.warnings == (SHAPE_WARNING,)
+
+
+# --- characters that cannot be stored or that hide in a name ---
+
+
+@pytest.mark.parametrize(
+    "char",
+    ["\x00", "\x07", "\x7f", "\x9f", "\u00ad", "\u061c", "\u200b", "\u200e", "\u200f",
+     "\u202a", "\u202e", "\u2060", "\u2066", "\u2069", "\ufeff", "\ud800", "\udfff"],
+)
+def test_control_and_direction_characters_are_removed(char: str) -> None:
+    assert clean_text(f"{char}Neon{char}Fox {char} One") == "NeonFox One"
+    assert name_error(char) == "empty"
+    assert check_name(f"Neon{char}Fox") == ("NeonFox", None)
+    assert check_vrchat(char) == (None, None)
+    assert normalize_link(f"twitch.tv/{char}x") == "https://twitch.tv/x"
+    assert check_link(f"twitch.tv/{char}x{char}", "stream link").value == "https://twitch.tv/x"
+    assert check_link(char, "stream link").error == "The stream link is required."
+    assert check_optional_link(f" {char} ").value is None
+
+
+@pytest.mark.parametrize("char", ["\n", "\t", "\r", "\x1f", "\x85", "\u2028", "\u2029"])
+def test_whitespace_controls_become_a_space(char: str) -> None:
+    assert clean_text(f"Neon{char}Fox") == "Neon Fox"
+    assert check_link(f"my{char}stream", "stream link").value == "https://my stream"
+
+
+def test_the_name_limit_counts_only_kept_characters() -> None:
+    assert check_name("x" * 80 + "\x00") == ("x" * 80, None)
+
+
+def test_joiners_are_kept_inside_a_name_but_a_name_of_joiners_is_empty() -> None:
+    singer = "DJ \U0001f469\u200d\U0001f3a4"  # an emoji made of two joined ones
+    assert clean_text(singer) == singer
+    assert clean_text("\u0646\u200c\u0645") == "\u0646\u200c\u0645"
+    assert name_error("\u200d\u200c") == "empty"
+    assert clean_text("Neon\u200d \u200d") == "Neon"
