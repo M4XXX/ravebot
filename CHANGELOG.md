@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0-rc6] - 2026-12-22
+
 ### Added
 
 - DJ applications page: **Require application text from DJ** (off by default, used with admin review). **Apply as DJ** then opens a form (about you, genres, experience, live or presets), and the answers are shown with the application in the DJ management channel. Database migration 0036
