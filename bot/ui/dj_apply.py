@@ -1,6 +1,6 @@
 """Persistent buttons of the DJ application: Apply as DJ, Accept, Decline, Clear decline."""
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 import disnake
@@ -60,11 +60,11 @@ def _field(question: ApplyQuestion) -> disnake.ui.TextInput | disnake.ui.StringS
     )
 
 
-def _answer(value: object) -> str:
+def _answer(value: str | Sequence[Any] | None) -> str:
     """A submitted value as text; a dropdown gives a list of the chosen options."""
     if isinstance(value, str):
         return value
-    return value[0] if value else ""
+    return str(value[0]) if value else ""
 
 
 class ApplyModal(disnake.ui.Modal):
