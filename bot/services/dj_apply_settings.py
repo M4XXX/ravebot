@@ -36,21 +36,27 @@ class ApplyQuestion:
     hint: str
     max_length: int
     long: bool
+    choices: tuple[str, ...] = ()  # a dropdown with these options instead of a text field
 
 
 QUESTIONS = (
     ApplyQuestion(
-        "about", "About you", "Who are you, and why do you want to play here?", 500, True
+        "about", "About you and experience",
+        "Who are you, why play here, and what have you done as a DJ?", 500, True,
     ),
-    ApplyQuestion("genres", "Genres", "Which genres do you play?", 200, False),
-    ApplyQuestion(
-        "experience", "Experience", "How long have you been a DJ, and where have you played?",
-        500, True,
-    ),
+    ApplyQuestion("genres", "Main Genre", "Which genre do you mainly play?", 200, False),
     ApplyQuestion(
         "style", "Live or presets", "Do you mix live, or do you play prepared (preset) sets?",
-        200, False,
+        200, False, ("Preset", "Live stream", "Preset & live stream"),
     ),
+)
+
+# Answer keys and labels as the review shows them; "experience" is no longer asked, but
+# applications from before still hold it.
+ANSWER_LABELS = (
+    ("about", QUESTIONS[0].label),
+    ("experience", "Experience"),
+    *((q.key, q.label) for q in QUESTIONS[1:]),
 )
 
 

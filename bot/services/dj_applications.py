@@ -27,6 +27,7 @@ from bot.guild import home_guild
 from bot.services import activation, dj_apply_settings, roles
 from bot.services.announcement_template import fit_text
 from bot.services.dj_apply_settings import (
+    ANSWER_LABELS,
     CLEAR_RIGHT,
     QUESTIONS,
     REVIEW_RIGHT,
@@ -53,7 +54,7 @@ def _clean_answers(answers: dict[str, str]) -> dict[str, str] | None:
     for question in QUESTIONS:
         lines = [clean_text(line) for line in (answers.get(question.key) or "").splitlines()]
         text = "\n".join(line for line in lines if line)[: question.max_length].strip()
-        if not text:
+        if not text or (question.choices and text not in question.choices):
             return None
         out[question.key] = text
     return out
@@ -61,9 +62,9 @@ def _clean_answers(answers: dict[str, str]) -> dict[str, str] | None:
 
 def _answers_embed(answers: dict[str, str]) -> disnake.Embed:
     embed = disnake.Embed()
-    for question in QUESTIONS:
-        if text := answers.get(question.key):
-            embed.add_field(question.label, fit_text(texts.escape_text(text), 1024), inline=False)
+    for key, label in ANSWER_LABELS:
+        if text := answers.get(key):
+            embed.add_field(label, fit_text(texts.escape_text(text), 1024), inline=False)
     return embed
 
 

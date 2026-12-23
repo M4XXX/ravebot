@@ -892,7 +892,7 @@ async def test_refused_decisions_and_clears_have_no_subject(env) -> None:
 
 # --- the application text --------------------------------------------------------------
 
-ANSWERS = {"about": "I am Nova", "genres": "Techno", "experience": "5 years", "style": "Live"}
+ANSWERS = {"about": "I am Nova", "genres": "Techno", "style": "Live stream"}
 
 
 def _fields(message: FakeMessage) -> dict[str, str]:
@@ -931,9 +931,10 @@ async def test_the_answers_are_stored_and_shown_in_the_review(env) -> None:
     assert await env.service.apply(env.member(), answers) == texts.DJ_APPLY_IN_REVIEW
     [message] = env.reviews
     fields = _fields(message)
-    assert list(fields) == ["About you", "Genres", "Experience", "Live or presets"]
-    assert fields["Genres"] == "Techno"
-    assert fields["About you"].startswith("\\*\\*Hi") and "<@1>" not in fields["About you"]
+    assert list(fields) == ["About you and experience", "Main Genre", "Live or presets"]
+    assert fields["Main Genre"] == "Techno"
+    assert fields["About you and experience"].startswith("\\*\\*Hi")
+    assert "<@1>" not in fields["About you and experience"]
     assert env.repo.of(APPLICANT)[0]["answers"]["about"] == "**Hi** <@1>\nline two"
 
 
@@ -951,9 +952,27 @@ async def test_the_answers_stay_after_a_decision_and_a_repost(env) -> None:
 
 async def test_long_answers_fit_the_embed_limits(env) -> None:
     env.config["dj_apply_text"] = "true"
-    await env.service.apply(env.member(), dict.fromkeys(ANSWERS, "*" * 4000))
+    await env.service.apply(env.member(), {**dict.fromkeys(ANSWERS, "*" * 4000), "style": "Preset"})
     embed = env.reviews[0].kwargs["embed"]
     assert all(len(f.value) <= 1024 for f in embed.fields) and len(embed) <= 6000
+
+
+async def test_a_choice_outside_the_options_opens_no_application(env) -> None:
+    env.config["dj_apply_text"] = "true"
+    answers = {**ANSWERS, "style": "something else"}
+    assert await env.service.apply(env.member(), answers) == texts.DJ_APPLY_FORM_EMPTY
+    assert not env.repo.of(APPLICANT)
+
+
+async def test_a_repost_keeps_the_experience_answer_of_an_older_application(env) -> None:
+    env.config["dj_apply_text"] = "true"
+    await env.service.apply(env.member(), ANSWERS)
+    [first] = env.reviews
+    env.repo.of(APPLICANT)[0]["answers"]["experience"] = "5 years"
+    env.channels[MGMT].deleted.add(first.id)
+    await env.service.reconcile()
+    [second] = env.reviews
+    assert _fields(second)["Experience"] == "5 years"
 
 
 async def test_missing_answers_open_no_application(env) -> None:

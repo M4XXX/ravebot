@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- DJ application popup: About you and Experience are one field, Genres is now Main Genre, and Live or presets is a dropdown (Preset, Live stream, Preset & live stream).
+- Admin page: Event overview is a full-width tile above the other tiles.
+
 ## [1.5.0-rc6] - 2026-12-22
 
 ### Added
