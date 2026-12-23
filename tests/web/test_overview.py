@@ -1,5 +1,6 @@
 """Tests for the landing page (bot/web/overview.py) and its route."""
 import datetime
+import re
 from types import SimpleNamespace
 
 import aiohttp
@@ -122,7 +123,7 @@ def _tiles(sync=None):
 
 def test_twelve_tiles_with_notion_eleven_without() -> None:
     assert [t.title for t in _tiles(_status())] == [
-        "Admins", "DJs", "Schedule", "Event overview", "Booking rules", "Announcements",
+        "Event overview", "Admins", "DJs", "Schedule", "Booking rules", "Announcements",
         "Discord events", "Poster", "DJ applications", "History", "Notion sync",
         "Data & backup",
     ]
@@ -134,6 +135,7 @@ def test_twelve_tiles_with_notion_eleven_without() -> None:
     assert tiles["Schedule"].status == "Next event Sat 05.12.2026"
     assert tiles["Event overview"].status == "Next event Sat 05.12.2026"
     assert tiles["Event overview"].href == "/events"
+    assert [t.title for t in tiles.values() if t.wide] == ["Event overview"]
     assert "2 slots" in tiles["Booking rules"].status and "60" in tiles["Booking rules"].status
     assert tiles["Announcements"].status == "General announcements: on"
     assert tiles["Announcements"].more == (("Start announcements: off", "off"),)
@@ -197,7 +199,8 @@ def test_page_without_server() -> None:
 
 def test_page_tiles_are_links_and_alerts_are_bars() -> None:
     page = _render(tiles=_tiles(_status()), alerts=build_alerts(None, "gone <i>x"))
-    assert page.count('<a class="tile" href=') == 12
+    assert len(re.findall(r'<a class="tile(?: wide)?" href=', page)) == 12
+    assert '<a class="tile wide" href="/events">' in page
     assert '<a class="tile" href="/admins">' in page and 'href="/data"' in page
     assert '<a class="msg err" href="/notion/recreate">' in page
     assert "gone <i>x" not in page and "gone &lt;i&gt;x" in page
@@ -267,7 +270,7 @@ async def test_route_landing_page() -> None:
     sync = _status(issues=[_issue()])
     resp, text = await _get(Fake(sync=sync))
     assert resp.status == 200
-    assert text.count('<a class="tile" href=') == 12
+    assert len(re.findall(r'<a class="tile(?: wide)?" href=', text)) == 12
     assert 'href="/sync"' in text and "1 open sync conflict" in text
     assert 'title="Missing in #dj-management"' in text
     assert "Add an admin" not in text and 'action="/admins/add"' not in text
@@ -296,7 +299,7 @@ async def test_route_without_server_and_with_failing_overview() -> None:
     assert resp.status == 200 and "The bot is not on a server yet." in text
     assert 'class="perm"' not in text
     resp, text = await _get(Fake(fail=True))
-    assert resp.status == 200 and text.count('<a class="tile" href=') == 11
+    assert resp.status == 200 and len(re.findall(r'<a class="tile(?: wide)?" href=', text)) == 11
 
 
 @pytest.mark.parametrize(("general", "start"), [

@@ -189,30 +189,40 @@ async def test_apply_opens_the_form_before_any_other_answer() -> None:
 
 async def test_the_form_respects_the_discord_limits() -> None:
     data = ApplyModal(_ctx()).to_components()
-    assert len(data["title"]) <= 45 and len(data["components"]) == 5
+    assert len(data["title"]) <= 45 and len(data["components"]) == 4
     labels = data["components"][1:]
     assert [c["component"]["custom_id"] for c in labels] == [
-        "about", "genres", "experience", "style"
+        "about", "genres", "style"
+    ]
+    assert [label["label"] for label in labels] == [
+        "About you and experience", "Main Genre", "Live or presets"
     ]
     for label in labels:
         assert len(label["label"]) <= 45 and len(label["description"]) <= 100
         assert label["component"]["required"] is True
-        assert label["component"]["max_length"] <= 500
+    assert all(label["component"]["max_length"] <= 500 for label in labels[:2])
+    style = labels[2]["component"]
+    assert [o["label"] for o in style["options"]] == [
+        "Preset", "Live stream", "Preset & live stream"
+    ]
+    assert style["min_values"] == style["max_values"] == 1
 
 
 async def test_submitting_the_form_applies_with_the_answers() -> None:
     ctx = _ctx()
     inter = _inter(USER)
-    inter.text_values = {"about": "a", "genres": "b", "experience": "c", "style": "d"}
+    inter.values = {"about": "a", "genres": "b", "style": ["Live stream"]}
     await ApplyModal(ctx).callback(inter)
-    ctx.dj_application_service.apply.assert_awaited_once_with(inter.author, inter.text_values)
+    ctx.dj_application_service.apply.assert_awaited_once_with(
+        inter.author, {"about": "a", "genres": "b", "style": "Live stream"}
+    )
     inter.followup.send.assert_awaited_once_with("applied", ephemeral=True)
 
 
 async def test_the_form_is_refused_in_maintenance_and_for_non_members() -> None:
     ctx = _ctx()
     inter = _inter(USER, member=False)
-    inter.text_values = {}
+    inter.values = {}
     await ApplyModal(ctx).callback(inter)
     ctx.maintenance = "restore"
     await ApplyModal(ctx).callback(_inter(USER))

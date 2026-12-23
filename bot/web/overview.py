@@ -48,6 +48,7 @@ class Tile:
     status: str
     dot: str | None  # "on" | "off" | "warn" | None
     more: tuple[tuple[str, str | None], ...] = ()  # further (status, dot) rows
+    wide: bool = False  # spans the whole row
 
 
 @dataclass(frozen=True)
@@ -331,10 +332,10 @@ def build_tiles(admin_count: int, facts: OverviewFacts, sync: SyncStatus | None)
     post, post_dot = _switch(facts.poster_on)
     de, de_dot = _switch(facts.discord_events_on)
     tiles = [
+        Tile("Event overview", "/events", schedule, None, wide=True),
         Tile("Admins", "/admins", f"{admin_count} with bot commands", None),
         Tile("DJs", "/djs", djs, None),
         Tile("Schedule", "/schedule", schedule, None),
-        Tile("Event overview", "/events", schedule, None),
         Tile("Booking rules", "/booking-rules", _rules_text(facts.rules), None),
         _announcements_tile(facts),
         Tile("Discord events", "/discord-events", de, de_dot),
@@ -368,8 +369,10 @@ def _tile_html(tile: Tile) -> str:
         extra = "" if dot in (None, "on") else f" {dot}"
         mark = f'<span class="dot{extra}"></span>' if dot else ""
         rows += f'<div class="s">{mark}{_e(status)}</div>'
+    wide = " wide" if tile.wide else ""
     return (
-        f'<a class="tile" href="{_e(tile.href)}"><div class="t">{_e(tile.title)} <i>→</i></div>'
+        f'<a class="tile{wide}" href="{_e(tile.href)}">'
+        f'<div class="t">{_e(tile.title)} <i>→</i></div>'
         f"{rows}</a>"
     )
 

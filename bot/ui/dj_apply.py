@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import disnake
 
-from bot.services.dj_apply_settings import QUESTIONS
+from bot.services.dj_apply_settings import QUESTIONS, ApplyQuestion
 from bot.services.history import record_for_user
 from bot.ui import texts
 from bot.ui.gates import GatedView, _reply, refuse_in_maintenance, require_right
@@ -49,6 +49,24 @@ async def _call(
         logger.info("DJ application: the reply could not be sent")
 
 
+def _field(question: ApplyQuestion) -> disnake.ui.TextInput | disnake.ui.StringSelect:
+    if question.choices:
+        return disnake.ui.StringSelect(custom_id=question.key, options=list(question.choices))
+    return disnake.ui.TextInput(
+        custom_id=question.key,
+        style=disnake.TextInputStyle.paragraph if question.long else disnake.TextInputStyle.short,
+        max_length=question.max_length,
+        required=True,
+    )
+
+
+def _answer(value: object) -> str:
+    """A submitted value as text; a dropdown gives a list of the chosen options."""
+    if isinstance(value, str):
+        return value
+    return value[0] if value else ""
+
+
 class ApplyModal(disnake.ui.Modal):
     """The questions for the applicant; acts only for the member who submits it. The
     service checks everything again, the form may have been open for a while."""
@@ -63,16 +81,7 @@ class ApplyModal(disnake.ui.Modal):
                 disnake.ui.TextDisplay(texts.DJ_APPLY_FORM_INTRO),
                 *(
                     disnake.ui.Label(
-                        question.label,
-                        disnake.ui.TextInput(
-                            custom_id=question.key,
-                            style=disnake.TextInputStyle.paragraph
-                            if question.long
-                            else disnake.TextInputStyle.short,
-                            max_length=question.max_length,
-                            required=True,
-                        ),
-                        description=question.hint,
+                        question.label, _field(question), description=question.hint
                     )
                     for question in QUESTIONS
                 ),
@@ -86,7 +95,7 @@ class ApplyModal(disnake.ui.Modal):
         if not isinstance(member, disnake.Member):
             await _reply(inter, texts.DJ_APPLY_UNAVAILABLE)
             return
-        answers = {q.key: inter.text_values.get(q.key) or "" for q in QUESTIONS}
+        answers = {q.key: _answer(inter.values.get(q.key)) for q in QUESTIONS}
         await _call(self._ctx, inter, lambda s: s.apply(member, answers))
 
 
