@@ -294,17 +294,17 @@ A newer version updates the database when it starts. An older image does not kno
 1. Download a backup on the admin page (**Data & backup**), just in case.
 2. While the newer version still runs, open its console (Unraid: **Docker** tab, click the icon, **Console**; Docker: `docker exec -it ravebot sh`) and run, with the revision of the version you go back to from the table below:
    ```
-   python -m alembic -c alembic.ini downgrade 0023
+   python -m alembic -c alembic.ini downgrade 0029
    ```
-3. Change the repository to the older version (for example `ghcr.io/m4xxx/ravebot:1.3.0-rc2`) and click **Apply**.
+3. Change the repository to the older version (for example `ghcr.io/m4xxx/ravebot:1.4.0`) and click **Apply**.
 
 | Going back to | Revision |
 |---|---|
-| 1.3.0-rc2 | `0023` |
-| 1.3.0-rc1 | `0019` |
+| 1.4.0 | `0029` |
+| 1.3.0 | `0024` |
 | 1.2.0 | `0016` |
 
-Going back drops what only the newer version knows: to 1.3.0-rc2 the poster settings, templates, uploads and posters; to 1.2.0 also the events, slots, rules and announcements in PostgreSQL (1.2 keeps events in Notion). A backup made by a newer version cannot be restored into an older one.
+Going back drops what only the newer version knows: to 1.4.0 the DJ applications, admin history and event names; to 1.3.0 also the admin rights, Discord event settings and saved poster presets; to 1.2.0 also the posters, the events, slots, rules and announcements in PostgreSQL (1.2 keeps events in Notion). A backup made by a newer version cannot be restored into an older one.
 
 ---
 

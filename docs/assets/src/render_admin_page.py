@@ -44,8 +44,12 @@ facts = OverviewFacts(
     djs=23,
     next_event=datetime.date(2026, 12, 5),
     rules=BookingRules(),
-    announcements_on=True,
+    general_announcements_on=True,
+    start_announcements_on=True,
     poster_on=True,
+    discord_events_on=True,
+    history_count=33,
+    dj_apply_on=True,
     permissions=[
         Permission("View channels", "see channels", True, ()),
         Permission("Send messages", "menus, lineups", True, ()),

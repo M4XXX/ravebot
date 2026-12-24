@@ -39,12 +39,13 @@
 | 🎼 **Genre, location and notes** | Every event can have a genre, a location and a note, shown in the lineup only when set. Rules such as "every second event is in Hall B" fill scheduled events by themselves; a value you set by hand always wins. |
 | 🕒 **Times in your own time zone** | The lineup, bookings and reminders show times as Discord timestamps, so everyone sees their own local time. Buttons only carry numbers (*Slot 2*, *Event 1*), never a time a DJ could misread. |
 | 🎧 **DJ onboarding by chat** | A DJ gets the DJ role and the bot asks five short questions in the DMs: name, VRChat name, logo (an image they just send), stream links. No forms, no popups. |
+| 🏷️ **Event names** | A default name for a normal night, and an own name for a special one (collaboration, brand event), shown in Discord events, announcements and invites. |
 | 🗓️ **Self-service booking** | DJs book and cancel slots with buttons. Two DJs can never take the same slot. |
 | 📨 **Automatic invites** | DJs in the *Active DJ Booking Group* get a message when slots stay open. Cooldowns keep it friendly, reminders go out the day before. |
-| 📋 **Live lineup post** | A new *Lineup Update* appears in your DJ channel whenever the lineup changes, with a *Book a slot* button. Each slot is one line (slot, time, DJ), so the post is easy to read on a phone. |
+| 📋 **Live lineup post** | A new *Lineup Update* appears in your DJ channel whenever the lineup changes, with a *Book a slot* button. Each slot is one line (slot, time, DJ), so the post is easy to read on a phone. Old lineup posts can be cleaned up automatically. |
 | 🗂️ **Postgres first, Notion optional** | Events, slots, DJs and settings live in PostgreSQL, and no Discord reply ever waits for Notion. With a Notion integration the bot mirrors everything into Notion databases it creates itself; hand edits there are checked and synced back, conflicts wait for your choice. |
 | 🛰️ **Guided setup** | `/setup` walks you through channels, roles, event defaults, the schedule with default genre, location and rules, time zone and invites. The bot stays idle until you press *Activate*. |
-| 🙋 **DJ applications** | Members press an *Apply as DJ* button. An admin accepts or declines in the DJ management channel, or the role is given at once with review off. A decline is silent until an admin clears it. Accepted members start the DJ onboarding. |
+| 🙋 **DJ applications** | Members press an *Apply as DJ* button. An admin accepts or declines in the DJ management channel, or the role is given at once with review off. A decline is silent until an admin clears it. Optionally applicants fill in a short form first (about them and their experience, main genre, live or presets), shown to the reviewing admin. Accepted members start the DJ onboarding. |
 | 🖼️ **Event posters** | A fully booked event gets a poster: a background picture from a channel you choose, with the title, date and lineup on top. Design the layout in a drag and drop editor on the admin page (snapping guides, live preview, full screen) and upload your club logo, QR code and fonts. Admins accept or block each poster in the DJ management channel, and announcements carry only approved posters. Needs the Message Content Intent. |
 | 📣 **Event announcements** | A general announcement before the event, posted by rules such as "3 days before at 18:00", and a start announcement that shows who plays now and who is next. Both use templates you can edit and check on the admin page. |
 | 🔔 **Quiet admin log** | Only what matters: bookings, new DJs, problems and the DMs people send the bot, with a *Reply* button. |
@@ -243,13 +244,13 @@ Every release publishes a new image to GitHub Container Registry and a GitHub re
 | You want | Set the repository to | Update by |
 |---|---|---|
 | Always the newest release | `ghcr.io/m4xxx/ravebot:latest` | Unraid **Docker** tab → **Check for Updates** → **apply update** |
-| A fixed version | `ghcr.io/m4xxx/ravebot:1.4.0` | Change the version number in the container and **Apply** |
+| A fixed version | `ghcr.io/m4xxx/ravebot:1.5.0` | Change the version number in the container and **Apply** |
 
 The database updates itself: migrations run at every start. Read the [release notes](https://github.com/M4XXX/ravebot/releases) before you update. To go back to an older version, undo the database changes with the newer image first: see [Going back to an older version](docs/user-guide.md#going-back-to-an-older-version).
 
 **Updating from a version that kept its data in Notion (1.1 and older):** map the backup folder first (see step 4). The first start saves a safety backup and copies events, slots and DJs from Notion into PostgreSQL once. Booking and edits are paused until that worked. If it fails (for example two events with the same title in Notion), the log channel says why: fix it in Notion, then press **Retry the import from Notion** on the admin page or restart the bot.
 
-**Making a release (maintainers):** `scripts/release.sh 1.4.0` bumps the version, closes the changelog section, commits and tags. Then `git push origin main v1.4.0` starts the build. A version with a suffix such as `1.3.0-rc1` becomes a pre-release. Details are in the [developer guide](docs/developer-guide.md#7-automated-releases).
+**Making a release (maintainers):** `scripts/release.sh 1.5.0` bumps the version, closes the changelog section, commits and tags. Then `git push origin main v1.5.0` starts the build. A version with a suffix such as `1.3.0-rc1` becomes a pre-release. Details are in the [developer guide](docs/developer-guide.md#7-automated-releases).
 
 ---
 
@@ -257,17 +258,17 @@ The database updates itself: migrations run at every start. Read the [release no
 
 Set `ADMIN_PAGE_PASSWORD` and open `http://YOUR-SERVER:PORT/`.
 
-The landing page shows the server, a checklist of the bot's permissions and a tile with a status line for every area. Each area has its own page with a back link at the top and a **Back** button at the bottom.
+The landing page shows the server, a checklist of the bot's permissions and a tile with a status line for every area, with the event overview on top. Each area has its own page with a back link at the top and a **Back** button at the bottom.
 
 - **Admins:** add admins by Discord user ID, remove them again, see who can use the commands. Each added admin has an **Edit** button with one switch per command (owners can always do everything); a **Default rights** tile covers admins without custom rights.
 - **DJs:** search the list, add, edit and remove DJs, also guests without Discord, with logo upload. Enter either a Discord user ID or the unique Discord user name (never both); **Check** asks Discord whether the member is on the server. A name that is not on the server is saved as a guest and linked automatically when that member joins. Live previews show the DJ on the poster and in the lineup post.
-- **Schedule:** switch scheduled events on or off, change the interval, the first date (date picker) and the number of future events (a new interval or first date shows its effects and rule conflicts first, with a choice per conflict or *Resolve all: keep the earlier rule*), set the default event name, genre and location, add, edit and remove rules, edit name, genre, location and note of upcoming events, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
+- **Schedule:** switch scheduled events on or off, change the interval, the first date (date picker) and the number of future events (a new interval or first date shows its effects and rule conflicts first, with a choice per conflict or *Resolve all: keep the earlier rule*), set the default event name, genre and location, add, edit and remove rules, edit name, genre, location and note of upcoming events, switch on the clean-up of old lineup posts, and apply rule changes to upcoming events (**Apply to all**, **Apply selected** or **Keep all as they are**).
 - **Event overview:** all upcoming events in one table (date, event, status, genre, location, one column per slot with its time, notes), hand-made events in a second table. Click an open slot to book a DJ from a searchable list, a DJ name to see the DJ's bookings and cancel the booking, or the status to cancel the whole event like `/cancel event`. **Show past events** and **Soonest first** / **Latest first** are remembered in the browser; past events are read only.
 - **Booking rules:** the slot limit per DJ and the cancellation cutoff, each with an on/off switch.
-- **Announcements:** channel and on/off switches, then a page each for the general announcement (posting rules and template) and the start announcement (template), with a check and preview before saving.
+- **Announcements:** channel and on/off switches, then a page each for the general announcement (posting rules and template) and the start announcement (template), with a check and a preview as Discord shows it before saving.
 - **Discord events:** an on/off switch that applies at once (no Save button), the event description template, the font of the event pictures, and a live preview of a Discord event that updates while you type.
-- **DJ applications:** the on/off switch, the application channel, the review switch, the open count and the declined applicants with a Clear button.
-- **Poster:** settings, the drag and drop template editor with snapping guides, five poster formats, DJ logo size, lineup parts placed independently, time colours, lines, frames and glow, shadow and gradient effects, a live preview with sample DJs or a real event and a full screen mode, and upload cards for the club logo, the QR code and fonts.
+- **DJ applications:** the on/off switch, the application channel, the review switch, the switch for the application form, the open count and the declined applicants with a Clear button.
+- **Poster:** settings, the drag and drop template editor with snapping guides, five poster formats, DJ logo size and balanced logo sizes, lineup parts placed independently, time colours, lines, frames and glow, shadow and gradient effects, a live preview with sample DJs or a real event and a full screen mode, and upload cards for the club logo, the QR code and fonts.
 - **Data and backup:** download a backup, restore one from a file, and export chosen DJs to a file or import such a file from another RaveBot (a preview per DJ with Keep old or Use new; bookings are never touched).
 - **Notion sync** (with Notion turned on): last sync, changes waiting for Notion, errors, open conflicts and warnings with their choices, **Resync all to Notion**, **Rebuild from Notion**, and **Retry the import from Notion** while the bot is paused after a failed one-time import.
 

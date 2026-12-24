@@ -6,93 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Changed
-
-- DJ application popup: About you and Experience are one field, Genres is now Main Genre, and Live or presets is a dropdown (Preset, Live stream, Preset & live stream).
-- Admin page: Event overview is a full-width tile above the other tiles.
-
-## [1.5.0-rc6] - 2026-12-22
+TL;DR: members can apply as DJ, events have names, admins get a change history, DJs can be moved between bots, and posters and the admin page got more options.
 
 ### Added
 
-- DJ applications page: **Require application text from DJ** (off by default, used with admin review). **Apply as DJ** then opens a form (about you, genres, experience, live or presets), and the answers are shown with the application in the DJ management channel. Database migration 0036
-
-### Changed
-
-- Poster template: **Wide logos use free width** is now **Balance logo sizes**: all DJ logos cover about the same area, are centred on each other and lose their transparent margins. New: **Largest logo width (%)** (10 to 60, default 35). Templates with the old option on use the new look
-- Announcements page and Discord events page: the template previews show the message as Discord does (headings, bold, links, spoilers, custom emojis, role names, times) instead of the raw markdown. The raw text is still available below the check preview
-- Schedule page, **Lineup updates**: the switch saves by itself, without a Save button. Switching it on first warns that old lineup updates are deleted; switching it off saves right away
-- Overview page: the **Announcements** tile shows general and start announcements in two rows, each on or off
-
-### Fixed
-
-- DJ names, VRChat names and stream links: control, invisible and text direction characters are removed before saving. They could make a name display as another one, and some made the save fail (DM conversation, admin page, `/dj` commands, DJ import, Notion)
-
-## [1.5.0-rc5] - 2026-12-19
-
-### Added
-
-- Poster template: **Logo size (%)** (50 to 200) for the DJ logos, and **Wide logos use free width**, which lets logos wider than tall grow sideways up to the text
-- Poster template: **Poster format** 9:16 (default), 2:3, 5:7, 3:4 or 4:5; changing it moves and scales all elements
-- Discord events page: **Event picture font** for all Discord event pictures, with **Reset to poster font**
-- Schedule page: **Clean old messages in the DJ channel** (off by default). When on, only the newest lineup update stays; the bot deletes all its older ones, also when people wrote in between. Database migration 0034
-- Event names: a default **Event name** on the Schedule page (before, always "Rave Night"), and an own name for a single event (Schedule page, `/edit event`, `/create event`). A new default is offered for upcoming events without their own name. Database migration 0035
+- DJ applications: members apply with an **Apply as DJ** button; an admin accepts or declines in the DJ management channel, or the role is given at once with review off. A decline is silent until cleared. New setup step, admin page tile and two button rights (off for admins until switched on). Optional application form (about you and experience, main genre, and a live or presets dropdown), shown with the application
+- Event names: a default **Event name** on the Schedule page (before, always "Rave Night") and an own name for a single event (Schedule page, `/edit event`, `/create event`)
+- Admin history: a **History** tile and page list what admins and the owner changed (who, when, old and new value), kept for 3 months and through a backup restore
+- DJ transfer: **Export DJs** and **Import DJs** move DJ profiles between bots as a ZIP file, with a preview and a choice per collision. Bookings are never touched
+- Poster template: **Logo size (%)**, **Balance logo sizes** with **Largest logo width (%)**, and **Poster format** 9:16 (default), 2:3, 5:7, 3:4 or 4:5
+- Discord events page: **Event picture font** for all Discord event pictures
+- Schedule page: **Clean old messages in the DJ channel** (off by default): only the newest lineup update stays
+- Admin page: optional HTTPS (`ADMIN_PAGE_HTTPS=true`) with a certificate the bot creates and renews itself
 
 ### Changed
 
 - Discord events, their pictures, announcements and invites show the event name without the date; `{title}` in templates is the name only. Announcements that are already out and existing Discord events are updated once
 - The scheduler never creates an event on a date that already has one, whatever its name
-- Discord event pictures use the title font of the poster template instead of always Michroma; pictures of existing Discord events are updated without a new poster review
-- Schedule page: while a scheduled event is upcoming, the page shows the next scheduled event and the interval instead of an empty **First date** field, which has no effect then
-
-### Fixed
-
-- Lineup updates: when the last open slot of an event is booked, the event's post now shows it as taken before the next event is posted. The latest post of every upcoming event is kept current
-
-## [1.5.0-rc4] - 2026-12-13
-
-### Added
-
-- Admin page: optional HTTPS (`ADMIN_PAGE_HTTPS=true`) with a certificate the bot creates and renews itself; HTTP is off then
-
-### Fixed
-
-- Admin page: two bots on the same host (different ports) no longer log each other out
-
-### Changed
-
-- `/setup`: the button for your own start time is called **Custom time**, and the step says that any time such as 19:30 can be typed
-- DJ applications page: the channel ID field checks your input and can be cleared like the one for announcements, the main switch sits at the top right, and **Require admin review** stands next to its switch
-
-## [1.5.0-rc3] - 2026-12-13
-
-### Changed
-
-- The log entry of a rebuild from Notion says what started it and why; an automatic rebuild is posted as a warning and lists what was not restored
-- The "New admin commands are off" notice is posted once per new right, not at every start
-
-## [1.5.0-rc2] - 2026-12-07
-
-### Changed
-
-- DJ export and import pages: a DJ's Discord identity reads the same everywhere (member, Discord ID; guest, Discord user name; guest)
+- Discord event pictures use the title font of the poster template instead of always Michroma
 - Lineup updates posted automatically, or with `/post lineup update` without an event, show the next event with open slots and skip fully booked ones
+- Admin page: Event overview is a full-width tile at the top; the Announcements tile shows general and start announcements separately; template previews show the message as Discord does
+- Schedule page: the lineup updates switch saves by itself and warns before old posts are deleted; while a scheduled event is upcoming, the page shows the next event and interval instead of an empty **First date** field
+- `/setup`: the button for your own start time is called **Custom time**
+- The log entry of a rebuild from Notion says what started it and why; the "New admin commands are off" notice is posted once per new right
 
 ### Fixed
 
-- Outreach: the "No more DJs to ask" log entry is no longer repeated every 30 minutes when the remaining DJs are already booked or at the slot limit
-- History page: owner entries show only the name Owner, without a second Owner tag
-- DJ import: a guest in the file whose Discord user name belongs to a member who is already a DJ is a collision with that DJ instead of a new DJ that fails on import
-- DJ import: Use new checks the DJ again in the same database transaction as the write, so an edit made a moment before is never overwritten
-- DJ import: a file whose processed logos take more than 200 MB together is refused as too large
+- Lineup updates: the post of an event shows its last slot as taken when it gets booked
+- DJ names, VRChat names and stream links: control, invisible and text direction characters are removed before saving
+- Outreach: "No more DJs to ask" is no longer repeated every 30 minutes
+- Admin page: two bots on the same host no longer log each other out
 
-## [1.5.0-rc1] - 2026-12-06
+### Upgrading
 
-### Added
-
-- DJ transfer: **Export DJs** and **Import DJs** on the Data and backup page move DJ profiles (name, links, VRChat name, Discord identity, logo) between bots as a ZIP file. The import shows a preview with new DJs, collisions (Keep old or Use new per DJ, side by side) and DJs that cannot be imported, saves a safety backup first and never touches bookings. Not a restore: it only adds and overwrites DJs
-- Admin history: a **History** tile and page list what admins and the owner changed (who, when, old and new value), newest first, 25 per page loading as you scroll. Kept for 3 months and through a backup restore. Migration `0031`
-- DJ applications: members apply with an **Apply as DJ** button; an admin accepts or declines in the DJ management channel, or the role is given at once with review off. A decline is silent until cleared. New setup step and **DJ applications** admin page tile, two new button rights (off for admins until switched on). Migration `0030`
+- Database migrations 0030 to 0036 run at the first start. To go back to 1.4.0, follow [Going back to an older version](docs/user-guide.md#going-back-to-an-older-version) with the 1.5.0 image first
 
 ## [1.4.0] - 2026-12-05
 
