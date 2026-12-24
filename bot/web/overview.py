@@ -19,6 +19,7 @@ from bot.services import dj_apply_settings, poster_settings
 from bot.services.lineup import future_events
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY
 from bot.timezone import local_today
+from bot.version import VERSION
 from bot.web.admin_rights_page import render_defaults_tile, render_rights_unreadable
 from bot.web.pages import (
     _BRAND,
@@ -384,6 +385,10 @@ def _alert_html(alert: Alert) -> str:
     )
 
 
+def _version_html() -> str:
+    return f' <small class="ver">v{_e(VERSION)}</small>' if VERSION else ""
+
+
 def render_overview(
     server: ServerInfo | None,
     permissions: list[Permission],
@@ -403,7 +408,7 @@ def render_overview(
             + (f'<div class="perm">{perms}</div>' if permissions else "")
         )
     return _page(
-        f'<div class="top"><div class="brand">{_BRAND}</div>'
+        f'<div class="top"><div class="brand">{_BRAND}{_version_html()}</div>'
         f'<form method="post" action="/logout">{_csrf_field(csrf)}'
         '<button class="btn g" type="submit">Log out</button></form></div>'
         f"{_message(message)}"

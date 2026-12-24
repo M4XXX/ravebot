@@ -173,6 +173,22 @@ async def record_outreach_contact(
     )
 
 
+async def claim_outreach_contact(
+    pool: asyncpg.Pool, event_id: str, discord_user_id: int
+) -> bool:
+    """Record a contact; False when the DJ was already asked about this event."""
+    result = await pool.execute(
+        """
+        INSERT INTO outreach_contacts (event_id, discord_user_id)
+        VALUES ($1, $2)
+        ON CONFLICT (event_id, discord_user_id) DO NOTHING
+        """,
+        event_id,
+        discord_user_id,
+    )
+    return result == "INSERT 0 1"
+
+
 async def update_outreach_contact_status(
     pool: asyncpg.Pool, event_id: str, discord_user_id: int, status: str
 ) -> None:

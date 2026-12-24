@@ -248,6 +248,7 @@ gap:12px;margin-top:12px}
 @media (max-width:560px){.tiles{grid-template-columns:1fr;grid-auto-rows:auto}}
 .tiles.stack{grid-template-columns:1fr;grid-auto-rows:auto}
 .tile.wide{grid-column:1/-1}
+.ver{font-size:12px;font-weight:400;opacity:.6;letter-spacing:0}
 .tile{display:flex;flex-direction:column;background:#ffffff0d;border:1px solid #ffffff22;
 border-radius:10px;padding:14px 16px;color:inherit;text-decoration:none;
 transition:background .15s,border-color .15s,transform .15s}

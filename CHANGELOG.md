@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `/invite dj`: ask one DJ by DM to take a slot of a chosen event. The DJ counts as already asked for that event, automatic invites otherwise go on unchanged, and the answer is posted in the log channel. New command right, off for admins until switched on
+- Admin page: the running version is shown next to the title
+
 ## [1.5.0] - 2026-12-24
 
 TL;DR: members can apply as DJ, events have names, admins get a change history, DJs can be moved between bots, and posters and the admin page got more options.

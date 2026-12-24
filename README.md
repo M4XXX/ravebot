@@ -293,6 +293,7 @@ All admin commands work on the server only (not in DMs).
 | `/announcements poster` | Admin | Attach the approved poster to general or start announcements or not |
 | `/book dj slot` | Admin | Book a slot for any DJ, also a guest |
 | `/cancel dj slot` | Admin | Free any booking |
+| `/invite dj` | Admin | Ask one DJ by DM to take a slot of an event |
 | `/cancel event` | Admin | Cancel an upcoming event and tell its booked DJs |
 | `/dj add`, `/dj edit`, `/dj remove` | Admin | Add, change or delete a DJ, also guests without Discord |
 | `/list all djs` | Admin | List all DJs and who gets automatic invites |

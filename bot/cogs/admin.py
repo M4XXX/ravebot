@@ -7,6 +7,7 @@ Command tree (disnake nesting, spaces are levels):
   /book dj slot
   /cancel dj slot
   /cancel event
+  /invite dj
   /dj add, /dj edit, /dj remove
   /list all djs
   /automatic dj booking
@@ -44,7 +45,7 @@ from bot.services.event_defaults import (
 from bot.services.event_names import FALLBACK_NAME, dated_id, default_name
 from bot.services.event_replenish import mirror_new_event, replenish_guard
 from bot.services.history import record_for_user
-from bot.services.lineup import future_events, open_event, upcoming_event
+from bot.services.lineup import future_events, is_fully_booked, open_event, upcoming_event
 from bot.services.logo import MAX_LOGO_BYTES
 from bot.services.management_lineup import MANAGEMENT_CHANNEL_KEY, notify_management
 from bot.services.outreach import parse_outreach_enabled
@@ -848,6 +849,60 @@ class AdminCog(commands.Cog):
         self, inter: disnake.ApplicationCommandInteraction, user_input: str
     ) -> list[str]:
         return await self.future_event_autocomplete(inter, user_input, key="cancel event")
+
+    @commands.slash_command(
+        name="invite", description="Invite DJs to events (admin only)", contexts=SERVER_ONLY
+    )
+    async def invite_base(self, inter: disnake.ApplicationCommandInteraction) -> None:
+        pass
+
+    @invite_base.sub_command(
+        name="dj", description="Ask one DJ by DM to take a slot of an event"
+    )
+    async def invite_dj(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        event: str = commands.Param(description="An event with open slots (pick from the list)"),
+        dj: disnake.Member = commands.Param(description="The DJ to invite"),
+    ) -> None:
+        if await refuse_in_maintenance(inter, self.ctx):
+            return
+        service = self.ctx.outreach_service
+        if service is None:
+            await inter.response.send_message(
+                "The bot is not ready yet. Please try again in a moment.", ephemeral=True
+            )
+            return
+        await inter.response.defer(ephemeral=True)
+        result = await service.invite_dj(event, dj, inter.author.display_name, self.ctx)
+        if result.summary is not None:
+            await record_for_user(self.ctx, inter.author, "invite dj", result.summary)
+        await inter.followup.send(result.reply, ephemeral=True)
+
+    @invite_dj.autocomplete("event")
+    async def invite_event_autocomplete(
+        self, inter: disnake.ApplicationCommandInteraction, user_input: str
+    ) -> list[str]:
+        """Upcoming events that still have an open slot."""
+        if not await has_right(self.ctx, inter.author.id, "invite dj"):
+            return []
+        if (
+            self.ctx.db is None
+            or inter.guild_id is None
+            or not await activation.is_active(self.ctx.db, inter.guild_id)
+        ):
+            return []
+        try:
+            events = await db_events.list_events(self.ctx.db)
+        except Exception:
+            logger.warning("invite event autocomplete failed", exc_info=True)
+            return []
+        needle = user_input.strip().casefold()
+        return [
+            e.event_id
+            for e in future_events(events, _today())
+            if not is_fully_booked(e) and needle in e.event_id.casefold()
+        ][:25]
 
     @commands.slash_command(
         name="automatic", description="Automatic bookings (admin only)", contexts=SERVER_ONLY
