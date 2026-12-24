@@ -111,7 +111,7 @@ All checks should pass before opening a PR or building a release image. CI runs 
 output/ravebot/
 ├── bot/
 │   ├── cogs/               # Slash command handlers
-│   │   ├── admin.py        # /config show, /create event, /post lineup update, /book dj slot, /cancel dj slot, /cancel event, /dj add|edit|remove, /list all djs, /automatic dj booking
+│   │   ├── admin.py        # /config show, /create event, /post lineup update, /book dj slot, /cancel dj slot, /cancel event, /invite dj, /dj add|edit|remove, /list all djs, /automatic dj booking
 │   │   ├── booking.py      # DJ self-service booking (thin shell - logic in views.py)
 │   │   ├── events.py       # Lineup post auto-update, event auto-creation
 │   │   ├── onboarding.py   # DJ role detection, welcome DM, DM routing
@@ -278,6 +278,7 @@ Registered by `AdminCog` (`bot/cogs/admin.py`) and `SetupCog` (`bot/cogs/setup.p
 /announcements poster kind state
 /book dj slot event slot [dj | guest]
 /cancel dj slot event slot [dj | guest]
+/invite dj event dj
 /cancel event event
 /dj add name link [backup_link] [vrchat_name] [logo] [discord_user]
 /dj edit dj [name] [link] [backup_link] [vrchat_name] [logo]

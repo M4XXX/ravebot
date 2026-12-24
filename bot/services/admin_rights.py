@@ -73,6 +73,7 @@ _EVENT_RIGHTS = (
 _DJ_RIGHTS = (
     _c("book dj slot", "Book a DJ into a slot", _DJS),
     _c("cancel dj slot", "Cancel a DJ slot", _DJS),
+    _c("invite dj", "Invite a DJ to an event", _DJS),
     _c("automatic dj booking", "Switch automatic DJ booking", _DJS),
     _c("list all djs", "List all DJs", _DJS),
     _c("dj add", "Add a DJ", _DJS),

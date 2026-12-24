@@ -1,6 +1,7 @@
 """Tests for the landing page (bot/web/overview.py) and its route."""
 import datetime
 import re
+import tomllib
 from types import SimpleNamespace
 
 import aiohttp
@@ -315,3 +316,15 @@ def test_announcements_tile_shows_both_kinds(general, start) -> None:
         return f'<div class="s">{dot}{label}: {"on" if on else "off"}</div>'
 
     assert row("General announcements", general) + row("Start announcements", start) in html
+
+
+def test_the_overview_shows_the_running_version_next_to_the_title() -> None:
+    with open("pyproject.toml", "rb") as handle:
+        version = tomllib.load(handle)["project"]["version"]
+    assert f'<small class="ver">v{version}</small></div>' in _render()
+
+
+def test_the_image_carries_the_file_the_version_is_read_from() -> None:
+    with open("Dockerfile") as handle:
+        runtime = handle.read().split("AS runtime")[1]
+    assert "/app/pyproject.toml" in runtime

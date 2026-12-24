@@ -965,6 +965,7 @@ def test_command_tree_is_exactly_the_new_set() -> None:
         "book dj slot",
         "cancel dj slot",
         "cancel event",
+        "invite dj",
         "dj add",
         "dj edit",
         "dj remove",
@@ -981,7 +982,9 @@ def test_old_commands_are_gone() -> None:
     for old in ("status", "intervene", "admin", "add-event", "lineup", "list-djs"):
         assert old not in top
     assert "set" not in {c.name for c in cog.config_base.children.values()}
-    assert top == {"config", "create", "edit", "post", "book", "cancel", "dj", "list", "automatic"}
+    assert top == {
+        "config", "create", "edit", "post", "book", "cancel", "dj", "list", "automatic", "invite",
+    }
 
 
 def test_idle_exempt_names_match_the_tree() -> None:

@@ -45,6 +45,8 @@ COPY --from=builder /app/.venv .venv
 
 # Copy application source
 COPY --from=builder /app/bot bot
+# The admin page shows the version from this file
+COPY --from=builder /app/pyproject.toml ./
 COPY --from=builder /app/migrations migrations
 COPY --from=builder /app/alembic.ini /app/LICENSE /app/NOTICE /app/COMMERCIAL-LICENSE.md ./
 

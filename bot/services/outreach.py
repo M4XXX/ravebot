@@ -10,15 +10,17 @@ Story 5.2 scope: DJ selection and DM delivery (extend this service).
 """
 import datetime
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import disnake
 
 from bot.db import events as db_events
 from bot.db.config import get_value
-from bot.db.djs import get_active_booking_djs
+from bot.db.djs import get_active_booking_djs, get_dj_by_discord_id
 from bot.db.djs import update_last_contacted_at as update_dj_last_contacted_at
 from bot.db.outreach import (
+    claim_outreach_contact,
     get_contacted_discord_ids,
     get_sequence,
     get_waiting_discord_ids,
@@ -31,6 +33,8 @@ from bot.db.outreach import (
     upsert_sequence,
 )
 from bot.notion.models import FINISHED_STATUSES, EventInfo
+from bot.services.lineup import future_events
+from bot.timezone import local_today
 from bot.ui import texts
 
 if TYPE_CHECKING:
@@ -53,6 +57,15 @@ def parse_outreach_enabled(raw: str | None) -> bool:
 async def outreach_enabled(db: Any, guild_id: int) -> bool:
     """Global switch for automatic invite DMs. Read fresh on every call; default on."""
     return parse_outreach_enabled(await get_value(db, guild_id, OUTREACH_ENABLED_KEY))
+
+
+@dataclass(frozen=True)
+class InviteResult:
+    """The private reply to the organizer; `summary` is the history line of an invite that
+    was made (None: refused, nothing changed)."""
+
+    reply: str
+    summary: str | None = None
 
 
 class OutreachService:
@@ -393,6 +406,61 @@ class OutreachService:
             event_id,
         )
         return True
+
+    async def invite_dj(
+        self, event_name: str, member: Any, invited_by: str, ctx: "Any"
+    ) -> InviteResult:
+        """/invite dj: send one DJ the slot invite for one event, on an organizer's order.
+
+        The contact counts as "already asked", so automatic invites leave this DJ alone for
+        the event. The automatic queue and the time of the next automatic invite stay as
+        they are, and the switch for automatic invites does not apply.
+        """
+        from bot.policy import at_slot_limit, current_rules
+        from bot.ui.embeds import LineupUpdateEmbed
+        from bot.ui.views import OutreachView
+
+        row = await get_dj_by_discord_id(self.db, member.id)
+        if row is None:
+            return InviteResult(texts.invite_not_a_dj(member.display_name))
+        name = row["dj_name"]
+        wanted = event_name.strip().casefold()
+        events = future_events(await db_events.list_events(self.db), local_today())
+        event = next((e for e in events if e.event_id.casefold() == wanted), None)
+        if event is None or not event.page_id:
+            return InviteResult(texts.INVITE_NO_EVENT)
+        if self._open_slots(event) <= 0:
+            return InviteResult(texts.invite_event_full(event.event_id))
+        if any(slot.discord_id == member.id for slot in event.slots):
+            return InviteResult(texts.invite_already_playing(name, event.event_id))
+        if at_slot_limit(event, member.id, await current_rules(self.db, self.bot)):
+            return InviteResult(texts.invite_at_limit(name))
+
+        await upsert_sequence(self.db, event.page_id)
+        if not await claim_outreach_contact(self.db, event.page_id, member.id):
+            return InviteResult(texts.invite_already_asked(name, event.event_id))
+
+        summary = f"invited {name} to {event.event_id}"
+        view = OutreachView(
+            ctx=ctx, event=event, discord_user_id=member.id,
+            invited_by=invited_by, dj_name=name,
+        )
+        try:
+            await member.send(
+                content=texts.invite_opener(texts.event_name(event)),
+                embed=LineupUpdateEmbed(event),
+                view=view,
+            )
+        except Exception:
+            logger.warning("OutreachService.invite_dj: DM to %s failed", member.id, exc_info=True)
+            view.stop()
+            await update_outreach_contact_status(
+                self.db, event.page_id, member.id, "unreachable"
+            )
+            return InviteResult(
+                texts.invite_not_delivered(name), f"{summary} (DM not delivered)"
+            )
+        return InviteResult(texts.invite_sent(name, event.event_id), summary)
 
     async def handle_exhaustion(self, event: EventInfo, guild_id: int) -> None:  # noqa: ARG002
         """Check outreach exhaustion and post ERR_OUTREACH_EXHAUSTED if warranted.

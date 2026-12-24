@@ -1706,11 +1706,29 @@ class OutreachView(GatedView):
         ctx: "BotContext",
         event: "EventInfo",
         discord_user_id: int,
+        invited_by: str | None = None,
+        dj_name: str = "",
     ) -> None:
         super().__init__(timeout=43200)  # 12 hours — UX-DR2
         self._ctx = ctx
         self._event = event
         self._discord_user_id = discord_user_id
+        self.invited_by = invited_by  # the organizer of a manual invite, None: automatic
+        self._dj_name = dj_name
+
+    async def _log_answer(self, answer: str) -> None:
+        """Post the DJ's answer to a manual invite in the log channel."""
+        if self.invited_by is None or self._ctx.log_service is None:
+            return
+        try:
+            await self._ctx.log_service.log_notice(
+                texts.LOG_INVITE_TITLE,
+                texts.log_invite_answer(
+                    self._dj_name, self._event.event_id, self.invited_by, answer
+                ),
+            )
+        except Exception:
+            logger.exception("OutreachView: logging the answer failed")
 
     async def on_timeout(self) -> None:
         """Log ERR_BUTTON_TIMEOUT and mark contact as 'timeout' in DB.
@@ -1734,7 +1752,9 @@ class OutreachView(GatedView):
                     "OutreachView.on_timeout: failed to update contact status: %s", exc
                 )
 
-        if self._ctx.log_service is not None:
+        if self.invited_by is not None:
+            await self._log_answer("no answer")
+        elif self._ctx.log_service is not None:
             event_name = self._event.event_id or event_id
             try:
                 await self._ctx.log_service.post_error(
@@ -1798,6 +1818,7 @@ class OutreachView(GatedView):
                 )
             except Exception as exc:
                 logger.warning("OutreachView.accept: DB update failed: %s", exc)
+        await self._log_answer("accepted")
 
         # Fetch fresh event data; fall back to cached if the database read fails
         event = self._event
@@ -1872,3 +1893,4 @@ class OutreachView(GatedView):
 
         decline_text = texts.INVITE_DECLINED
         await inter.response.send_message(decline_text)
+        await self._log_answer("declined")

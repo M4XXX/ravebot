@@ -75,6 +75,7 @@ _ENTRIES: tuple[Action, ...] = (
     # Discord: DJs
     Action("book dj slot", DJS),
     Action("cancel dj slot", DJS),
+    Action("invite dj", DJS),
     Action("automatic dj booking", DJS),
     Action("list all djs", DJS, READ_ONLY),
     Action("dj add", DJS),

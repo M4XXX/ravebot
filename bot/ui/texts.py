@@ -309,6 +309,56 @@ def invite_opener(name: str) -> str:
 BTN_PICK_SLOT = "Pick a Slot"
 BTN_NOT_THIS_TIME = "Not this time"
 INVITE_DECLINED = "No problem. I'll ask again when another slot opens."
+# /invite dj (replies to the organizer and the log entry of the DJ's answer)
+INVITE_NO_EVENT = "I do not know an upcoming event with that name."
+LOG_INVITE_TITLE = "Invite answered"
+
+
+def invite_sent(dj: str, event: str) -> str:
+    return (
+        f"Invite for **{escape_text(event)}** sent to {escape_text(dj)}. "
+        "Their answer is posted in the log channel."
+    )
+
+
+def invite_not_delivered(dj: str) -> str:
+    return (
+        f"I could not send {escape_text(dj)} a DM, their DMs may be closed. "
+        "Please ask them yourself."
+    )
+
+
+def invite_not_a_dj(name: str) -> str:
+    return f"{escape_text(name)} is not in the DJ list. Add them with `/dj add` first."
+
+
+def invite_event_full(event: str) -> str:
+    return f"**{escape_text(event)}** has no open slot."
+
+
+def invite_already_playing(dj: str, event: str) -> str:
+    return f"{escape_text(dj)} already plays at **{escape_text(event)}**."
+
+
+def invite_at_limit(dj: str) -> str:
+    return f"{escape_text(dj)} is at the slot limit for this event."
+
+
+def invite_already_asked(dj: str, event: str) -> str:
+    return (
+        f"{escape_text(dj)} was already asked about **{escape_text(event)}**, "
+        "so I sent nothing."
+    )
+
+
+def log_invite_answer(dj: str, event: str, invited_by: str, answer: str) -> str:
+    outcome = "did not answer" if answer == "no answer" else answer
+    return (
+        f"{escape_text(dj)} {outcome} the invite for **{escape_text(event)}** "
+        f"sent by {escape_text(invited_by)}."
+    )
+
+
 INVITE_FILLED = "Those slots were just taken. Nothing is open right now."
 PICK_SLOT = "Which slot do you want?"
 PICK_SLOT_TRUNCATED = "Showing the first 24 open slots."
