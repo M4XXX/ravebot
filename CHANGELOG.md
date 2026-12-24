@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-24
+
 TL;DR: members can apply as DJ, events have names, admins get a change history, DJs can be moved between bots, and posters and the admin page got more options.
 
 ### Added
